@@ -1,0 +1,831 @@
+"""Rigid, geometry-only adsorption contact hypotheses and finite pose streams.
+
+Surface atom images, molecular anchors, and intended contacts remain separate.
+Radius-based distances are candidate priors, never evidence of bonding or
+stability. Chemistry affects priority, not a rule that deletes other anchors.
+No energetic interface model or internal molecular deformation is used here.
+"""
+
+from __future__ import annotations
+
+from collections import defaultdict, deque
+from copy import copy
+from itertools import chain, combinations, islice, product
+import json
+import math
+
+from ase.data import atomic_numbers, covalent_radii
+import numpy as np
+from pymatgen.core import Lattice
+from rdkit import Chem
+from scipy.optimize import least_squares, minimize_scalar
+from scipy.spatial import cKDTree
+from scipy.spatial.transform import Rotation
+from adsorption_support.orientation import rigid_orientation
+
+from adsorption_support.geometry import orient_coordinates, select_anchors
+
+
+_EPS = 1e-10
+_HBOND_ELEMENTS = {"N", "O", "F", "S"}
+
+
+def _option(options, key, default):
+    return options.get(key, default) if isinstance(options, dict) else getattr(options, key, default)
+
+
+def _unit(vector):
+    vector = np.asarray(vector, dtype=float)
+    length = float(np.linalg.norm(vector))
+    if not math.isfinite(length) or length < _EPS:
+        raise ValueError("binding geometry requires a finite nonzero direction")
+    return vector / length
+
+
+def _frame(normal):
+    z = _unit(normal)
+    x = np.eye(3)[int(np.argmin(np.abs(z)))]
+    x = _unit(x - np.dot(x, z) * z)
+    return np.column_stack((x, np.cross(z, x), z))
+
+
+def _radius(symbol):
+    return float(covalent_radii[atomic_numbers[str(symbol)]])
+
+
+def _graph(molecule):
+    block = molecule.properties.get("source_molblock")
+    graph = Chem.MolFromMolBlock(block, removeHs=False) if block else None
+    if graph is None and molecule.properties.get("molecular_bonds") is not None:
+        builder = Chem.RWMol()
+        for site in molecule:
+            atom = Chem.Atom(site.specie.symbol)
+            atom.SetNoImplicit(True)
+            builder.AddAtom(atom)
+        kinds = {1.0: Chem.BondType.SINGLE, 1.5: Chem.BondType.AROMATIC,
+                 2.0: Chem.BondType.DOUBLE, 3.0: Chem.BondType.TRIPLE}
+        for bond in molecule.properties["molecular_bonds"]:
+            i, j = int(bond["i"]), int(bond["j"])
+            builder.AddBond(i, j, kinds.get(float(bond.get("order", 1)), Chem.BondType.SINGLE))
+            if float(bond.get("order", 1)) == 1.5:
+                builder.GetAtomWithIdx(i).SetIsAromatic(True)
+                builder.GetAtomWithIdx(j).SetIsAromatic(True)
+        graph = builder.GetMol()
+        try:
+            Chem.SanitizeMol(graph)
+        except (ValueError, RuntimeError):
+            graph.UpdatePropertyCache(strict=False)
+            Chem.GetSymmSSSR(graph)
+    if graph is None:
+        smiles = molecule.properties.get("canonical_smiles")
+        if smiles:
+            possible = Chem.MolFromSmiles(smiles)
+            if possible is not None:
+                possible = Chem.AddHs(possible)
+                if [atom.GetSymbol() for atom in possible.GetAtoms()] == [s.specie.symbol for s in molecule]:
+                    graph = possible
+    if graph is not None and [atom.GetSymbol() for atom in graph.GetAtoms()] != [s.specie.symbol for s in molecule]:
+        raise ValueError("molecular graph atom order differs from reference coordinates")
+    return graph
+
+
+def enumerate_binding_modes(molecule, anchors="heavy", *, max_denticity=2,
+                            binding_kinds=None, required_anchor_indices=()):
+    """Propose single/pair/π/ring/free modes, using chemistry only to rank.
+
+    ``max_denticity`` bounds explicit atom-anchor groups (1–3). A π bond or
+    ring face is a cooperative geometric descriptor, not a claim of that
+    many independent covalent interface bonds. They remain separate modes.
+    """
+    if int(max_denticity) != max_denticity or not 1 <= int(max_denticity) <= 3:
+        raise ValueError("max_denticity must be 1, 2, or 3")
+    selected = select_anchors(molecule, anchors)
+    required = tuple(int(index) - 1 for index in required_anchor_indices)
+    if required and (len(required) > max_denticity or len(required) > 2 or
+                     min(required) < 0 or max(required) >= len(molecule) or
+                     len(required) != len(set(required))):
+        raise ValueError(f"必需同时结合的锚点应为 1–{min(2, max_denticity)} 个不重复编号，介于 1 和 {len(molecule)}。")
+    selected = list(dict.fromkeys([*selected, *required]))
+    allowed = set(selected)
+    graph = _graph(molecule)
+    priorities = {}
+    for index in selected:
+        symbol = molecule[index].specie.symbol
+        score = 1.0 + (2.0 if symbol in {"N", "O", "S", "P", "Se"} else 0.0)
+        if graph is not None:
+            atom = graph.GetAtomWithIdx(index)
+            score += min(2, abs(atom.GetFormalCharge())) + min(2, atom.GetNumRadicalElectrons())
+            score += 0.5 * any(b.GetBondTypeAsDouble() > 1 for b in atom.GetBonds())
+        priorities[index] = score
+    modes = [{"kind": "single", "anchors": (i,), "priority": priorities[i], "denticity": 1}
+             for i in selected]
+    if graph is not None:
+        for index in selected:
+            atom = graph.GetAtomWithIdx(index)
+            if atom.GetSymbol() == "H":
+                for neighbor in atom.GetNeighbors():
+                    if neighbor.GetSymbol() in _HBOND_ELEMENTS:
+                        modes.append({"kind": "single", "anchors": (index,),
+                                      "priority": priorities[index] + 0.5, "denticity": 1,
+                                      "interaction_type": "hydrogen_bond",
+                                      "donor_index": neighbor.GetIdx()})
+    if max_denticity >= 2:
+        modes.extend({"kind": "pair", "anchors": pair,
+                      "priority": sum(priorities[i] for i in pair) / 2,
+                      "denticity": 2} for pair in combinations(selected, 2))
+    if max_denticity >= 3:
+        modes.extend({"kind": "triple", "anchors": triple,
+                      "priority": sum(priorities[i] for i in triple) / 3,
+                      "denticity": 3} for triple in combinations(selected, 3))
+    if graph is not None:
+        if max_denticity >= 2:
+            for bond in graph.GetBonds():
+                pair = (bond.GetBeginAtomIdx(), bond.GetEndAtomIdx())
+                if set(pair) <= allowed and bond.GetBondTypeAsDouble() > 1 and not bond.GetIsAromatic():
+                    modes.append({"kind": "pi", "anchors": pair, "priority": 3.5,
+                                  "denticity": 2, "bond_order": bond.GetBondTypeAsDouble()})
+        for ring in graph.GetRingInfo().AtomRings():
+            if set(ring) <= allowed:
+                modes.append({"kind": "ring", "anchors": tuple(ring), "priority": 3.5,
+                              "denticity": 1, "cooperative_face": True})
+    modes.append({"kind": "free", "anchors": (), "priority": 0.5, "denticity": 0})
+    kinds = set(binding_kinds or ("single", "chelate_same_center", "cross_center", "pi", "ring", "free", "triple"))
+    filtered = []
+    for mode in modes:
+        if required and (set(mode["anchors"]) != set(required)
+                         or mode["kind"] != ("single" if len(required) == 1 else "pair")):
+            continue
+        if mode["kind"] == "pair":
+            patterns = kinds & {"chelate_same_center", "cross_center"}
+            if not patterns:
+                continue
+            if len(patterns) == 1:
+                mode = {**mode, "requested_contact_pattern": next(iter(patterns))}
+        elif mode["kind"] not in kinds:
+            continue
+        filtered.append(mode)
+    modes = filtered
+    return sorted(modes, key=lambda mode: (-mode["priority"], mode["kind"], mode["anchors"]))
+
+
+def solve_contact_position(surface_points, target_distances, normal, reference=None, *, lateral_limit=None):
+    """Place one anchor outside a local surface at requested pair distances.
+
+    Symmetric bridge geometry is solved as a distance constraint, rather than
+    confusing the target atom-pair distance with the normal height. Unequal
+    centers may use a lateral shift. ``lateral_limit=0`` locks the reference
+    ray for area-sampled off-symmetry points; a finite positive limit bounds
+    that motion. Infeasible constraints return the best
+    geometry and an explicit residual, leaving its treatment to the caller.
+    """
+    points = np.asarray(surface_points, dtype=float)
+    targets = np.asarray(target_distances, dtype=float)
+    if points.ndim != 2 or points.shape[1] != 3 or len(points) != len(targets) or not len(points):
+        raise ValueError("contact points and target distances must have matching nonempty sizes")
+    if not np.isfinite(points).all() or not np.isfinite(targets).all() or np.any(targets <= 0):
+        raise ValueError("contact geometry must be finite with positive target distances")
+    if lateral_limit is not None and (not math.isfinite(lateral_limit) or lateral_limit < 0):
+        raise ValueError("lateral_limit must be None or finite and nonnegative")
+    basis = _frame(normal)
+    origin = points.mean(axis=0) if reference is None else np.asarray(reference, dtype=float)
+    local = (points - origin) @ basis
+    upper = float(np.max(np.linalg.norm(local, axis=1)) + 3 * targets.max() + 1)
+
+    def height_error(height):
+        return float(np.sum((np.linalg.norm(local - [0, 0, height], axis=1) - targets) ** 2))
+
+    height = minimize_scalar(height_error, bounds=(0, upper), method="bounded",
+                             options={"xatol": 1e-12}).x
+    initial = np.array([0.0, 0.0, height])
+    # Exact local-normal solutions, including the symmetric bridge, retain
+    # their reference lateral position without a second optimizer.
+    if lateral_limit != 0 and np.max(np.abs(np.linalg.norm(local - initial, axis=1) - targets)) > 1e-7:
+        lateral = upper if lateral_limit is None else min(upper, float(lateral_limit))
+        result = least_squares(
+            lambda q: np.r_[np.linalg.norm(local - q, axis=1) - targets, 1e-6 * q[:2]],
+            initial, bounds=([-lateral, -lateral, 0], [lateral, lateral, upper]),
+            ftol=1e-12, xtol=1e-12, gtol=1e-12, max_nfev=300,
+        )
+        initial = result.x
+    position = origin + basis @ initial
+    residual = float(np.max(np.abs(np.linalg.norm(points - position, axis=1) - targets)))
+    return position, residual
+
+
+def _atom_key(atom):
+    return int(atom["index"]), tuple(int(x) for x in atom.get("image", (0, 0, 0)))
+
+
+def _surface_atoms(sites):
+    unique = {}
+    for site in sites:
+        for atom in site.get("surface_atoms", []):
+            unique.setdefault(_atom_key(atom), atom)
+    return list(unique.values())
+
+
+class _PeriodicSurfaceSearch:
+    """Query true in-plane periodic images of exposed substrate atoms only."""
+
+    def __init__(self, slab, sites):
+        self.slab = slab
+        self.lattice = Lattice(slab.lattice.matrix, pbc=(True, True, False))
+        self.exposed_by_side = defaultdict(set)
+        for site in sites:
+            exposed = site.get("exposed_surface_indices")
+            if exposed is None:
+                exposed = [atom["index"] for atom in site.get("surface_atoms", [])]
+            self.exposed_by_side[site.get("side", "top")].update(int(index) for index in exposed)
+        if any(index < 0 or index >= len(slab) for indices in self.exposed_by_side.values() for index in indices):
+            raise ValueError("exposed surface indices must refer to slab atoms")
+
+    def neighbors(self, first, radius, site):
+        exposed = site.get("exposed_surface_indices")
+        indices = sorted(self.exposed_by_side[site.get("side", "top")] if exposed is None else set(exposed))
+        if not indices:
+            return []
+        fractions = np.ascontiguousarray(self.slab.frac_coords[indices])
+        result = []
+        for _, distance, local, image in self.lattice.get_points_in_sphere(
+            fractions, first["coordinate"], radius
+        ):
+            index = indices[int(local)]
+            image = np.rint(image).astype(int)
+            result.append({"index": index, "image": image.tolist(),
+                           "coordinate": self.slab[index].coords + image @ self.slab.lattice.matrix,
+                           "element": self.slab[index].specie.symbol,
+                           "_neighbor_distance": float(distance)})
+        return result
+
+    def largest_radius(self, site):
+        indices = site.get("exposed_surface_indices", self.exposed_by_side[site.get("side", "top")])
+        return max((_radius(self.slab[int(index)].specie.symbol) for index in indices), default=0.0)
+
+
+def _spread_values(values, circular=False):
+    """Yield distant grid values early while preserving the full finite grid."""
+    values = list(dict.fromkeys(float(value) for value in values))
+    if len(values) <= 1:
+        return values
+    if len(values) > 256:
+        # Bounded planning for unusually dense user grids; dyadic index order
+        # avoids quadratic work while preserving every requested angle.
+        order = [0]
+        remaining = deque([(1, len(values))])
+        while remaining:
+            start, stop = remaining.popleft()
+            if start >= stop:
+                continue
+            middle = (start + stop) // 2
+            order.append(middle)
+            remaining.extend(((start, middle), (middle + 1, stop)))
+        return [values[index] for index in order]
+    selected = [values.pop(0)]
+    while values:
+        def separation(value):
+            differences = [abs(value - other) for other in selected]
+            if circular:
+                differences = [min(difference % 360, 360 - difference % 360) for difference in differences]
+            return min(differences)
+        next_value = max(values, key=separation)
+        selected.append(next_value)
+        values.remove(next_value)
+    return selected
+
+
+def _distance(symbol, atom, site, scale, weak=False, interaction="chemical"):
+    # Explicit target distances are optional priors, not hidden adjustments.
+    override = atom.get("target_distance", site.get("target_distance"))
+    if interaction == "hydrogen_bond":
+        return (float(override) if override is not None else 1.9) * float(scale)
+    base = float(override) if override is not None else _radius(symbol) + _radius(atom["element"])
+    return base * float(scale) * (1.45 if weak else 1.0)
+
+
+def _contact(molecule_index, atom, distance, kind, contact_class="chemical", interval=None):
+    return {"molecule_index": int(molecule_index), "surface_index": int(atom["index"]),
+            "image": [int(x) for x in atom.get("image", (0, 0, 0))],
+            "target_distance": float(distance),
+            "interval": [0.8 * float(distance), 1.2 * float(distance)] if interval is None else list(interval),
+            "contact_class": contact_class,
+            "contact_type": kind}
+
+
+def _axis_rotation(source, target):
+    source, target = _unit(source), _unit(target)
+    cross = np.cross(source, target)
+    sine, cosine = np.linalg.norm(cross), float(np.dot(source, target))
+    if sine < _EPS:
+        if cosine > 0:
+            return np.eye(3)
+        axis = _frame(source)[:, 0]
+        return Rotation.from_rotvec(np.pi * axis).as_matrix()
+    return Rotation.from_rotvec(math.atan2(sine, cosine) * cross / sine).as_matrix()
+
+
+def _rigid_pair(coords, anchors, targets, roll):
+    first, second = anchors
+    source_axis = coords[second] - coords[first]
+    target_axis = targets[1] - targets[0]
+    rotation = _axis_rotation(source_axis, target_axis)
+    twist = Rotation.from_rotvec(np.deg2rad(roll) * _unit(target_axis)).as_matrix()
+    return (coords - coords[first]) @ rotation.T @ twist.T + targets[0]
+
+
+def _is_linear(coords):
+    if len(coords) < 3:
+        return True
+    singular = np.linalg.svd(coords - coords.mean(axis=0), compute_uv=False)
+    return singular[1] <= max(1e-7, singular[0] * 1e-5)
+
+
+def _angles(options, linear=False, atom=False, phase=0):
+    if atom:
+        yield 0.0, 0.0, 0.0
+        return
+    azimuths = _spread_values(_option(options, "azimuths", (0, 90, 180, 270)), circular=True)
+    tilts = _spread_values(_option(options, "tilts", (0, 45, 90, 135, 180)))
+    rolls = (0.0,) if linear else _spread_values(_option(options, "rolls", (0, 90, 180, 270)), circular=True)
+    # Complete broad direction coverage before spending budget on each
+    # direction's residual axial rotation. At a pole, azimuth is the same
+    # degree of freedom as roll and needs just one reference value.
+    def directions():
+        for tilt in tilts:
+            pole = abs(np.sin(np.deg2rad(tilt))) < 1e-10
+            for azimuth in azimuths[:1] if pole else azimuths:
+                yield azimuth, tilt
+
+    count = sum(1 if abs(np.sin(np.deg2rad(tilt))) < 1e-10 else len(azimuths) for tilt in tilts)
+    offset = int(phase) % count if count else 0
+    for roll in rolls:
+        for azimuth, tilt in chain(islice(directions(), offset, None), islice(directions(), offset)):
+            yield azimuth, tilt, roll
+
+
+def _result(coords, site, mode, contacts, normal, scale, angles=None, flags=(), score=0.0):
+    return {"coords": np.asarray(coords, dtype=float), "site": site, "mode": mode,
+            "contacts": contacts, "normal": _unit(normal),
+            "azimuth": None if angles is None else float(angles[0]),
+            "tilt": None if angles is None else float(angles[1]),
+            "roll": None if angles is None else float(angles[2]),
+            "distance_scale": float(scale), "placement_score": float(score),
+            "approach_label": site.get("approach_label", "unspecified"),
+            "flags": list(flags)}
+
+
+def _round_robin(generators):
+    pending = deque(iter(generator) for generator in generators)
+    while pending:
+        generator = pending.popleft()
+        try:
+            value = next(generator)
+        except StopIteration:
+            continue
+        yield value
+        pending.append(generator)
+
+
+def _single_poses(conformer, site, mode, options, normal):
+    atoms = site.get("surface_atoms", [])
+    interaction = mode.get("interaction_type", "chemical")
+    if interaction == "hydrogen_bond":
+        atoms = [atom for atom in atoms if atom["element"] in _HBOND_ELEMENTS]
+    if not atoms:
+        return
+    anchor = mode["anchors"][0]
+    symbol = conformer[anchor].specie.symbol
+    linear = _is_linear(conformer.cart_coords)
+    frame = _frame(normal)
+    off_symmetry = site.get("site_type") == "off_symmetry" or "area_sample" in site.get("flags", [])
+    for azimuth, tilt, roll in _angles(options, linear=linear, atom=len(conformer) == 1,
+                                      phase=_option(options, "orientation_phase", 0)):
+        relative = orient_coordinates(conformer, anchor, frame, azimuth, tilt, roll)
+        for scale in _option(options, "distance_scales", (0.85, 1.0, 1.15)):
+            distances = [_distance(symbol, atom, site, scale, interaction=interaction) for atom in atoms]
+            target, residual = solve_contact_position(
+                [atom["coordinate"] for atom in atoms], distances, normal,
+                np.mean([atom["coordinate"] for atom in atoms], axis=0)
+                if interaction == "hydrogen_bond" and not off_symmetry else site["coordinate"],
+                lateral_limit=0 if off_symmetry else None,
+            )
+            kind = "single_center" if len(atoms) == 1 else "one_anchor_many_centers"
+            contacts = [_contact(anchor, atom, d, kind, contact_class=interaction,
+                                 interval=(1.6 * scale, 2.2 * scale) if interaction == "hydrogen_bond" else None)
+                        for atom, d in zip(atoms, distances, strict=True)]
+            if interaction == "hydrogen_bond":
+                for contact in contacts:
+                    contact["donor_index"] = int(mode["donor_index"])
+            yield _result(relative + target, site, {**mode, "contact_pattern": kind}, contacts,
+                          normal, scale, (azimuth, tilt, roll),
+                          ["contact_prior_residual"] if residual > 0.05 else [], residual)
+
+
+def _pair_targets(coords, anchors, centers, distances, normal, azimuth):
+    """Construct external target points, keeping the anchor separation exact."""
+    first, second = [np.asarray(atom["coordinate"], dtype=float) for atom in centers]
+    length = float(np.linalg.norm(coords[anchors[1]] - coords[anchors[0]]))
+    if length < _EPS:
+        raise ValueError("two molecular anchors must have distinct coordinates")
+    d1, d2 = distances
+    if _atom_key(centers[0]) == _atom_key(centers[1]):
+        tangent = _frame(normal)[:, 0]
+        tangent = Rotation.from_rotvec(np.deg2rad(azimuth) * _unit(normal)).apply(tangent)
+        x = (d1 * d1 - d2 * d2 - length * length) / (2 * length)
+        height = math.sqrt(max(0.0, d1 * d1 - x * x))
+        return np.array([first + x * tangent + height * normal,
+                         first + (x + length) * tangent + height * normal])
+    separation = float(np.linalg.norm(second - first))
+    axis = _unit(second - first)
+    outward = normal - np.dot(normal, axis) * axis
+    if np.linalg.norm(outward) < 1e-8:
+        outward = _frame(axis)[:, 0]
+    outward = _unit(outward)
+    shift = length - separation
+    if abs(shift) > 1e-8:
+        x = (d2 * d2 - d1 * d1 - shift * shift) / (2 * shift)
+    else:
+        x = 0.0
+    # An analytic lateral solution can be far away for unequal priors and a
+    # nearly matching span; start the rigid distance fit near each center.
+    if abs(x) > max(d1, d2):
+        x = (separation - length) / 2
+    height = math.sqrt(max(0.0, d1 * d1 - x * x))
+    targets = np.array([first + x * axis + height * outward,
+                        first + (x + length) * axis + height * outward])
+    residual = np.linalg.norm(targets - np.array([first, second]), axis=1) - distances
+    if np.max(np.abs(residual)) <= 1e-7:
+        return targets
+    # Solve only an external rigid-body transform. Internal distances and
+    # chirality cannot change, including when the contact prior is infeasible.
+    initial = targets.copy()
+    center = initial.mean(axis=0)
+
+    def transformed(parameters):
+        return (initial - center) @ Rotation.from_rotvec(parameters[3:]).as_matrix().T + center + parameters[:3]
+
+    def errors(parameters):
+        placed = transformed(parameters)
+        contact_errors = np.linalg.norm(placed - np.array([first, second]), axis=1) - distances
+        outside = np.minimum(0.0, (placed - np.array([first, second])) @ normal)
+        return np.r_[contact_errors, outside, 1e-7 * parameters]
+
+    fit = least_squares(errors, np.zeros(6), max_nfev=200, ftol=1e-12, xtol=1e-12, gtol=1e-12)
+    return transformed(fit.x)
+
+
+def _pair_pattern(conformer, site, mode, centers, options, normal):
+    anchors = mode["anchors"]
+    symbols = [conformer[index].specie.symbol for index in anchors]
+    same = _atom_key(centers[0]) == _atom_key(centers[1])
+    pattern = "chelate_same_center" if same else "cross_center"
+    linear = _is_linear(conformer.cart_coords)
+    rolls = (0.0,) if linear else _spread_values(_option(options, "rolls", (0, 90, 180, 270)), circular=True)
+    azimuths = _spread_values(_option(options, "azimuths", (0, 90, 180, 270)), circular=True) if same else [0.0]
+    offset = int(_option(options, "orientation_phase", 0)) % len(azimuths)
+    azimuths = azimuths[offset:] + azimuths[:offset]
+    for roll, azimuth, scale in product(rolls, azimuths, _option(options, "distance_scales", (0.85, 1, 1.15))):
+        distances = np.array([_distance(symbol, atom, site, scale)
+                              for symbol, atom in zip(symbols, centers, strict=True)])
+        targets = _pair_targets(conformer.cart_coords, anchors, centers, distances, normal, azimuth)
+        placed = _rigid_pair(conformer.cart_coords, anchors, targets, roll)
+        actual = [np.linalg.norm(placed[index] - atom["coordinate"])
+                  for index, atom in zip(anchors, centers, strict=True)]
+        residual = float(np.max(np.abs(np.array(actual) - distances)))
+        yield _result(
+            placed, site, {**mode, "contact_pattern": pattern},
+            [_contact(index, atom, distance, pattern) for index, atom, distance
+             in zip(anchors, centers, distances, strict=True)], normal, scale,
+            (azimuth, 0, roll), ["contact_prior_residual"] if residual > 0.05 else [], residual,
+        )
+
+
+def _pair_poses(conformer, site, mode, options, normal, surface_atoms, tree, periodic=None):
+    local = site.get("surface_atoms", [])
+    if not local:
+        return
+    anchors = mode["anchors"]
+    span = float(np.linalg.norm(conformer[anchors[1]].coords - conformer[anchors[0]].coords))
+    scale = max(_option(options, "distance_scales", (0.85, 1, 1.15)))
+    surface_radius = periodic.largest_radius(site) if periodic is not None else max(_radius(atom["element"]) for atom in surface_atoms)
+    maximum_contact = scale * (max(_radius(conformer[i].specie.symbol) for i in anchors) + surface_radius)
+    patterns = []
+    seen = set()
+    requested = mode.get("requested_contact_pattern")
+    basis = _frame(normal)
+    local = sorted(local, key=lambda atom: (atom["element"], *np.round(
+        (np.asarray(atom["coordinate"]) - site["coordinate"]) @ basis, 8)))
+    for atom in local:
+        if requested in (None, "chelate_same_center"):
+            patterns.append(_pair_pattern(conformer, site, mode, (atom, atom), options, normal))
+        if requested == "chelate_same_center":
+            continue
+        # The reach criterion includes both external contacts. No restriction
+        # to adjacent centers is used; nonnearest centers remain candidates.
+        radius = span + 2 * maximum_contact + 1e-8
+        neighbors = (periodic.neighbors(atom, radius, site) if periodic is not None else
+                     [surface_atoms[j] for j in tree.query_ball_point(atom["coordinate"], radius)])
+        # Distance, chemistry and relative geometry determine early-budget
+        # order. Global atom numbers and absolute images do not define it.
+        neighbors = sorted(neighbors, key=lambda other: (
+            round(float(np.linalg.norm(np.asarray(other["coordinate"]) - atom["coordinate"])), 8),
+            other["element"], *np.round((np.asarray(other["coordinate"]) - atom["coordinate"]) @ basis, 8)))
+        for other in neighbors:
+            key = (_atom_key(atom), _atom_key(other))
+            if key[0] == key[1] or key in seen:
+                continue
+            seen.add(key)
+            patterns.append(_pair_pattern(conformer, site, mode, (atom, other), options, normal))
+    yield from _round_robin(patterns)
+
+
+def _face_poses(conformer, site, mode, options, normal, rng):
+    coords = np.asarray(conformer.cart_coords)
+    chosen = list(mode["anchors"]) if mode["anchors"] else list(range(len(conformer)))
+    center = coords[chosen].mean(axis=0)
+    relative = coords - center
+    is_free = mode["kind"] == "free"
+    atoms = site.get("surface_atoms", [])
+    if not atoms:
+        return
+    if is_free:
+        count = int(_option(options, "free_orientations", 4))
+        if count == 0:
+            return
+        if len(conformer) == 1:
+            count = min(count, 1)
+        rotations = [(rotation, None) for rotation in Rotation.random(count, random_state=rng).as_matrix()]
+    else:
+        _, _, vectors = np.linalg.svd(coords[chosen] - center, full_matrices=True)
+        # A two-atom π bond defines a side-on axis. A ring defines a plane.
+        if len(chosen) == 2:
+            align = _axis_rotation(vectors[0], _frame(normal)[:, 0])
+        else:
+            align = _axis_rotation(vectors[-1], normal)
+        faces = (mode["requested_ring_face"],) if "requested_ring_face" in mode else (1, -1)
+        if mode["kind"] != "ring":
+            faces = (None,)
+        flip = Rotation.from_rotvec(np.pi * _frame(normal)[:, 0]).as_matrix()
+        azimuths = _spread_values(_option(options, "azimuths", (0, 90, 180, 270)), circular=True)
+        offset = int(_option(options, "orientation_phase", 0)) % len(azimuths)
+        azimuths = azimuths[offset:] + azimuths[:offset]
+        rotations = [(Rotation.from_rotvec(np.deg2rad(angle) * normal).as_matrix()
+                      @ (flip if face == -1 else np.eye(3)) @ align, face)
+                     for angle, face in product(azimuths, faces)]
+    for rotation_index, (rotation, face) in enumerate(rotations):
+        placed_mode = {**mode, "ring_face": face} if face is not None else mode
+        oriented = relative @ rotation.T
+        for scale in _option(options, "distance_scales", (0.85, 1, 1.15)):
+            if is_free:
+                gap = max(_distance(conformer[i].specie.symbol, atom, site, scale, weak=True)
+                          for i in chosen for atom in atoms)
+                height = gap - float(np.min(oriented @ normal))
+                placed = oriented + np.asarray(site["coordinate"]) + height * normal
+                pose = _result(placed, site, placed_mode, [], normal, scale,
+                               flags=["unanchored_weak_contact_prior"])
+                pose["orientation"] = rigid_orientation(
+                    rotation, center, np.asarray(site["coordinate"]) + height * normal,
+                    _frame(normal), sampling={
+                        **_option(options, "orientation_seed", {}),
+                        "site_rank": _option(options, "orientation_site_rank", 0),
+                        "random_sample_index": rotation_index,
+                        "distribution": "SO(3) Haar",
+                    },
+                )
+                yield pose
+            else:
+                # Cooperative face candidates keep one explicit geometric
+                # contact edge per face atom to the nearest surface center.
+                reference = np.asarray(site["coordinate"])
+                assignments = [min(atoms, key=lambda atom: np.linalg.norm(
+                    reference + oriented[i] - atom["coordinate"])) for i in chosen]
+                distances = [_distance(conformer[i].specie.symbol, atom, site, scale)
+                             for i, atom in zip(chosen, assignments, strict=True)]
+                upper = max(distances) + np.ptp(oriented @ normal) + 5
+
+                def error(height):
+                    return sum((np.linalg.norm(reference + oriented[i] + height * normal - atom["coordinate"]) - d) ** 2
+                               for i, atom, d in zip(chosen, assignments, distances, strict=True))
+
+                fitted = minimize_scalar(error, bounds=(0, upper), method="bounded")
+                placed = oriented + reference + fitted.x * normal
+                contacts = [_contact(i, atom, d, f"{mode['kind']}_face")
+                            for i, atom, d in zip(chosen, assignments, distances, strict=True)]
+                residual = math.sqrt(float(fitted.fun) / len(chosen))
+                yield _result(placed, site, placed_mode, contacts, normal, scale,
+                              flags=["cooperative_face_prior", *( ["contact_prior_residual"] if residual > 0.05 else [])],
+                              score=residual)
+
+
+def _triple_poses(conformer, site, mode, options, normal):
+    atoms = site.get("surface_atoms", [])
+    if not atoms:
+        return
+    anchors = list(mode["anchors"])
+    source = conformer.cart_coords[anchors]
+    if np.linalg.matrix_rank(source - source.mean(axis=0), tol=1e-6) < 2:
+        return
+    assignments = [(atom, atom, atom) for atom in atoms]
+    if len(atoms) >= 3:
+        assignments.extend(combinations(atoms, 3))
+    for centers, scale in product(assignments, _option(options, "distance_scales", (0.85, 1, 1.15))):
+        distances = np.array([_distance(conformer[i].specie.symbol, atom, site, scale)
+                              for i, atom in zip(anchors, centers, strict=True)])
+        target = np.array([atom["coordinate"] for atom in centers]) + distances[:, None] * normal
+        source_center = source.mean(axis=0)
+        u, _, vt = np.linalg.svd((source - source_center).T @ (target - target.mean(axis=0)))
+        rotation = vt.T @ np.diag([1, 1, np.linalg.det(vt.T @ u.T)]) @ u.T
+        initial = (conformer.cart_coords - source_center) @ rotation.T + target.mean(axis=0)
+        pivot = initial[anchors].mean(axis=0)
+
+        def transform(parameters):
+            return (initial - pivot) @ Rotation.from_rotvec(parameters[3:]).as_matrix().T + pivot + parameters[:3]
+
+        def errors(parameters):
+            placed = transform(parameters)[anchors]
+            centers_xyz = np.array([atom["coordinate"] for atom in centers])
+            return np.r_[np.linalg.norm(placed - centers_xyz, axis=1) - distances,
+                         np.minimum(0, (placed - centers_xyz) @ normal), 1e-7 * parameters]
+
+        fit = least_squares(errors, np.zeros(6), max_nfev=200)
+        placed = transform(fit.x)
+        residual = float(np.max(np.abs(errors(fit.x)[:3])))
+        contacts = [_contact(i, atom, distance, "three_anchor") for i, atom, distance
+                    in zip(anchors, centers, distances, strict=True)]
+        yield _result(placed, site, mode, contacts, normal, scale,
+                      flags=["contact_prior_residual"] if residual > 0.05 else [], score=residual)
+
+
+def _site_poses(conformer, site, mode, options, rng, surface_atoms, tree, periodic=None):
+    normals = site.get("normals", [site.get("normal", [0, 0, 1])])
+    streams = []
+    for raw_normal in normals:
+        normal = _unit(raw_normal)
+        if mode["kind"] == "single":
+            streams.append(_single_poses(conformer, site, mode, options, normal))
+        elif mode["kind"] == "pair":
+            streams.append(_pair_poses(conformer, site, mode, options, normal, surface_atoms, tree, periodic))
+        elif mode["kind"] == "triple":
+            streams.append(_triple_poses(conformer, site, mode, options, normal))
+        else:
+            streams.append(_face_poses(conformer, site, mode, options, normal, rng))
+    yield from _round_robin(streams)
+
+
+def pose_matches_region(pose, selected_surface_indices, rule="any"):
+    """Check actual contact centres, preserving distinct periodic endpoints.
+
+    The selected set uses expanded-slab zero-based atom identities. Different
+    images of one selected atom remain selected. Free orientations have no
+    intended contacts and are placed in the selected reference-site region.
+    """
+    selected = set(selected_surface_indices)
+    if not selected:
+        return True
+    centers = {int(edge["surface_index"]) for edge in pose.get("contacts", [])}
+    if not centers:
+        centers = {int(atom["index"]) for atom in pose["site"].get("surface_atoms", [])}
+    membership = [index in selected for index in centers]
+    return bool(membership) and (all(membership) if rule == "all" else any(membership))
+
+
+def _region_poses(poses, selected, rule):
+    for pose in poses:
+        if pose_matches_region(pose, selected, rule):
+            yield pose
+
+
+def _site_orientation_key(site):
+    # Slab atom identities and relative endpoint geometry survive a uniform
+    # translation and its coordinate wrapping. Absolute positions, ordering
+    # and cell-image labels must not decide finite-budget orientation phases.
+    origin = np.asarray(site["coordinate"], dtype=float)
+    endpoints = tuple(sorted(
+        (int(atom["index"]), *np.round(np.asarray(atom["coordinate"]) - origin, 8))
+        for atom in site.get("surface_atoms", [])
+    ))
+    return (tuple(sorted({endpoint[0] for endpoint in endpoints})),
+            str(site.get("site_type", "")), endpoints)
+
+
+def pose_streams(conformer, sites, modes, options, seed=61453, *, max_streams=None, slab=None):
+    """Return streams separating environment/mode/conformer/approach/distance.
+
+    Each ``{'key','environment','mode','site_count','generator'}`` stream
+    round-robins its sites with one fixed approach branch and distance scale.
+    Pair modes additionally split shared-center chelation and cross-center
+    contacts, so short-distance candidates cannot consume their scan budget.
+    No stream/candidate budget is
+    silently imposed here: the caller owns budget and coverage accounting.
+    Surface atom pairs include nonnearest centers within geometric reach.
+    """
+    sites = list(sites)
+    atoms = _surface_atoms(sites)
+    if not atoms:
+        return []
+    tree = cKDTree(np.array([atom["coordinate"] for atom in atoms]))
+    periodic = _PeriodicSurfaceSearch(slab, sites) if slab is not None else None
+    region = set(int(index) for index in _option(options, "surface_region_indices", ()))
+    if region:
+        mapping = (_option(options, "_surface_input_indices", None)
+                   or slab.site_properties.get("adsorption_input_index", list(range(1, len(slab) + 1)))
+                   if slab is not None else None)
+        selected_surface = ({index for index, original in enumerate(mapping) if int(original) in region}
+                            if mapping is not None else {index - 1 for index in region})
+    else:
+        selected_surface = set()
+    if region and not selected_surface:
+        return []
+    grouped = defaultdict(list)
+    for site in sites:
+        environment = site.get("budget_group", site.get("environment", "unspecified"))
+        environment = environment if isinstance(environment, str) else json.dumps(environment, sort_keys=True, default=str)
+        normals = site.get("normals", [site.get("normal", [0, 0, 1])])
+        labels = site.get("normal_labels", [])
+        occurrences = defaultdict(int)
+        for index, normal in enumerate(normals):
+            label = str(labels[index]) if index < len(labels) else f"approach_{index}"
+            occurrence = occurrences[label]
+            occurrences[label] += 1
+            branch = label if occurrence == 0 else f"{label}:{occurrence}"
+            local = {**site, "normals": [normal], "normal_labels": [branch], "approach_label": branch}
+            grouped[environment, branch].append(local)
+    conformer_id = int(conformer.properties.get("conformer_id", 0))
+    maximum = int(_option(options, "max_denticity", 2))
+    seed_sequence = np.random.SeedSequence(seed)
+    streams = []
+    for mode in modes:
+        if mode.get("denticity", len(mode["anchors"])) > maximum:
+            continue
+        if mode["kind"] == "free" and int(_option(options, "free_orientations", 4)) == 0:
+            continue
+        patterns = (mode.get("requested_contact_pattern"),)
+        if mode["kind"] == "pair" and patterns == (None,):
+            patterns = ("chelate_same_center", "cross_center")
+        for (environment, approach), local_sites in sorted(grouped.items()):
+            if mode.get("interaction_type") == "hydrogen_bond":
+                local_sites = [site for site in local_sites if any(
+                    atom["element"] in _HBOND_ELEMENTS for atom in site.get("surface_atoms", []))]
+                if not local_sites:
+                    continue
+            # Use consecutive ranks rather than raw atom indices as phases.
+            # Sparse layer indices can share one residue modulo the angle
+            # grid and otherwise make every site start at the same pole.
+            ordered_sites = sorted(local_sites, key=_site_orientation_key)
+            faces = (mode.get("requested_ring_face"),)
+            if mode["kind"] == "ring" and faces == (None,):
+                faces = (1, -1)
+            for scale, pattern, face in product(_option(options, "distance_scales", (0.85, 1, 1.15)), patterns, faces):
+                if not region and max_streams is not None and len(streams) >= max_streams:
+                    raise ValueError("分层数超过总起点预算，无法为每层分配一个起点；请提高总预算或减少采样维度。")
+                local_options = copy(options)
+                if isinstance(local_options, dict):
+                    local_options["distance_scales"] = (float(scale),)
+                else:
+                    local_options.distance_scales = (float(scale),)
+                local_mode = {**mode}
+                if pattern is not None:
+                    local_mode["requested_contact_pattern"] = pattern
+                if face is not None:
+                    local_mode["requested_ring_face"] = face
+                child_seed = seed_sequence.spawn(1)[0]
+                rng = np.random.default_rng(child_seed)
+                generators = []
+                for site_rank, site in enumerate(ordered_sites):
+                    site_options = copy(local_options)
+                    phase = int(_option(options, "orientation_phase", 0)) + site_rank
+                    if isinstance(site_options, dict):
+                        site_options["orientation_phase"] = phase
+                        site_options["orientation_seed"] = {"root_seed": int(seed), "stream_spawn_key": list(child_seed.spawn_key)}
+                        site_options["orientation_site_rank"] = site_rank
+                    else:
+                        site_options.orientation_phase = phase
+                        site_options.orientation_seed = {"root_seed": int(seed), "stream_spawn_key": list(child_seed.spawn_key)}
+                        site_options.orientation_site_rank = site_rank
+                    generator = _site_poses(conformer, site, local_mode, site_options, rng, atoms, tree, periodic)
+                    if region:
+                        generator = _region_poses(generator, selected_surface,
+                                                  _option(options, "surface_region_rule", "any"))
+                    generators.append(generator)
+                generator = _round_robin(generators)
+                if region:
+                    first = next(generator, None)
+                    if first is None:
+                        continue
+                    generator = chain((first,), generator)
+                if max_streams is not None and len(streams) >= max_streams:
+                    raise ValueError("分层数超过总起点预算，无法为每层分配一个起点；请提高总预算或减少采样维度。")
+                streams.append({
+                    "key": (environment, mode["kind"], tuple(mode["anchors"]), conformer_id,
+                            approach, float(scale), pattern, mode.get("interaction_type", "chemical"), face),
+                    "environment": environment, "mode": local_mode,
+                    "approach_label": approach, "distance_scale": float(scale),
+                    "contact_pattern": pattern, "site_count": len(local_sites),
+                    "generator": generator,
+                })
+    return streams
+
+
+def iter_binding_poses(conformer, sites, modes, options, seed=61453, *, slab=None):
+    """Interleave all lazy strata without silently truncating their coverage."""
+    yield from _round_robin(stream["generator"]
+                            for stream in pose_streams(conformer, sites, modes, options, seed, slab=slab))

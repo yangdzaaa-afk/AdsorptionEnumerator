@@ -1,0 +1,193 @@
+"""One real, offline desktop workflow with VTK kept in its separate process.
+
+Run this native integration module separately from in-process VTK tests.
+"""
+
+import hashlib
+import importlib.util
+import json
+from pathlib import Path
+import shutil
+import time
+
+import pytest
+
+from adsorption_support import gui
+from adsorption_support.result_selection import load_run
+from adsorption_support.tk_lifecycle import MainThreadGC
+
+
+def wait_for(root, predicate, *, timeout=30):
+    deadline = time.monotonic() + timeout
+    while not predicate() and time.monotonic() < deadline:
+        root.update()
+        time.sleep(0.01)
+    assert predicate(), "Desktop operation did not finish before timeout"
+    root.update_idletasks()
+
+
+def test_offline_generate_pick_five_export_move_and_reopen(tmp_path, monkeypatch):
+    pytest.importorskip("vtkmodules")
+    script = Path(__file__).resolve().parents[2] / "adsorption-C.py"
+    spec = importlib.util.spec_from_file_location("adsorption_real_desktop", script)
+    program = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(program)
+    surface = tmp_path / "中文 带空格" / "表面结构"
+    surface.parent.mkdir()
+    shutil.copy2(script.parent / "adsorption_support/examples/POSCAR_Cu111", surface)
+    defaults = dict(gui.DEFAULTS, poscar=str(surface), adsorbate="name:CO2",
+                    output=str(tmp_path / "结果"), offline=True, make_plot=False,
+                    conformers=1, budget_per_stratum=2, off_symmetry=0,
+                    max_candidates=100, max_denticity=1, distance_scales=(1.,))
+    errors = []
+    with MainThreadGC() as guard:
+        try:
+            root = gui.tk.Tk()
+        except gui.tk.TclError as error:
+            pytest.skip(f"Tk display unavailable: {error}")
+        guard.attach(root)
+        app = None
+        try:
+            root.geometry("1040x820+40+40")
+            root.report_callback_exception = lambda *args: errors.append(str(args))
+            app = gui.create_app(root, program.generate, defaults, resolver_callback=program.resolve)
+            root.update()
+            wait_for(root, lambda: str(app.start_button.cget("state")) == "normal")
+            app.start()
+            wait_for(root, lambda: not app.running)
+            assert len(app._result_rows) >= 5
+            wait_for(root, lambda: app.embedded_preview._image is not None)
+            assert not errors
+            for index in range(5):
+                app._browser_key("space")
+                if index < 4:
+                    app._browser_key("Down")
+            app.note_text.set("跨筛选保留的人工备注")
+            last = app._result_rows[app._current_index]["file"]
+            checked = set(app._checked_files)
+            assert len(checked) == 5
+            app.element_filter.set("Ag")
+            app._filter_changed()
+            assert not app._visible_rows()
+            assert app._checked_files == checked
+            app.clear_filters()
+            app._show_page(0, preferred_index=next(i for i, row in enumerate(app._result_rows) if row["file"] == last))
+            monkeypatch.setattr(gui.filedialog, "askdirectory", lambda **_kwargs: str(tmp_path))
+            app.export_layout.set("独立目录 / POSCAR")
+            app.export_checked()
+            wait_for(root, lambda: not app._selection_busy)
+            selections = list(tmp_path.glob("*/selection.json"))
+            assert len(selections) == 1
+            manifest = json.loads(selections[0].read_text())
+            exported = list(selections[0].parent.glob("*/POSCAR"))
+            assert len(exported) == 5
+            original_hashes = {hashlib.sha256((Path(app.result["output"]) / Path(name).name).read_bytes()).hexdigest()
+                               for name in checked}
+            assert {hashlib.sha256(path.read_bytes()).hexdigest() for path in exported} == original_hashes
+            assert manifest["count"] == 5
+            app._save_browser_state()
+            original = Path(app.result["output"])
+            app.close()
+            wait_for(root, lambda: app._destroyed)
+            app = None
+            root = None
+
+            moved = tmp_path / "移动后的结果"
+            shutil.move(original, moved)
+            root = gui.tk.Tk()
+            root.withdraw()
+            guard.attach(root)
+            root.report_callback_exception = lambda *args: errors.append(str(args))
+            app = gui.create_app(root, program.generate, dict(gui.DEFAULTS, poscar=str(surface)))
+            app._run_selection_task("open", lambda: load_run(moved))
+            wait_for(root, lambda: not app._selection_busy)
+            assert app._checked_files == checked
+            assert app._result_rows[app._current_index]["file"] == last
+            assert app._notes[last] == "跨筛选保留的人工备注"
+            assert app.values["adsorbate"].get() == "name:CO2"
+            assert not errors
+        finally:
+            if app is not None and not app._destroyed:
+                app.close()
+                wait_for(root, lambda: app._destroyed)
+            app = None
+            root = None
+
+
+
+def test_preflight_gate_and_persistent_input_selection_with_real_worker(tmp_path):
+    pytest.importorskip("vtkmodules")
+    from pymatgen.core import Lattice, Structure
+    from pymatgen.io.vasp.inputs import Poscar
+
+    script = Path(__file__).resolve().parents[2] / "adsorption-C.py"
+    spec = importlib.util.spec_from_file_location("adsorption_real_input_ui", script)
+    program = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(program)
+    example = script.parent / "adsorption_support/examples/POSCAR_Cu111"
+    bulk = tmp_path / "无真空 体相"
+    Poscar(Structure(Lattice.cubic(3.6), ["Cu"] * 4,
+                    [[0, 0, 0], [0, .5, .5], [.5, 0, .5], [.5, .5, 0]])).write_file(bulk)
+    calls, errors = [], []
+    defaults = dict(gui.DEFAULTS, poscar=str(example), adsorbate="name:CO2", offline=True,
+                    repeat=(2, 2, 1), output=str(tmp_path / "unused-output"))
+    with MainThreadGC() as guard:
+        try:
+            root = gui.tk.Tk()
+        except gui.tk.TclError as error:
+            pytest.skip(f"Tk display unavailable: {error}")
+        guard.attach(root)
+        app = None
+        try:
+            root.geometry("1040x820+40+40")
+            root.report_callback_exception = lambda *args: errors.append(str(args))
+            app = gui.create_app(root, lambda **kwargs: calls.append(kwargs), defaults,
+                                 resolver_callback=program.resolve)
+            wait_for(root, lambda: str(app.start_button.cget("state")) == "normal")
+            app.preview_surface_input()
+            wait_for(root, lambda: app._input_preview_kind == "surface" and app.input_preview._image is not None)
+            app.region_options_open.set(True)
+            app.input_preview.display["all_substrate"].set(True)
+            app.input_preview._display_changed()
+            app.values["surface_region_indices"].set("1,3")
+            wait_for(root, lambda: app.input_preview._last_frame_info.get("selection_visible_count") == 8)
+            assert app.input_preview._last_frame_info["selection_actor_count"] == 1
+            app._input_atom_picked({"poscar_index": 1})
+            wait_for(root, lambda: app.input_preview._last_frame_info.get("selection_count") == 4)
+            app.undo_input_pick()
+            wait_for(root, lambda: app.input_preview._last_frame_info.get("selection_count") == 8)
+            app.values["surface_side"].set(gui.SURFACE_SIDES["bottom"])
+            wait_for(root, lambda: app._input_preview_kind == "surface"
+                     and app.input_preview._last_frame_info.get("selection_count") == 8)
+            assert app.values["surface_region_indices"].get() == "1,3"
+
+            app.preview_molecule_input()
+            wait_for(root, lambda: app._input_preview_kind == "molecule" and app.input_preview._image is not None)
+            app.values["anchors"].set("1,3")
+            app.values["required_anchor_indices"].set("1,3")
+            app.anchor_pick_mode.set("必须同时结合")
+            wait_for(root, lambda: app.input_preview._last_frame_info.get("selection_count") == 2)
+            assert app.input_preview._selection == [{"kind": "required_anchor", "indices": [1, 3]}]
+            app._input_atom_picked({"poscar_index": 2})
+            assert app.values["required_anchor_indices"].get() == "1,3"
+            assert "两个" in app.input_status.get()
+
+            app.values["poscar"].set(str(bulk))
+            app.preview_molecule_input()
+            wait_for(root, lambda: app._surface_generation_state()[0] == "error"
+                     and app._input_preview_kind == "molecule")
+            assert str(app.start_button.cget("state")) == "disabled"
+            assert "真空" in app.surface_check_text.get()
+            app.start()
+            assert not calls
+            assert app._input_preview_kind == "molecule"
+            app.values["geometry_mode"].set(gui.GEOMETRY_MODES["manual"])
+            wait_for(root, lambda: str(app.start_button.cget("state")) == "normal")
+            assert app._surface_validation["diagnostic"]["user_override"]
+            assert not errors
+        finally:
+            if app is not None and not app._destroyed:
+                app.close()
+                wait_for(root, lambda: app._destroyed)
+            app = None
+            root = None

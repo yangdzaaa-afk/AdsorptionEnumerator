@@ -1,0 +1,263 @@
+"""Portable result browsing state and lossless selected-POSCAR export.
+
+Only standard-library modules are used. Browser choices are stored separately
+from scientific metadata; reopening and export never modify candidate files.
+"""
+
+from __future__ import annotations
+
+import csv
+from datetime import datetime, timezone
+import hashlib
+import json
+import os
+from pathlib import Path, PurePosixPath, PureWindowsPath
+import shutil
+import tempfile
+import uuid
+
+
+def _root(output):
+    root = Path(output).expanduser().resolve()
+    if not root.is_dir():
+        raise FileNotFoundError(f"结果目录不存在：{root}")
+    return root
+
+
+def _parts(value):
+    text = os.fspath(value).strip()
+    if not text or "\x00" in text:
+        raise ValueError("候选文件名为空或无效。")
+    windows = PureWindowsPath(text)
+    path = PurePosixPath(text.replace("\\", "/"))
+    return text, path, path.is_absolute() or bool(windows.drive)
+
+
+def _inside(root, path):
+    resolved = path.resolve()
+    return resolved if resolved.is_relative_to(root) else None
+
+
+def safe_candidate_path(output, row_file) -> Path:
+    """Resolve a manifest file within the current run, never an old directory.
+
+    Relative paths are preferred. Stale absolute paths may be recovered by a
+    unique basename in the current run. Ambiguous names and escaping symlinks
+    fail explicitly rather than opening a different candidate.
+    """
+    root = _root(output)
+    text, path, absolute = _parts(row_file)
+    if not absolute and ".." in path.parts:
+        raise ValueError(f"候选路径不能越出结果目录：{row_file}")
+    if absolute:
+        original = _inside(root, Path(text))
+        if original is not None and original.is_file():
+            return original
+    else:
+        candidate = _inside(root, root.joinpath(*path.parts))
+        if candidate is None:
+            raise ValueError(f"候选路径指向结果目录之外：{row_file}")
+        if candidate.is_file():
+            return candidate
+    basename = path.name
+    direct = _inside(root, root / basename)
+    if direct is not None and direct.is_file():
+        return direct
+    matches = []
+    for candidate in root.rglob(basename):
+        resolved = _inside(root, candidate)
+        if resolved is not None and resolved.is_file() and resolved not in matches:
+            matches.append(resolved)
+    if len(matches) > 1:
+        raise ValueError(f"结果目录内有多个同名候选，无法自动选择：{basename}")
+    if matches:
+        return matches[0]
+    raise FileNotFoundError(f"当前结果目录中找不到候选：{row_file}")
+
+
+def _portable_key(root, value):
+    if value is None or value == "":
+        return None
+    try:
+        return safe_candidate_path(root, value).relative_to(root).as_posix()
+    except FileNotFoundError:
+        _, path, absolute = _parts(value)
+        if not absolute and ".." in path.parts:
+            raise ValueError(f"候选路径不能越出结果目录：{value}") from None
+        # A missing selection remains visible in browser state, allowing a
+        # user to restore its file without silently losing the checkbox.
+        return path.name if absolute else path.as_posix()
+
+
+def load_run(output) -> tuple[dict, list[dict], dict]:
+    """Reopen a result directory, including one copied or moved elsewhere.
+
+    Returns a GUI-compatible result dictionary, manifest rows, and an in-memory
+    metadata copy. Missing candidates stay in rows and ``missing_files``;
+    ``files`` contains only current files. Nothing is written to the source.
+    """
+    root = _root(output)
+    metadata_path = root / "metadata.json"
+    csv_path = root / "manifest.csv"
+    metadata = json.loads(metadata_path.read_text(encoding="utf-8"))
+    if not isinstance(metadata, dict):
+        raise ValueError(f"metadata.json 必须是对象：{metadata_path}")
+    with csv_path.open(encoding="utf-8-sig", newline="") as handle:
+        reader = csv.DictReader(handle)
+        if not reader.fieldnames or "file" not in reader.fieldnames:
+            raise ValueError(f"manifest.csv 缺少 file 列：{csv_path}")
+        rows = [dict(row) for row in reader]
+    files, missing = [], []
+    for row in rows:
+        if not row.get("file"):
+            continue
+        original = row["file"]
+        row["file"] = _portable_key(root, original)
+        try:
+            path = safe_candidate_path(root, row["file"])
+        except FileNotFoundError:
+            missing.append(row["file"])
+        else:
+            files.append(str(path))
+    reports = {"csv": str(csv_path), "metadata": str(metadata_path), "xlsx": None,
+               "rejections_csv": str(root / "rejections.csv") if (root / "rejections.csv").is_file() else None}
+    if (root / "adsorption_report.xlsx").is_file():
+        reports["xlsx"] = str(root / "adsorption_report.xlsx")
+    metadata["reports"] = reports.copy()
+    metadata["output_files"] = files
+    for key, basename in (("candidate_ledger", "candidate_ledger.jsonl"),
+                          ("membership", "membership.csv")):
+        if (root / basename).is_file():
+            metadata[key] = str(root / basename)
+    plot = root / "adsorption_sites.png"
+    result = {**reports, "output": str(root), "files": files,
+              "stats": metadata.get("stats", {}), "missing_files": missing,
+              "plot": str(plot) if plot.is_file() else None}
+    return result, rows, metadata
+
+
+def _atomic_json(path, value):
+    text = json.dumps(value, ensure_ascii=False, indent=2, allow_nan=False) + "\n"
+    temporary = None
+    try:
+        with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", prefix=f".{path.name}-",
+                                         suffix=".tmp", dir=path.parent, delete=False) as handle:
+            temporary = Path(handle.name)
+            handle.write(text)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(temporary, path)
+    finally:
+        if temporary is not None:
+            temporary.unlink(missing_ok=True)
+
+
+def save_browser_state(output, checked_files, current_file=None, **extra) -> dict:
+    """Atomically persist checkboxes, current candidate and optional UI state."""
+    root = _root(output)
+    checked = list(dict.fromkeys(
+        value for item in checked_files if (value := _portable_key(root, item)) is not None
+    ))
+    state = {**extra, "schema_version": "adsorption-browser-state-1",
+             "checked_files": checked, "current_file": _portable_key(root, current_file)}
+    _atomic_json(root / "browse_state.json", state)
+    return state
+
+
+def load_browser_state(output) -> dict:
+    """Load browsing preferences without changing the scientific run metadata."""
+    root = _root(output)
+    default = {"schema_version": "adsorption-browser-state-1", "checked_files": [],
+               "current_file": None}
+    path = root / "browse_state.json"
+    if not path.is_file():
+        return default
+    try:
+        state = json.loads(path.read_text(encoding="utf-8"))
+        if not isinstance(state, dict) or not isinstance(state.get("checked_files", []), list):
+            raise ValueError("浏览状态必须包含勾选文件列表。")
+        checked = list(dict.fromkeys(
+            value for item in state.get("checked_files", []) if (value := _portable_key(root, item)) is not None
+        ))
+        return {**default, **state, "checked_files": checked,
+                "current_file": _portable_key(root, state.get("current_file"))}
+    except (OSError, TypeError, ValueError) as error:
+        return {**default, "state_error": f"{type(error).__name__}: {error}"}
+
+
+def _table_value(value):
+    if isinstance(value, (dict, list, tuple)):
+        return json.dumps(value, ensure_ascii=False, allow_nan=False)
+    return value
+
+
+def export_selected(output, selected_rows, destination, *, layout="flat") -> dict:
+    """Copy selected POSCAR bytes to a unique directory with complete lineage.
+
+    All sources are checked before creating the export directory. Duplicate
+    selections are copied once. Failure removes only this call's new directory
+    and raises; no success dictionary is returned for partial exports.
+    """
+    if layout not in {"flat", "directories"}:
+        raise ValueError("导出布局必须为 flat 或 directories。")
+    root = _root(output)
+    prepared, seen = [], set()
+    for row in selected_rows:
+        record = dict(row)
+        path = safe_candidate_path(root, record.get("file", ""))
+        if path in seen:
+            continue
+        seen.add(path)
+        prepared.append((record, path))
+    if not prepared:
+        raise ValueError("请至少勾选一个有效构型。")
+    destination = Path(destination).expanduser().resolve()
+    destination.mkdir(parents=True, exist_ok=True)
+    stamp = datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S_%f")
+    exported = destination / f"selected_poscars_{stamp}_{uuid.uuid4().hex[:8]}"
+    exported.mkdir(exist_ok=False)
+    records, selections, files = [], [], []
+    names = set()
+    try:
+        for ordinal, (record, source) in enumerate(prepared, start=1):
+            name = source.name
+            if name in names:
+                name = f"{ordinal:05d}_{name}"
+                while name in names:
+                    name = f"{ordinal:05d}_{name}"
+            names.add(name)
+            if layout == "directories":
+                stem = Path(name).stem if Path(name).suffix else name
+                directory = exported / f"{ordinal:05d}_{stem}"
+                directory.mkdir(exist_ok=False)
+                name = (directory.relative_to(exported) / "POSCAR").as_posix()
+            target = exported / name
+            shutil.copyfile(source, target)
+            source_digest = hashlib.sha256(source.read_bytes()).hexdigest()
+            target_digest = hashlib.sha256(target.read_bytes()).hexdigest()
+            if source_digest != target_digest:
+                raise OSError(f"导出后文件校验不一致：{source.name}")
+            source_key = source.relative_to(root).as_posix()
+            records.append({**record, "file": name, "source_file": source_key,
+                            "sha256": target_digest})
+            selections.append({"candidate_id": record.get("candidate_id"), "file": name,
+                               "source_file": source_key, "sha256": target_digest,
+                               "manifest_row": record})
+            files.append(str(target))
+        manifest_path = exported / "manifest.csv"
+        headers = list(dict.fromkeys(key for row in records for key in row))
+        with manifest_path.open("x", encoding="utf-8-sig", newline="") as handle:
+            writer = csv.DictWriter(handle, fieldnames=headers)
+            writer.writeheader()
+            writer.writerows({key: _table_value(value) for key, value in row.items()} for row in records)
+        selection_path = exported / "selection.json"
+        _atomic_json(selection_path, {"schema_version": "adsorption-selection-1",
+                                     "source_output": str(root), "count": len(files),
+                                     "layout": layout,
+                                     "created_utc": datetime.now(timezone.utc).isoformat(),
+                                     "candidates": selections})
+    except BaseException:
+        shutil.rmtree(exported)
+        raise
+    return {"output": str(exported), "files": files, "csv": str(manifest_path),
+            "selection": str(selection_path), "count": len(files), "layout": layout}

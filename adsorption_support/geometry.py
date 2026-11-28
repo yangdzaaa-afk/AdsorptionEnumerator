@@ -1,0 +1,415 @@
+"""Finite adsorption pose sampling and fixed-surface geometry checks."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from itertools import product
+
+import numpy as np
+from ase.data import atomic_numbers, covalent_radii
+from pymatgen.core import Lattice
+from pymatgen.symmetry.analyzer import SpacegroupAnalyzer
+from scipy.optimize import linear_sum_assignment
+
+
+@dataclass
+class SamplingOptions:
+    pipeline: str = "periodic_contact_v3"
+    conformers: int = 12
+    conformer_rmsd: float = 0.25
+    energy_window: float = 20.0
+    anchors: str = "heavy"
+    azimuths: tuple = (0.0, 90.0, 180.0, 270.0)
+    tilts: tuple = (0.0, 45.0, 90.0, 135.0, 180.0)
+    rolls: tuple = (0.0, 90.0, 180.0, 270.0)
+    heights: tuple = (2.0,)
+    dedup_tol: float = 0.002
+    similarity_tol: float = 0.0
+    collision_scale: float = 0.65
+    max_candidates: int = 200000
+    site_symmetry: bool = False
+    penetration_tolerance: float = 0.5
+    distance_scales: tuple = (0.85, 1.0, 1.15)
+    free_orientations: int = 4
+    off_symmetry: int = 2
+    max_denticity: int = 2
+    budget_per_stratum: int = 24
+    reference_geometry: bool = True
+    energy_prune: bool = False
+    surface_side: str = "top"
+    geometry_mode: str = "slab"
+    molecular_charge: int | None = None
+    molecular_multiplicity: int | None = None
+    surface_region_indices: tuple = ()
+    surface_region_rule: str = "any"
+    binding_kinds: tuple = ("single", "chelate_same_center", "cross_center", "pi", "ring", "free")
+    required_anchor_indices: tuple = ()
+
+    @classmethod
+    def from_dict(cls, data=None, height=2.0):
+        values = dict(data or {})
+        if values.get("heights") is None:
+            values["heights"] = (height,)
+        result = cls(**values)
+        for name in ("surface_region_indices", "required_anchor_indices"):
+            value = getattr(result, name)
+            if value is None or value == "":
+                value = ()
+            if isinstance(value, str):
+                value = value.replace("，", ",").replace(";", ",").replace(" ", ",")
+                value = [item for item in value.split(",") if item]
+            try:
+                integers = tuple(int(item) for item in value)
+                valid = all(not isinstance(item, bool) and float(item) == integer and integer >= 1
+                            for item, integer in zip(value, integers, strict=True))
+            except (TypeError, ValueError, OverflowError) as error:
+                raise ValueError(f"{name} 需要从 1 开始的原子整数编号。") from error
+            if not valid or len(integers) != len(set(integers)):
+                raise ValueError(f"{name} 需要不重复的正整数原子编号。")
+            setattr(result, name, integers)
+        if result.surface_region_rule not in {"any", "all"}:
+            raise ValueError("表面选区规则必须为 any 或 all。")
+        kinds = result.binding_kinds
+        if isinstance(kinds, str):
+            kinds = kinds.replace("，", ",").replace(";", ",").replace(" ", ",")
+            kinds = [item for item in kinds.split(",") if item]
+        kinds = tuple(dict.fromkeys(kinds))
+        known = {"single", "chelate_same_center", "cross_center", "pi", "ring", "free"}
+        if not kinds or set(kinds) - known:
+            raise ValueError("结合方式需要至少选择一种 single / chelate_same_center / cross_center / pi / ring / free。")
+        result.binding_kinds = kinds
+        for name in ("molecular_charge", "molecular_multiplicity"):
+            value = getattr(result, name)
+            if value is not None:
+                if isinstance(value, bool) or not np.isfinite(float(value)) or int(value) != float(value):
+                    raise ValueError(f"{name} 必须是整数或留空。")
+                if name == "molecular_multiplicity" and int(value) < 1:
+                    raise ValueError("分子多重度必须为正整数。")
+                setattr(result, name, int(value))
+        for field in ("azimuths", "tilts", "rolls", "heights", "distance_scales"):
+            value = getattr(result, field)
+            if isinstance(value, str):
+                value = value.replace("，", ",").replace(";", ",").replace(" ", ",")
+                value = [x for x in value.split(",") if x]
+            numbers = tuple(float(x) for x in value)
+            if not numbers or not np.all(np.isfinite(numbers)):
+                raise ValueError(f"{field} 需要至少一个有限数值。")
+            if field in ("heights", "distance_scales") and min(numbers) <= 0:
+                raise ValueError(f"{field} 必须全部大于 0。")
+            if field == "tilts" and (min(numbers) < 0 or max(numbers) > 180):
+                raise ValueError("倾角范围为 0–180°。")
+            if field not in ("heights", "distance_scales"):
+                numbers = tuple(x % 360 for x in numbers)
+            setattr(result, field, tuple(dict.fromkeys(numbers)))
+        for name in ("conformers", "max_candidates", "budget_per_stratum", "max_denticity"):
+            value = getattr(result, name)
+            if not np.isfinite(float(value)) or int(value) != float(value) or int(value) < 1:
+                raise ValueError(f"{name} 必须是正整数。")
+            setattr(result, name, int(value))
+        for name in ("free_orientations", "off_symmetry"):
+            value = getattr(result, name)
+            if not np.isfinite(float(value)) or int(value) != float(value) or int(value) < 0:
+                raise ValueError(f"{name} 必须是非负整数。")
+            setattr(result, name, int(value))
+        if result.max_denticity > 2:
+            raise ValueError("当前多齿约束摆放支持 1–2 个锚点；环面/π 模式单独采样。")
+        if len(result.required_anchor_indices) > result.max_denticity:
+            raise ValueError("必需同时结合的锚点数超过当前最大结合齿数。")
+        if result.pipeline not in ("periodic_contact_v3", "legacy_grid_v2"):
+            raise ValueError("未知候选生成算法。")
+        if result.pipeline == "legacy_grid_v2" and (result.surface_region_indices or result.required_anchor_indices
+                or set(result.binding_kinds) != known):
+            raise ValueError("表面选区、指定必需锚点及结合方式选择仅适用于周期接触 v3。")
+        if result.surface_side not in ("top", "bottom", "both"):
+            raise ValueError("吸附面必须为 top / bottom / both。")
+        if result.geometry_mode not in ("slab", "manual"):
+            raise ValueError("基底适用模式必须为 slab / manual。")
+        for name in ("conformer_rmsd", "dedup_tol", "collision_scale", "energy_window",
+                     "penetration_tolerance", "similarity_tol"):
+            value = float(getattr(result, name))
+            if not np.isfinite(value) or value < 0:
+                raise ValueError(f"{name} 必须是非负有限数。")
+            if name in ("conformer_rmsd", "dedup_tol", "collision_scale") and value == 0:
+                raise ValueError(f"{name} 必须大于 0。")
+            setattr(result, name, value)
+        if result.collision_scale > 1:
+            raise ValueError("碰撞半径系数范围为 (0, 1]。")
+        return result
+
+    def angle_grid(self):
+        return product(self.azimuths, self.tilts, self.rolls)
+
+
+def surface_frame(slab):
+    a, b, c = slab.lattice.matrix
+    normal = np.cross(a, b)
+    norm = np.linalg.norm(normal)
+    if norm < 1e-10:
+        raise ValueError("基底晶胞 a、b 向量不能共线。")
+    normal = normal / norm
+    if np.dot(normal, c) < 0:
+        normal = -normal
+    tangent = a / np.linalg.norm(a)
+    return normal, np.column_stack((tangent, np.cross(normal, tangent), normal))
+
+
+def unwrap_slab(slab):
+    """Put a slab split across c into one contiguous slab, retaining properties."""
+    if not slab.is_ordered or len(slab) < 1:
+        raise ValueError("POSCAR 必须是包含有序原子的基底。")
+    z = np.mod(slab.frac_coords[:, 2], 1.0)
+    ordered = np.sort(z)
+    gaps = np.diff(np.r_[ordered, ordered[0] + 1])
+    cut = ordered[(int(np.argmax(gaps)) + 1) % len(ordered)]
+    new_z = np.where(z < cut - 1e-9, z + 1, z)
+    result = slab.copy()
+    delta = new_z - slab.frac_coords[:, 2]
+    for index, amount in enumerate(delta):
+        if abs(amount) > 1e-9:
+            result.translate_sites([index], [0, 0, amount], frac_coords=True, to_unit_cell=False)
+    return result
+
+
+def select_anchors(molecule, selection):
+    symbols = [site.specie.symbol for site in molecule]
+    if selection == "heavy":
+        result = [i for i, symbol in enumerate(symbols) if symbol != "H"]
+        return result or list(range(len(molecule)))
+    if selection == "all":
+        return list(range(len(molecule)))
+    try:
+        if isinstance(selection, str):
+            selection = selection.replace("，", ",").replace(" ", ",").split(",")
+        result = list(dict.fromkeys(int(value) - 1 for value in selection if str(value)))
+    except (ValueError, TypeError) as exc:
+        raise ValueError("结合原子请填 heavy、all 或从 1 开始的索引（如 1,3）。") from exc
+    if not result or min(result) < 0 or max(result) >= len(molecule):
+        raise ValueError(f"结合原子索引必须介于 1 和 {len(molecule)}。")
+    return result
+
+
+def _rz(angle):
+    c, s = np.cos(np.deg2rad(angle)), np.sin(np.deg2rad(angle))
+    return np.array([[c, -s, 0], [s, c, 0], [0, 0, 1]])
+
+
+def orient_coordinates(molecule, anchor, frame, azimuth, tilt, roll):
+    """Orient an anchor-to-molecular-centroid axis at a specified surface angle.
+
+    For symmetric centroids the farthest atom defines the axis. The full
+    azimuth/tilt/roll grid rotates all three degrees of freedom, including H.
+    """
+    centered = molecule.cart_coords - molecule[anchor].coords
+    heavy = [i for i, s in enumerate(molecule) if s.specie.symbol != "H" and i != anchor]
+    indices = heavy or [i for i in range(len(molecule)) if i != anchor]
+    if not indices:
+        return centered
+    axis = centered[indices].mean(axis=0)
+    if np.linalg.norm(axis) < 1e-7:
+        axis = centered[np.argmax(np.linalg.norm(centered, axis=1))]
+    if np.linalg.norm(axis) < 1e-7:
+        raise ValueError("分子坐标塌缩，无法定义朝向。")
+    z = axis / np.linalg.norm(axis)
+    reference = np.eye(3)[np.argmin(np.abs(z))]
+    x = reference - np.dot(reference, z) * z
+    x = x / np.linalg.norm(x)
+    source_frame = np.column_stack((x, np.cross(z, x), z))
+    theta = np.deg2rad(tilt)
+    ry = np.array([[np.cos(theta), 0, np.sin(theta)], [0, 1, 0],
+                   [-np.sin(theta), 0, np.cos(theta)]])
+    rotation = frame @ _rz(azimuth) @ ry @ _rz(roll)
+    return (centered @ source_frame) @ rotation.T
+
+
+def _radii(species):
+    return np.array([covalent_radii[atomic_numbers[str(symbol)]] for symbol in species])
+
+
+class GeometryFilter:
+    def __init__(self, slab, options):
+        self.slab = slab
+        self.options = options
+        self.normal, _ = surface_frame(slab)
+        self.height = float(np.dot(slab.lattice.matrix[2], self.normal))
+        self.bottom = float(np.min(slab.cart_coords @ self.normal))
+        self.base_radii = _radii([s.specie.symbol for s in slab])
+
+    def check(self, coords, species, site_coordinate):
+        coords = np.asarray(coords, dtype=float)
+        metrics = {"min_surface_distance": None, "min_image_distance": None}
+        if coords.shape != (len(species), 3) or not np.all(np.isfinite(coords)):
+            return "invalid", metrics
+        radii = _radii(species)
+        fractions = self.slab.lattice.get_fractional_coords(coords)
+        distances = self.slab.lattice.get_all_distances(fractions, self.slab.frac_coords)
+        metrics["min_surface_distance"] = float(np.min(distances))
+        contact_limits = self.options.collision_scale * (radii[:, None] + self.base_radii)
+        if np.any(distances < contact_limits - 1e-8):
+            return "collision", metrics
+        heights = coords @ self.normal
+        plane = float(np.dot(site_coordinate, self.normal))
+        if np.min(heights) < plane - self.options.penetration_tolerance:
+            return "below_surface", metrics
+        if np.max(heights) >= self.bottom + self.height - 0.3:
+            return "outside_cell", metrics
+        # Same-image bonded atoms are never tested against the intermolecular
+        # cutoff. Only a severe collapse (<45% sum of covalent radii) is invalid.
+        internal = np.linalg.norm(coords[:, None] - coords[None, :], axis=-1)
+        severe = .45 * (radii[:, None] + radii[None, :])
+        np.fill_diagonal(severe, -1)
+        if np.any(internal < severe):
+            return "invalid", metrics
+        # Pymatgen's neighbor search covers ALL periodic translations, even
+        # for skew cells/long molecules; jimage!=0 identifies a distinct copy.
+        cutoff = float(2 * radii.max() * self.options.collision_scale)
+        minimum_image = float("inf")
+        for i, center in enumerate(coords):
+            for _, distance, j, image in self.slab.lattice.get_points_in_sphere(
+                fractions, center, cutoff + 1e-6
+            ):
+                if np.any(np.asarray(image, dtype=int) != 0):
+                    minimum_image = min(minimum_image, float(distance))
+                    if distance < self.options.collision_scale * (radii[i] + radii[j]) - 1e-8:
+                        metrics["min_image_distance"] = minimum_image
+                        return "periodic_collision", metrics
+        metrics["min_image_distance"] = minimum_image if np.isfinite(minimum_image) else None
+        return None, metrics
+
+
+def _assignment_match(lattice, first, second, groups, tolerance):
+    for indices in groups:
+        a = lattice.get_fractional_coords(first[indices])
+        b = lattice.get_fractional_coords(second[indices])
+        costs = lattice.get_all_distances(a, b)
+        # Hungarian assignment on boolean feasibility avoids a min-total-cost
+        # solution that violates max-distance tolerance despite a valid match.
+        rows, cols = linear_sum_assignment((costs > tolerance + 1e-8).astype(int))
+        if np.any(costs[rows, cols] > tolerance + 1e-8):
+            return False
+    return True
+
+
+def _assignment_displacement(lattice, first, second, groups, tolerance):
+    maximum = 0.0
+    for indices in groups:
+        costs = lattice.get_all_distances(lattice.get_fractional_coords(first[indices]),
+                                          lattice.get_fractional_coords(second[indices]))
+        # Prefer feasible assignments, then minimize distance among them.
+        penalty = (costs > tolerance + 1e-8).astype(float) * (len(indices) + 1)
+        rows, cols = linear_sum_assignment(penalty + costs / (costs.max() + 1))
+        value = float(np.max(costs[rows, cols]))
+        if value > tolerance + 1e-8:
+            return None
+        maximum = max(maximum, value)
+    return maximum
+
+
+def _constraint_projectors(slab):
+    """Cartesian projectors onto free fractional-coordinate directions.
+
+    VASP's selective-dynamics flags refer to lattice directions, even when the
+    POSCAR coordinates are Cartesian. Identical flags on matched sites are
+    insufficient if a symmetry rotates their free subspace into a frozen one.
+    """
+    projectors = []
+    masks = slab.site_properties.get("selective_dynamics", [])
+    for flags in masks:
+        if flags is None:
+            flags = [True, True, True]
+        mask = np.asarray(flags, dtype=bool)
+        if mask.shape != (3,):
+            raise ValueError("Selective dynamics 必须为每个原子的三个方向标志。")
+        axes = slab.lattice.matrix[mask]
+        if not len(axes):
+            projector = np.zeros((3, 3))
+        else:
+            basis, _ = np.linalg.qr(axes.T, mode="reduced")
+            projector = basis @ basis.T
+        if not any(np.allclose(projector, other, atol=1e-8) for other in projectors):
+            projectors.append(projector)
+    return projectors
+
+
+class SurfaceDeduplicator:
+    """Match adsorbates only under verified, top-preserving slab symmetries.
+
+    No independent alignment/Kabsch is allowed: distinct adsorption tilts and
+    orientations survive unless an actual symmetry of the fixed slab maps them.
+    """
+    def __init__(self, slab, species, tolerance=.15, *, slab_tolerance=None):
+        self.slab, self.tolerance = slab, float(tolerance)
+        self.slab_tolerance = 2e-3 if slab_tolerance is None else float(slab_tolerance)
+        if not np.isfinite(self.slab_tolerance) or self.slab_tolerance <= 0:
+            raise ValueError("表面近似对称容差必须大于0且有限。")
+        self.last_match = None
+        self.normal, _ = surface_frame(slab)
+        self.lattice = Lattice(slab.lattice.matrix, pbc=(True, True, False))
+        self.groups = [np.flatnonzero(np.array(species) == symbol) for symbol in sorted(set(species))]
+        self.coords = []
+        self.fingerprints = []
+        constraint_projectors = _constraint_projectors(slab)
+        labels = []
+        for site in slab:
+            props = {k: v for k, v in site.properties.items() if k != "surface_properties"}
+            labels.append((str(site.specie), repr(sorted(props.items()))))
+        slab_groups = [[i for i, label in enumerate(labels) if label == value]
+                       for value in sorted(set(labels))]
+        try:
+            operations = SpacegroupAnalyzer(
+                slab, symprec=1e-3 if slab_tolerance is None else self.slab_tolerance
+            ).get_symmetry_operations(cartesian=True)
+        except (ValueError, TypeError, RuntimeError):
+            operations = []
+        self.operations = [(np.eye(3), np.zeros(3))]
+        self.operation_residuals = [0.0]
+        for operation in operations:
+            rotation, translation = operation.rotation_matrix, operation.translation_vector
+            if not np.allclose(rotation @ self.normal, self.normal, atol=1e-5):
+                continue
+            if any(not np.allclose(rotation @ projector @ rotation.T, projector, atol=1e-5)
+                   for projector in constraint_projectors):
+                continue
+            transformed = slab.cart_coords @ rotation.T + translation
+            displacement = _assignment_displacement(
+                self.lattice, transformed, slab.cart_coords, slab_groups, self.slab_tolerance
+            )
+            if displacement is not None:
+                if not any(np.allclose(rotation, r) and np.allclose(translation, t)
+                           for r, t in self.operations):
+                    self.operations.append((rotation, translation))
+                    self.operation_residuals.append(displacement)
+
+    def _fingerprint(self, coords):
+        # Distances are invariant for exact slab symmetries; permitted slab
+        # mapping residuals require an extra margin in the prefilter below.
+        distances = self.lattice.get_all_distances(
+            self.lattice.get_fractional_coords(coords), self.slab.frac_coords)
+        parts = []
+        for indices in self.groups:
+            parts.append(np.sort(coords[indices] @ self.normal))
+            parts.append(np.sort(distances[indices].ravel()))
+        return np.concatenate(parts)
+
+    def is_duplicate(self, coords):
+        coords = np.asarray(coords, dtype=float)
+        self.last_match = None
+        fingerprint = self._fingerprint(coords)
+        if self.fingerprints:
+            near = np.flatnonzero(np.max(np.abs(np.array(self.fingerprints) - fingerprint), axis=1)
+                                  <= self.tolerance + self.slab_tolerance + 1e-7)
+            for index in near:
+                other = self.coords[index]
+                for operation_index, (rotation, translation) in enumerate(self.operations):
+                    transformed = coords @ rotation.T + translation
+                    displacement = _assignment_displacement(
+                        self.lattice, transformed, other, self.groups, self.tolerance)
+                    if displacement is not None:
+                        self.last_match = {
+                            "index": int(index), "max_displacement": displacement,
+                            "slab_displacement": self.operation_residuals[operation_index],
+                            "operation_index": operation_index,
+                        }
+                        return True
+        self.coords.append(coords.copy())
+        self.fingerprints.append(fingerprint)
+        return False

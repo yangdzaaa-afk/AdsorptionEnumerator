@@ -1,0 +1,8 @@
+# In-page 3D rendering
+vtk>=9.3
+# Optional standalone Qt viewer
+PySide6>=6.6
+# Spreadsheet report; CSV/JSON remain available without it
+xlsxwriter>=3.2
+# Optional online name/CAS resolution
+pubchempy>=1.0.5

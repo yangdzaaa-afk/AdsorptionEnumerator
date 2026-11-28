@@ -1,0 +1,463 @@
+"""Versioned periodic-contact geometry pipeline, independent of any LLM."""
+
+from __future__ import annotations
+
+from collections import Counter, deque
+import csv
+from dataclasses import asdict
+from datetime import datetime, timezone
+import json
+from pathlib import Path
+
+import numpy as np
+from pymatgen.core import Structure
+
+from adsorption_support.binding import enumerate_binding_modes, pose_streams
+from adsorption_support.conformers import build_conformers
+from adsorption_support.equivalence import ContactEquivalence
+from adsorption_support.geometry import surface_frame, unwrap_slab
+from adsorption_support.reporting import write_reports
+from adsorption_support.screening import ContactScreen
+from adsorption_support.sites import enumerate_periodic_sites
+from adsorption_support.identity import identity_text, with_identity
+from adsorption_support.poscar_writer import CandidatePoscarWriter
+from adsorption_support.provenance import file_identity, generation_provenance
+from adsorption_support.surface_input import inspect_surface, preflight_text, read_surface_structure
+
+
+SCIENTIFIC_DEFAULTS_VERSION = "periodic-contact-3.2.0"
+
+
+def _file_identity(path):
+    """Backward-compatible private alias for callers of the old helper."""
+    return file_identity(path)
+
+
+def _generation_provenance(poscar, source, effective_config=None):
+    """Backward-compatible wrapper with reproducible config and argv fields."""
+    return generation_provenance(poscar, source, effective_config=effective_config)
+
+
+def _json(value):
+    def convert(item):
+        if isinstance(item, np.ndarray):
+            return item.tolist()
+        if isinstance(item, np.generic):
+            return item.item()
+        if isinstance(item, Path):
+            return str(item)
+        raise TypeError(type(item).__name__)
+    return json.dumps(value, ensure_ascii=False, default=convert, allow_nan=False)
+
+
+def _plan(streams, sampling):
+    if len(streams) > sampling.max_candidates:
+        raise ValueError(
+            f"分层数 {len(streams):,} 超过总预算 {sampling.max_candidates:,}，"
+            "无法为每个环境×结合模式×内部构象保留一个起点；请提高总预算。")
+    total = min(len(streams) * sampling.budget_per_stratum, sampling.max_candidates)
+    allocations = [total // len(streams) + (i < total % len(streams))
+                   for i in range(len(streams))]
+    return total, allocations
+
+
+def _mapped_metrics(metrics, index_map, slab_count):
+    """Keep both internal roles and the actual element-grouped POSCAR ids."""
+    def mapped(pair):
+        if pair is None:
+            return None
+        return {**pair,
+                "molecule_poscar_index": index_map[slab_count + int(pair["molecule_index"])],
+                "surface_poscar_index": index_map[int(pair["surface_index"])]}
+    result = dict(metrics)
+    for key in ("nearest_pair", "nearest_unexpected_pair"):
+        if key in result:
+            result[key] = mapped(result[key])
+    if "additional_close_contacts" in result:
+        result["additional_close_contacts"] = [mapped(pair) for pair in result["additional_close_contacts"]]
+    return result
+
+
+def _quaternion_key(orientation):
+    value = np.asarray(orientation["quaternion_xyzw"], dtype=float)
+    value = value / np.linalg.norm(value)
+    # q and -q encode the same proper rotation. Use a stable hemisphere even
+    # at w=0, where checking only the scalar component would be ambiguous.
+    last_nonzero = next((item for item in value[::-1] if abs(item) > 1e-12), 1.)
+    if last_nonzero < 0:
+        value = -value
+    return tuple(np.round(value, 12))
+
+
+def _cancelled_preparation(output, source, sampling):
+    run = output / f"cancelled_{datetime.now(timezone.utc):%Y%m%d_%H%M%S_%f}"
+    run.mkdir(exist_ok=False)
+    stats = {"attempted": 0, "sampled": 0, "accepted": 0, "duplicate": 0,
+             "similarity": 0, "estimated_total": 0, "status": "cancelled"}
+    report = write_reports(run, [], [], {**source, "stats": stats,
+                           "schema_version": "adsorption-enumerator-3.2",
+                           "scientific_defaults_version": SCIENTIFIC_DEFAULTS_VERSION,
+                           "sampling": asdict(sampling), "surface_optimized": False,
+                           "adsorption_energy_calculated": False,
+                           "cancelled_during": "preparation", "output_files": []})
+    return {**report, "files": [], "plot": None, "output": str(run), "stats": stats}
+
+
+def generate_periodic(poscar, adsorbate, output, *, sampling, site_types, repeat,
+                      offline, seed, optimize, make_plot, log, cancel_event,
+                      progress, resolver, formula, plotter):
+    say = log or print
+    stage = "读取结构"
+
+    def report_stage(name, *, done=0, total=None, counts=None):
+        nonlocal stage
+        stage = name
+        if progress:
+            snapshot = dict(counts or {})
+            snapshot["stage"] = stage
+            if stage == "写出结构":
+                snapshot["stage_detail"] = "候选按流式流程筛选、查重并写出；未保留全部候选到内存。"
+            progress(done, total, snapshot)
+
+    selected = tuple(dict.fromkeys(site_types))
+    if not selected or set(selected) - {"ontop", "bridge", "hollow"}:
+        raise ValueError("至少选择一种 ontop / bridge / hollow 位点。")
+    repeat = tuple(repeat)
+    if len(repeat) != 3 or any(not np.isfinite(float(x)) or int(x) != x or x < 1 for x in repeat):
+        raise ValueError("Repeat 需要三个正整数。")
+    if repeat[2] != 1:
+        raise ValueError("表面仅沿 a、b 扩胞，Repeat 第三个数必须为 1。")
+    poscar, output = Path(poscar).resolve(), Path(output).resolve()
+    report_stage("读取结构")
+    slab = read_surface_structure(poscar)
+    input_slab_atom_count = len(slab)
+    if sampling.surface_region_indices and max(sampling.surface_region_indices) > input_slab_atom_count:
+        raise ValueError(f"表面选区编号必须介于 1 和输入基底原子数 {input_slab_atom_count}。")
+    slab.add_site_property("adsorption_input_index", list(range(1, input_slab_atom_count + 1)))
+    input_basis_transform = np.eye(3, dtype=int)
+    if np.linalg.det(slab.lattice.matrix) < 0:
+        # Normalize before assigning any image labels. Flipping only a keeps
+        # Cartesian coordinates, c-facing side and constraint axes intact.
+        # A later writer-only cell flip would invalidate every contact image.
+        input_basis_transform[0, 0] = -1
+        slab = Structure(
+            input_basis_transform @ slab.lattice.matrix, slab.species,
+            slab.cart_coords, coords_are_cartesian=True,
+            site_properties=slab.site_properties, labels=slab.labels,
+            properties=slab.properties,
+        )
+    surface_preflight = inspect_surface(slab, mode=sampling.geometry_mode)
+    say(preflight_text(surface_preflight))
+    slab = unwrap_slab(slab)
+    slab.make_supercell(tuple(int(x) for x in repeat))
+    expanded_input_indices = tuple(int(index) for index in slab.site_properties["adsorption_input_index"])
+    slab.remove_site_property("adsorption_input_index")
+    sampling._surface_input_indices = expanded_input_indices
+    normal, _ = surface_frame(slab)
+    screen = ContactScreen(slab, sampling)
+    output.mkdir(parents=True, exist_ok=True)
+    molecule, source = resolver(adsorbate, output / "molecule_cache.json", offline, seed, False)
+    molecule, source = with_identity(molecule, source, charge=sampling.molecular_charge,
+                                     multiplicity=sampling.molecular_multiplicity)
+    # Persist the exact public inputs and normalized dataclass options used by
+    # this run.  ``task_store.cli_argv`` can turn this record back into safe
+    # argv tokens later; it never executes the command.
+    effective_config = {
+        "poscar": str(poscar),
+        "adsorbate": str(adsorbate),
+        "output": str(output),
+        "site_types": list(selected),
+        "repeat": list(repeat),
+        "offline": bool(offline),
+        "seed": int(seed),
+        "optimize": bool(optimize),
+        "make_plot": bool(make_plot),
+        "options": asdict(sampling),
+    }
+    source = {**source, "surface_preflight": surface_preflight,
+              **_generation_provenance(poscar, source, effective_config)}
+    if cancel_event is not None and cancel_event.is_set():
+        return _cancelled_preparation(output, source, sampling)
+    say(f"算法 {SCIENTIFIC_DEFAULTS_VERSION}：周期几何候选＋按结合方式分层采样。")
+    say(identity_text(molecule, source, formula(molecule)))
+    say(f"分子：{formula(molecule)}，{len(molecule)} 个原子；正在准备内部构象和分子图。")
+    conformers, conformer_info = build_conformers(
+        molecule, source.get("smiles"), count=sampling.conformers, seed=seed,
+        optimize=optimize, rmsd_threshold=sampling.conformer_rmsd,
+        energy_window=sampling.energy_window, preserve_reference=sampling.reference_geometry,
+        prune_energy=sampling.energy_prune)
+    molecule = conformers[0]
+    symbols = [site.specie.symbol for site in molecule]
+    say(f"保留 {len(conformers)} 个内部构象；开始识别周期位点及局部接近方向。")
+    report_stage("识别位点")
+    try:
+        sites = enumerate_periodic_sites(slab, selected, off_symmetry=sampling.off_symmetry,
+                                         seed=seed, side=sampling.surface_side,
+                                         cancel_event=cancel_event)
+    except InterruptedError:
+        return _cancelled_preparation(output, source, sampling)
+    if not sites:
+        raise ValueError("指定表面没有生成可接近的位点。")
+    counts = dict(Counter(site["site_type"] for site in sites))
+    modes = enumerate_binding_modes(molecule, sampling.anchors, max_denticity=sampling.max_denticity,
+                                    binding_kinds=sampling.binding_kinds,
+                                    required_anchor_indices=sampling.required_anchor_indices)
+    if not modes:
+        raise ValueError("所选结合方式与必需锚点未产生可用模式；请检查最大齿数、分子原子编号及结合方式选择。")
+    report_stage("枚举候选")
+    streams = []
+    for ci, conformer in enumerate(conformers):
+        for stream in pose_streams(conformer, sites, modes, sampling, seed + ci * 104729,
+                                   max_streams=sampling.max_candidates - len(streams), slab=slab):
+            stream["conformer"] = conformer
+            streams.append(stream)
+    if not streams:
+        raise ValueError("未生成可用结合方式分层；请检查表面选区是否可接近、选区 any/all 规则及分子锚点/结合方式。")
+    planned, allocations = _plan(streams, sampling)
+    say(f"周期位点 {len(sites)}；结合模式 {len(modes)}；分层 {len(streams)}。")
+    say(f"计划最多采样 {planned:,} 个起点；每层最多 {sampling.budget_per_stratum}，"
+        "各层轮转采样，修复版本另行计数。")
+    label = formula(molecule).lower()
+    run = output / f"{label}_{datetime.now(timezone.utc):%Y%m%d_%H%M%S_%f}"
+    run.mkdir(exist_ok=False)
+    strict = ContactEquivalence(slab, molecule, sampling.dedup_tol)
+    approximate = (ContactEquivalence(slab, molecule, sampling.similarity_tol, approximate=True)
+                   if sampling.similarity_tol > 0 else None)
+    elements = list(dict.fromkeys([site.specie.symbol for site in slab] + symbols))
+    all_symbols = [site.specie.symbol for site in slab] + symbols
+    order = sorted(range(len(all_symbols)), key=lambda i: elements.index(all_symbols[i]))
+    index_map = {old: new + 1 for new, old in enumerate(order)}
+    poscar_writer = CandidatePoscarWriter(
+        slab, symbols, order,
+        comment=f"{formula(molecule)} geometric initial candidate; no surface relaxation",
+    )
+    stats = dict.fromkeys(("attempted", "sampled", "accepted", "duplicate", "similarity",
+                           "flagged", "repaired", "repair_attempted", "repair_failed", "collision", "periodic_collision",
+                           "invalid", "nuclear_coincidence", "below_surface", "outside_cell"), 0)
+    stats.update(estimated_total=planned, status="running")
+    rows, rejections, files, memberships = [], [], [], []
+    coverage = [{"key": repr(stream["key"]), "allocation": allocation, "sampled": 0,
+                 "site_count": stream.get("site_count"), "observed_sites": set(),
+                 "observed_approaches": set(), "observed_scales": set(),
+                 "observed_contact_patterns": set(),
+                 "observed_orientations": set(),
+                 "observed_free_quaternions_xyzw": set(),
+                 "generator_exhausted": False} for stream, allocation in zip(streams, allocations, strict=True)]
+    active = deque(range(len(streams)))
+    report_stage("筛选查重", total=planned, counts=stats)
+    ledger_path = run / "candidate_ledger.jsonl"
+    with ledger_path.open("w", encoding="utf-8") as ledger:
+        while active:
+            if cancel_event is not None and cancel_event.is_set():
+                stats["status"] = "cancelled"
+                break
+            si = active.popleft()
+            current = coverage[si]
+            if current["sampled"] >= current["allocation"]:
+                continue
+            try:
+                pose = next(streams[si]["generator"])
+            except StopIteration:
+                current["generator_exhausted"] = True
+                continue
+            active.append(si)
+            current["sampled"] += 1
+            stats["sampled"] += 1
+            sampled_id = stats["sampled"]
+            conformer = streams[si]["conformer"]
+            site = pose["site"]
+            current["observed_sites"].add((site["site_type"], site["site_index"], site.get("side", "top")))
+            current["observed_approaches"].add(pose.get("approach_label", repr(pose["normal"])))
+            current["observed_scales"].add(pose.get("distance_scale"))
+            current["observed_contact_patterns"].add(pose["mode"].get("contact_pattern", pose["mode"]["kind"]))
+            if pose.get("orientation") is not None:
+                current["observed_free_quaternions_xyzw"].add(_quaternion_key(pose["orientation"]))
+            else:
+                angles = tuple(pose.get(key) for key in ("azimuth", "tilt", "roll"))
+                if any(value is not None for value in angles):
+                    current["observed_orientations"].add(angles)
+            for variant in screen.variants(pose, symbols):
+                stats["attempted"] += 1
+                stats["repair_attempted"] += bool(variant.get("repair"))
+                stats["repair_failed"] += bool(variant.get("repair") and variant["reason"] is not None)
+                cid = stats["attempted"]
+                coords = variant["coords"]
+                contacts = [{**edge,
+                             "molecule_poscar_index": index_map[len(slab) + int(edge["molecule_index"])],
+                             "surface_poscar_index": index_map[int(edge["surface_index"])]}
+                            for edge in variant.get("contacts", [])]
+                anchors = tuple(variant["mode"].get("anchors", ()))
+                contact_atoms = {}
+                for edge in contacts:
+                    sj, image = int(edge["surface_index"]), tuple(int(x) for x in edge["image"])
+                    contact_atoms[(sj, image)] = {
+                        "index": sj, "image": list(image), "element": slab[sj].specie.symbol,
+                        "coordinate": slab[sj].coords + np.asarray(image) @ slab.lattice.matrix,
+                        "poscar_index": index_map[sj],
+                    }
+                binding_mode = variant.get("binding_mode", variant["mode"]["kind"])
+                if contacts and len(anchors) == 2:
+                    centers = {(edge["surface_index"], tuple(edge["image"])) for edge in contacts}
+                    binding_mode += "_chelate" if len(centers) == 1 else "_cross_center"
+                flags = sorted(set(variant.get("flags", []) + site.get("flags", [])))
+                record = {
+                    "candidate_id": cid, "sampled_id": sampled_id,
+                    "site_type": site["site_type"], "site_index": site["site_index"],
+                    "surface_side": site.get("side", sampling.surface_side),
+                    "binding_mode": binding_mode,
+                    "contact_pattern": variant["mode"].get("contact_pattern", variant["mode"]["kind"]),
+                    "anchor_indices": [i + 1 for i in anchors],
+                    "anchor_index": anchors[0] + 1 if anchors else None,
+                    "anchor_element": "+".join(symbols[i] for i in anchors) if anchors else "whole_molecule",
+                    "anchor_poscar_index": index_map[len(slab) + anchors[0]] if anchors else None,
+                    "anchor_poscar_indices": [index_map[len(slab) + anchor] for anchor in anchors],
+                    "conformer_id": conformer.properties.get("conformer_id", 0),
+                    "azimuth": variant.get("azimuth"), "tilt": variant.get("tilt"),
+                    "roll": variant.get("roll"),
+                    "orientation": variant.get("orientation"),
+                    "height": float(np.dot(np.asarray(coords)[list(anchors) if anchors else np.arange(len(coords))].mean(axis=0)
+                                             - np.asarray(site["coordinate"]), variant["normal"])),
+                    "distance_scale": variant.get("distance_scale"),
+                    "expected_contacts": contacts,
+                    "surface_atoms": list(contact_atoms.values()),
+                    "reference_site_atoms": site["surface_atoms"],
+                    "reference_position": site["coordinate"],
+                    "actual_anchor_positions": [np.asarray(coords)[i] for i in anchors],
+                    "approach_direction": variant["normal"],
+                    "approach_label": variant.get("approach_label"),
+                    "local_environment": str(site.get("environment", "unknown")),
+                    "budget_group": site.get("budget_group", site.get("environment", "unknown")),
+                    "placement_score": variant.get("placement_score"),
+                    "flags": flags, "flag_count": len(flags),
+                    "repair_of": sampled_id if variant.get("repair") else None,
+                    "repair": variant.get("repair"), "stratum": repr(streams[si]["key"]),
+                    "isolated_energy_kcal_mol": conformer.properties.get("energy_kcal_mol"),
+                    **_mapped_metrics(variant["metrics"], index_map, len(slab)),
+                }
+                reason = variant["reason"]
+                filename = f"{label}_{site['site_type']}{site['site_index']:03d}_{cid:07d}.vasp"
+                match = None
+                approximate_match = None
+                if reason is None:
+                    match = strict.match_or_add(coords, contacts, side=record["surface_side"], file=filename)
+                    if match:
+                        reason = "duplicate"
+                        record.update(representative_file=match["file"],
+                                      adsorbate_max_displacement=match["max_displacement"],
+                                      adsorbate_rmsd=match["rmsd"],
+                                      match_operation_index=match["operation_index"],
+                                      coherent_image_shift=match["coherent_image_shift"])
+                if reason is None and approximate:
+                    approximate_match = approximate.match_or_add(
+                        coords, contacts, side=record["surface_side"], file=filename)
+                    if approximate_match:
+                        stats["similarity"] += 1
+                        record.update(approximate_representative=approximate_match["file"],
+                                      approximate_rmsd=approximate_match["rmsd"],
+                                      approximate_max_displacement=approximate_match["max_displacement"],
+                                      approximate_operation_index=approximate_match["operation_index"],
+                                      approximate_image_shift=approximate_match["coherent_image_shift"])
+                if reason:
+                    stats[reason] = stats.get(reason, 0) + 1
+                    rejections.append(dict(record, reason=reason))
+                else:
+                    if stage != "写出结构":
+                        report_stage("写出结构", done=stats["sampled"], total=planned, counts=stats)
+                    poscar_writer.write(run / filename, coords)
+                    record.update(file=filename, adsorbate_formula=formula(molecule),
+                                  status="flagged" if flags else "accepted")
+                    rows.append(record)
+                    files.append(str(run / filename))
+                    stats["accepted"] += 1
+                    stats["flagged"] += bool(flags)
+                    stats["repaired"] += bool(variant.get("repair"))
+                memberships.append({"candidate_id": cid, "sampled_id": sampled_id,
+                                    "file": filename if reason is None else "",
+                                    "representative_file": match["file"] if match else (filename if reason is None else ""),
+                                    "level": "strict" if match else ("approximate_member_retained" if approximate_match else ("retained" if reason is None else "rejected")),
+                                    "approximate_representative": approximate_match["file"] if approximate_match else "",
+                                    "approximate_rmsd": approximate_match["rmsd"] if approximate_match else "",
+                                    "approximate_max_displacement": approximate_match["max_displacement"] if approximate_match else "",
+                                    "reason": reason or "", "repair_of": record["repair_of"] or ""})
+                ledger.write(_json({**record, "coords": coords, "reason": reason,
+                                    "file": filename if reason is None else None}) + "\n")
+            if progress and (stats["sampled"] % 10 == 0 or stats["sampled"] == planned):
+                progress(stats["sampled"], planned, {**stats, "stage": stage})
+    if stats["status"] == "running":
+        stats["status"] = "completed" if files else "no_valid_candidates"
+    report_stage("整理报告", counts=stats)
+    for item in coverage:
+        item["observed_site_count"] = len(item.pop("observed_sites"))
+        item["observed_free_orientation_count"] = len(item["observed_free_quaternions_xyzw"])
+        item["observed_euler_orientation_count"] = len(item["observed_orientations"])
+        for key in ("observed_approaches", "observed_scales", "observed_contact_patterns", "observed_orientations",
+                    "observed_free_quaternions_xyzw"):
+            item[key] = sorted(item[key], key=str)
+        item["budget_reached"] = item["sampled"] >= item["allocation"]
+    membership_path = run / "membership.csv"
+    with membership_path.open("w", encoding="utf-8-sig", newline="") as handle:
+        fields = ["candidate_id", "sampled_id", "file", "representative_file", "level", "reason", "repair_of",
+                  "approximate_representative", "approximate_rmsd", "approximate_max_displacement"]
+        writer = csv.DictWriter(handle, fieldnames=fields)
+        writer.writeheader()
+        writer.writerows(memberships)
+    plot_path = run / "adsorption_sites.png" if make_plot else None
+    if plot_path:
+        plotter(slab, sites, plot_path, f"{label}: {len(sites)} sites; {len(files)} initial poses")
+    metadata = {
+        **source, "schema_version": "adsorption-enumerator-3.2",
+        "scientific_defaults_version": SCIENTIFIC_DEFAULTS_VERSION,
+        "formula": formula(molecule), "poscar": str(poscar), "seed": seed,
+        "molecular_charge": source["identity"]["molecular_charge"],
+        "molecular_spin_multiplicity": source["identity"]["spin_multiplicity"],
+        "molecular_input_provenance": molecule.properties.get("molecular_cif"),
+        "sampling": asdict(sampling), "conformers": conformer_info, "stats": stats,
+        "surface_normal": normal.tolist(), "repeat": repeat, "site_types": selected,
+        "input_slab_atom_count": input_slab_atom_count,
+        "input_surface_index_by_slab_index": expanded_input_indices,
+        "input_surface_index_by_poscar_index": {str(index_map[index]): original
+                                                for index, original in enumerate(expanded_input_indices)},
+        "surface_region": {"input_indices": sampling.surface_region_indices,
+                           "rule": sampling.surface_region_rule,
+                           "free_mode_basis": "reference_site_endpoints_when_no_expected_contacts"},
+        "input_cell_basis_transform": input_basis_transform.tolist(),
+        "site_counts": counts,
+        "sites": [{key: value for key, value in site.items() if key != "exposed_surface_indices"} for site in sites],
+        "exposed_surface_indices": {side: sorted({index for site in sites if site.get("side") == side
+                                                  for index in site.get("exposed_surface_indices", [])})
+                                    for side in sorted({site.get("side", "top") for site in sites})},
+        "budget_group_count": len({site.get("budget_group", site.get("environment")) for site in sites}),
+        "binding_modes": modes,
+        "sampling_coverage": coverage,
+        "sampling_scope": "Finite geometry proposals; local exposed slab patches; atomic/pair/pi/ring/whole-molecule modes; rigid contact placement; no exhaustive continuous search.",
+        "coverage_note": "Per-stratum budget limits sampled poses; observed site counts and generator exhaustion are recorded. No claim that all orientations or conformations were enumerated.",
+        "screening_policy": "Expected empirical contact deviations flagged; no global z-plane rejection; unintended overlap bounded rigid repair; numerical coincidence rejected.",
+        "slab_atom_count": len(slab), "adsorbate_atom_count": len(molecule),
+        "substrate_poscar_indices": [index_map[i] for i in range(len(slab))],
+        "adsorbate_poscar_indices": [index_map[len(slab) + i] for i in range(len(molecule))],
+        "adsorbate_bonds": [{"i": index_map[len(slab) + edge["i"]],
+                             "j": index_map[len(slab) + edge["j"]], "order": edge["order"]}
+                            for edge in molecule.properties.get("molecular_bonds", [])]
+                           if "molecular_bonds" in molecule.properties else None,
+        "adsorbate_bond_source": conformer_info.get("graph_status"),
+        "molecular_graph_molblock": molecule.properties.get("source_molblock"),
+        "symmetry_operation_count": len(strict.base.operations),
+        "deduplication": {"strict": "verified fixed-slab symmetry; graph automorphisms; RMSD AND maximum displacement; side and constraints preserved", "tolerance_angstrom": sampling.dedup_tol,
+                          "slab_tolerance_angstrom": strict.base.slab_tolerance,
+                          "graph": strict.graph_info,
+                          "index": strict.index_stats,
+                          "approximate": "group membership only; all non-strict members retain POSCAR; expected contacts must match",
+                          "motif": "environment label including subsurface; grouping and budget only"},
+        "surface_optimized": False, "adsorption_energy_calculated": False,
+        "energy_model": None, "scientific_validation": "geometric regression tests only; DFT basin recall not yet measured",
+        "candidate_ledger": str(ledger_path), "membership": str(membership_path),
+        "output_files": files, "site_plot": str(plot_path) if plot_path else None,
+    }
+    report = write_reports(run, rows, rejections, metadata)
+    say(f"采样 {stats['sampled']:,}；含修复检查 {stats['attempted']:,}；保留 {stats['accepted']:,}；"
+        f"严格重复 {stats['duplicate']:,}；保留且带标记 {stats['flagged']:,}。")
+    say(f"输出：{run}")
+    if progress:
+        progress(stats["sampled"], planned, {**stats, "stage": stage})
+    return {**report, "files": files, "plot": str(plot_path) if plot_path else None,
+            "output": str(run), "stats": stats, "membership": str(membership_path)}

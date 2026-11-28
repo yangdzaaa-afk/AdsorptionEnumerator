@@ -1,0 +1,57 @@
+# Python and developer tools
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.ruff_cache/
+.coverage*
+htmlcov/
+.venv/
+venv/
+*.egg-info/
+build/
+dist/
+
+# OS metadata
+.DS_Store
+._*
+Thumbs.db
+
+# Local credentials and configuration
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+
+# Generated candidates, reports and local browser state
+adsorption_results/
+adsorption_output/
+results/
+output/
+evidence/
+backups/
+*.vasp
+*.traj
+*.db
+*.xlsx
+*.zip
+metadata.json
+task_settings.json
+browse_state.json
+selection.json
+queue.json
+candidate_ledger.jsonl
+manifest.csv
+rejections.csv
+membership.csv
+molecule_cache.json
+adsorption_sites.png
+
+# User calculation inputs; only bundled examples belong in the repository
+POSCAR
+CONTCAR
+INCAR
+KPOINTS
+POTCAR*
+WAVECAR*
+CHGCAR*

@@ -1,0 +1,78 @@
+# AdsorptionEnumerator
+
+独立的吸附初始构型生成桌面程序。导入表面 POSCAR，输入分子名称、SMILES、CAS 或本地分子文件，枚举周期位点、结合方式、取向和内部构象，筛除严重碰撞并严格去重，最后浏览、勾选和导出 POSCAR。
+
+**当前版本：3.2。** 几何生成在本地运行，不依赖大语言模型、API token、Chem Compute 或集群服务。未知名称/CAS 可选择通过 PubChem 查询；内置物种、SMILES 和本地结构可离线使用。
+
+## 启动
+
+推荐 Python 3.12，需带 Tcl/Tk。进入本目录安装依赖：
+
+```bash
+python -m pip install -r requirements.txt
+python adsorption-C.py
+```
+
+- macOS：双击本目录的 `start_macos.command`。
+- Windows：双击本目录的 `start_windows.bat`。
+- 完整三维、Excel 和可选 Qt 查看器：`python -m pip install -r requirements-optional.txt`。
+- `tkinterdnd2` 已列入基本依赖；Tk 本身由 Python 发行版提供。
+
+启动器优先使用项目 `.venv` 或当前激活环境，再尝试本机可用 Python。缺少可选组件时，界面明确说明对应功能；生成、结果表和导出可独立使用。
+
+## 日常操作
+
+1. 在“准备结构”把 POSCAR/CONTCAR 拖入表面卡片，或点击选择文件。自动读取晶胞、原子和约束，预检真空；文件名可无扩展名，支持中文和空格路径。
+2. 输入分子并核对解析身份。`name:CO` 是一氧化碳，`smiles:CO` 是甲醇；GUI 对裸 `CO` 要求明确选择。
+3. 选择上表面、下表面或双面。默认全表面搜索；需要时展开区域/结合原子设置，通过点选限定范围，整组选中原子持续高亮。
+4. 点击“生成吸附候选”。详细参数和小规模试跑位于高级设置；停止时保留已经写出的结果。
+5. 结果页用 ↑/↓ 连续浏览、空格勾选。选项与当前浏览项独立，最后统一导出勾选的 POSCAR；次日可重开结果恢复现场。
+
+示例已随程序附带。在界面点击“载入示例”，再生成；命令行可运行：
+
+```bash
+python adsorption-C.py --cli name:CO2 \
+  --poscar adsorption_support/examples/POSCAR_Cu111 \
+  --offline --no-plot --conformers 1 --distance-scales 1.0 \
+  --budget-per-stratum 2 --off-symmetry 0 --free-orientations 1 \
+  --max-denticity 1 --output-dir adsorption_results
+```
+
+每次运行建立独立结果子目录，保存 POSCAR、台账、输入散列、实际参数、随机种子及软件版本。项目忽略这些生成数据；个人结构和结果不随源码上传。
+
+## 科学能力与验证边界
+
+默认方法为周期几何候选加结合方式分层采样，支持单齿、刚体双齿、π/环面接触和自由取向，保留跨晶胞端点及分子内部参考几何。默认只合并严格等价结构；近似关系用于归组。GUI/CLI 输出几何起点，未进行表面与吸附物的联合弛豫，也未计算吸附能。
+
+当前针对有真空方向的周期 slab；完整柔性多齿联合扭转、任意孔道可达体积搜索和独立 DFT 盆地召回基准仍未完成。macOS 已有实际桌面验收；Windows 启动器和通用代码提供支持，真机拖放和高 DPI 验收尚待执行。
+
+## 开发与测试
+
+```bash
+python -m pip install -r requirements-dev.txt
+python tools/verify.py core
+python tools/verify.py gui
+python tools/verify.py render
+```
+
+三个检查组各自运行在独立进程，避免将 Tk 生命周期和 VTK 原生渲染测试混在同一解释器。GUI 需要可用桌面或 Xvfb；render 需要 VTK/PySide6。`python tools/verify.py all` 顺序运行三组。检查程序在临时目录保存测试缓存，完成后清理。
+
+## 项目结构
+
+```text
+adsorption-C.py              GUI/CLI 共用入口
+adsorption_support/         生成、物种解析、筛选、去重、报告和查看器
+  examples/                 随附离线表面与分子
+  tests/                    几何、软件行为和桌面回归
+docs/                       使用说明、验证记录、交互验收
+tools/verify.py             按组运行独立检查
+requirements*.txt           基本、可选和开发依赖
+start_macos.command          macOS 启动入口
+start_windows.bat            Windows 启动入口
+```
+
+- [完整使用与科学参数说明](docs/USER_GUIDE.zh-CN.md)
+- [当前验证记录](docs/VALIDATION.md)
+- [40 项交互验收状态](docs/INTERACTION_ACCEPTANCE.zh-CN.md)
+
+本仓库只维护当前版本。科学参数版本 `periodic-contact-3.2.0` 与输出 schema `adsorption-enumerator-3.2` 保持显式记录，后续修改通过 Git 历史追踪。

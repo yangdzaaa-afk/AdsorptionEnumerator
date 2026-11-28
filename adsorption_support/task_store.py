@@ -1,0 +1,215 @@
+"""Portable local task history and reproducible setting reuse (stdlib only)."""
+
+from __future__ import annotations
+
+from copy import deepcopy
+from datetime import datetime, timezone
+import json
+import os
+from pathlib import Path
+import re
+import shlex
+import subprocess
+import sys
+import tempfile
+
+
+def _json_value(value):
+    if isinstance(value, Path):
+        return str(value)
+    if isinstance(value, dict):
+        return {str(key): _json_value(item) for key, item in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_json_value(item) for item in value]
+    return value
+
+
+def atomic_json(path, value):
+    """Replace a JSON file without leaving a truncated previous record."""
+    path = Path(path).expanduser().resolve()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    text = json.dumps(_json_value(value), ensure_ascii=False, indent=2, allow_nan=False) + "\n"
+    temporary = None
+    try:
+        with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=path.parent,
+                                         prefix=f".{path.name}-", suffix=".tmp", delete=False) as handle:
+            temporary = Path(handle.name)
+            handle.write(text)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(temporary, path)
+    finally:
+        if temporary is not None:
+            temporary.unlink(missing_ok=True)
+
+
+def default_store_path():
+    if os.name == "nt":
+        root = Path(os.environ.get("APPDATA") or Path.home() / "AppData" / "Roaming")
+    elif sys.platform == "darwin":
+        root = Path.home() / "Library" / "Application Support"
+    else:
+        root = Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config")
+    return root / "AdsorptionEnumerator" / "tasks.json"
+
+
+def _settings(settings):
+    values = deepcopy(dict(settings or {}))
+    values.update(values.pop("options", {}) or {})
+    return values
+
+
+def default_task_name(settings):
+    """Human-readable name independent of output directory uniqueness."""
+    values = _settings(settings)
+    surface = Path(str(values.get("poscar") or "surface")).expanduser()
+    base = surface.parent.name if surface.stem.upper() in {"POSCAR", "CONTCAR"} else surface.stem
+    molecule = str(values.get("adsorbate") or "molecule").strip()
+    try:
+        if Path(molecule).is_file():
+            molecule = Path(molecule).stem
+    except (OSError, ValueError):
+        pass  # A long SMILES/InChI is a molecular identifier, not a path.
+    molecule = re.sub(r"^(name|smiles|cas|inchi):", "", molecule, flags=re.IGNORECASE)
+    side = {"top": "上表面", "bottom": "下表面", "both": "双面"}.get(values.get("surface_side", "top"), "表面")
+    return " · ".join((base or "surface", molecule[:60] or "molecule", side))
+
+
+def file_label(value):
+    """Create a bounded filename valid on macOS and Windows."""
+    text = re.sub(r'[<>:"/\\|?*\x00-\x1f]', "_", str(value)).strip(" .")
+    text = re.sub(r"\s+", "_", text)[:96].rstrip(" .") or "task"
+    if text.split(".")[0].upper() in {"CON", "PRN", "AUX", "NUL", *(f"COM{i}" for i in range(1, 10)), *(f"LPT{i}" for i in range(1, 10))}:
+        text = "task_" + text
+    return text
+
+
+class TaskStore:
+    """Explicit writes only; constructing/reading the store creates no files."""
+
+    def __init__(self, path=None):
+        self.path = Path(path or default_store_path()).expanduser().resolve()
+
+    def load(self):
+        defaults = {"schema_version": "adsorption-tasks-1", "defaults": {}, "recent_tasks": [], "presets": {}}
+        if not self.path.is_file():
+            return defaults
+        try:
+            value = json.loads(self.path.read_text(encoding="utf-8"))
+            if (not isinstance(value, dict) or not isinstance(value.get("defaults", {}), dict)
+                    or not isinstance(value.get("recent_tasks", []), list)
+                    or not isinstance(value.get("presets", {}), dict)):
+                raise ValueError("任务记录字段类型无效。")
+            return {**defaults, **value}
+        except (OSError, ValueError, TypeError) as error:
+            return {**defaults, "store_error": str(error)}
+
+    def _save(self, value):
+        value.pop("store_error", None)
+        atomic_json(self.path, value)
+        return deepcopy(value)
+
+    def save_defaults(self, settings):
+        value = self.load()
+        value["defaults"] = _json_value(settings)
+        return self._save(value)
+
+    def remember_run(self, output, name=None, settings=None):
+        value = self.load()
+        output = str(Path(output).expanduser().resolve())
+        record = {"output": output, "name": name or default_task_name(settings),
+                  "settings": _json_value(settings or {}),
+                  "last_opened_utc": datetime.now(timezone.utc).isoformat()}
+        value["recent_tasks"] = [record] + [item for item in value["recent_tasks"]
+                                                   if isinstance(item, dict) and item.get("output") != output][:19]
+        return self._save(value)
+
+    def save_preset(self, name, settings):
+        name = str(name).strip()
+        if not name:
+            raise ValueError("请给参数预设命名。")
+        value = self.load()
+        value["presets"][name] = _json_value(settings)
+        return self._save(value)
+
+    def load_preset(self, name):
+        value = self.load()
+        if name not in value["presets"]:
+            raise KeyError(f"找不到参数预设：{name}")
+        return deepcopy(value["presets"][name])
+
+
+def reuse_settings(settings, *, change, value=None):
+    """Retain independent settings and invalidate identity-dependent atom ids."""
+    result = deepcopy(dict(settings))
+    options = result.get("options", result)
+    if change == "molecule":
+        result["adsorbate"] = value or ""
+        for key, default in (("anchors", "heavy"), ("required_anchor_indices", []),
+                             ("molecular_charge", None), ("molecular_multiplicity", None)):
+            options[key] = default
+            if options is not result and key in result:
+                result[key] = default
+        for key in ("identity", "molecular_identity", "molecule_preview", "selected_component"):
+            result.pop(key, None)
+    elif change == "surface":
+        result["poscar"] = value or ""
+        for key, default in (("surface_region_indices", []), ("surface_region_rule", "any")):
+            options[key] = default
+            if options is not result and key in result:
+                result[key] = default
+        for key in ("surface_preflight", "surface_preview", "selected_surface_atoms"):
+            result.pop(key, None)
+    else:
+        raise ValueError("change 必须为 molecule 或 surface。")
+    result.pop("task_name", None)
+    return result
+
+
+def compare_settings(before, after):
+    old, new = _settings(before), _settings(after)
+    return [{"field": key, "before": _json_value(old.get(key)), "after": _json_value(new.get(key))}
+            for key in sorted(set(old) | set(new)) if _json_value(old.get(key)) != _json_value(new.get(key))]
+
+
+def _list(value):
+    if isinstance(value, str):
+        return [item for item in re.split(r"[,，;；\s]+", value) if item]
+    return list(value)
+
+
+def cli_argv(settings, *, script=None, python=None):
+    """Return argument tokens; never execute the generated command."""
+    values = _settings(settings)
+    script = script or Path(__file__).resolve().parent.parent / "adsorption-C.py"
+    argv = [str(python or sys.executable), str(script), "--cli"]
+    mappings = {"poscar": "--poscar", "adsorbate": "--adsorbate", "output": "--output-dir"}
+    scalar = ("height", "seed", "conformers", "anchors", "conformer_rmsd", "energy_window", "dedup_tol",
+              "similarity_tol", "collision_scale", "max_candidates", "pipeline", "free_orientations",
+              "off_symmetry", "max_denticity", "budget_per_stratum", "surface_side", "geometry_mode",
+              "molecular_charge", "molecular_multiplicity", "surface_region_rule")
+    mappings.update((key, "--" + key.replace("_", "-")) for key in scalar)
+    for key, flag in mappings.items():
+        value = values.get(key)
+        if value is not None and str(value).strip() != "":
+            argv.extend((flag, str(value)))
+    for key in ("site_types", "repeat", "azimuths", "tilts", "rolls", "heights", "distance_scales",
+                "surface_region_indices", "required_anchor_indices", "binding_kinds"):
+        value = values.get(key)
+        if value:
+            argv.append("--" + key.replace("_", "-"))
+            argv.extend(str(item) for item in _list(value))
+    for key, flag, default in (("offline", "--offline", False), ("site_symmetry", "--site-symmetry", False),
+                               ("energy_prune", "--energy-prune", False)):
+        if values.get(key, default):
+            argv.append(flag)
+    for key, flag in (("optimize", "--no-opt"), ("make_plot", "--no-plot"), ("reference_geometry", "--resample-reference")):
+        if values.get(key, True) is False:
+            argv.append(flag)
+    return argv
+
+
+def cli_command(settings, *, script=None, python=None, platform=None):
+    argv = cli_argv(settings, script=script, python=python)
+    windows = (os.name == "nt") if platform is None else platform == "windows"
+    return subprocess.list2cmdline(argv) if windows else shlex.join(argv)
