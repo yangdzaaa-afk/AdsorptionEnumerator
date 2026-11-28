@@ -238,14 +238,14 @@ sys.meta_path.insert(0, Guard())
 sys.argv = ['adsorption-C.py', '--tui', '--task-store', sys.argv[1]]
 runpy.run_path('adsorption-C.py', run_name='__main__')
 """
-    env = {**os.environ, "PYTHONDONTWRITEBYTECODE": "1", "MPLBACKEND": "Agg"}
+    env = {**os.environ, "PYTHONDONTWRITEBYTECODE": "1", "MPLBACKEND": "Agg", "PYTHONIOENCODING": "ascii"}
     env.pop("DISPLAY", None)
     result = subprocess.run([sys.executable, "-B", "-c", guard, str(tmp_path / "tasks.json")], input="0\n",
                             cwd=ROOT, env=env, capture_output=True, text=True, encoding="utf-8", timeout=30)
     assert result.returncode == 0, result.stderr
     assert "离线终端版" in result.stdout
     rejected = subprocess.run([sys.executable, "-B", "adsorption-C.py", "--tui", "--online"],
-                              cwd=ROOT, capture_output=True, text=True, encoding="utf-8", timeout=30)
+                              cwd=ROOT, env=env, capture_output=True, text=True, encoding="utf-8", timeout=30)
     assert rejected.returncode == 2 and "离线" in rejected.stderr
 
 

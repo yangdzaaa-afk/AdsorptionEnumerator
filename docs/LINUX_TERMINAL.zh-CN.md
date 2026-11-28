@@ -2,6 +2,8 @@
 
 同一源码提供桌面 GUI、参数 CLI 和终端向导。终端向导使用数字菜单和逐行输入，适用于 SSH、tmux、screen 及无 DISPLAY 节点；不会导入 Tk、Qt、VTK，也不会联网查询物种。科学生成仍使用 `periodic-contact-3.4.0`、`chon-intact-1.1`、`chon-surface-match-1.0`，没有改变生成的科学默认值。
 
+`--tui` 的标准输入、输出和错误流统一采用 UTF-8，避免 Windows 代码页或日志重定向导致中文菜单乱码。
+
 ## 启动与安装
 
 需要 Python 3.12 及核心依赖：

@@ -634,6 +634,10 @@ def parser() -> argparse.ArgumentParser:
 
 
 def cli(argv: list[str] | None = None) -> int:
+    if "--tui" in (sys.argv[1:] if argv is None else argv):
+        for stream in (sys.stdin, sys.stdout, sys.stderr):
+            if hasattr(stream, "reconfigure"):
+                stream.reconfigure(encoding="utf-8")
     args = parser().parse_args(argv)
     if args.tui:
         if not args.offline:
