@@ -14,7 +14,7 @@ from ase.data import atomic_numbers, covalent_radii
 from pymatgen.core import Element
 
 
-CHEMISTRY_RULES_VERSION = "chon-intact-1.0.1"
+CHEMISTRY_RULES_VERSION = "chon-intact-1.1"
 
 
 def _carbonyl_carbon(atom):
@@ -83,9 +83,16 @@ def _atom_role(atom):
         if {symbol, other.GetSymbol()} == {"C", "O"} and bond.GetBondTypeAsDouble() == 3:
             roles = ["carbon_monoxide_c" if symbol == "C" else "carbon_monoxide_o_exploration"]
             eligible, priority, reason = True, 5 if symbol == "C" else 1, None
+    acceptor = None
+    if symbol in {"N", "O"} and not radicals:
+        acceptor = (charge <= 0 and eligible and "amide_like_nitrogen" not in roles)
+        if (symbol == "O" and charge == 0 and "protic_oxygen" in roles
+                and any(_carbonyl_carbon(neighbor) for neighbor in neighbors)):
+            acceptor = False
     return {"index": atom.GetIdx() + 1, "element": symbol, "formal_charge": charge,
             "radical_electrons": radicals, "aromatic": atom.GetIsAromatic(),
-            "roles": roles, "sigma_eligible": eligible, "priority": priority, "reason": reason}
+            "roles": roles, "sigma_eligible": eligible, "priority": priority, "reason": reason,
+            "hydrogen_bond_acceptor": acceptor}
 
 
 def _terminal_oxygen_resonance(graph, atoms):
@@ -149,6 +156,9 @@ def apply_chemistry_policy(molecule, graph, modes, policy="chon"):
                and not molecule.properties.get("electronic_state", {}).get("graph_charge_differs_from_requested_state"))
     atoms = [_atom_role(atom) for atom in graph.GetAtoms()]
     _terminal_oxygen_resonance(graph, atoms)
+    if not trusted:
+        for atom in atoms:
+            atom["hydrogen_bond_acceptor"] = None
     analysis.update(atoms=atoms, hard_filter_active=trusted,
                     status="explicit_graph" if trusted else "uncertain_graph_or_state_no_hard_pruning")
     retained = []
@@ -180,7 +190,8 @@ def chemical_anchor_rejection(pose, analysis, surface_analysis=None):
     if not analysis or not analysis.get("hard_filter_active"):
         return None
     mode = pose["mode"]
-    if mode["kind"] not in {"single", "pair", "triple"} or mode.get("interaction_type") == "hydrogen_bond":
+    if mode["kind"] not in {"single", "pair", "triple"} or mode.get("interaction_type") in {
+            "hydrogen_bond", "surface_hydrogen_bond"}:
         return None
     if any(not analysis["atoms"][index]["sigma_eligible"] for index in mode["anchors"]):
         return "invalid_chemical_anchor"
@@ -198,11 +209,35 @@ def annotate_surface_sites(slab, sites):
     element and adsorption side. It neither deletes a terrace nor predicts Eads.
     """
     radii = np.array([covalent_radii[atomic_numbers[site.specie.symbol]] for site in slab])
-    centers, others, _, distances = slab.get_neighbor_list(float(2.5 * radii.max()))
+    centers, others, images, distances = slab.get_neighbor_list(float(2.5 * radii.max()))
     shells = [Counter() for _ in slab]
-    for i, j, distance in zip(centers, others, distances, strict=True):
+    neighbours = [[] for _ in slab]
+    for i, j, image, distance in zip(centers, others, images, distances, strict=True):
         if 1e-5 < distance <= 1.25 * (radii[i] + radii[j]):
             shells[int(i)][slab[int(j)].specie.symbol] += 1
+            neighbours[int(i)].append((int(j), np.asarray(image, dtype=int).tolist(), float(distance)))
+    atom_records = []
+    for index, atom in enumerate(slab):
+        symbol = atom.specie.symbol
+        metal = Element(symbol).is_metal
+        has_metal = any(Element(other).is_metal for other in shells[index])
+        role = ("oxygen_coordinated_metal" if metal and "O" in shells[index] else "metal_center" if metal
+                else "oxide_oxygen" if symbol == "O" and has_metal
+                else "carbon_network" if symbol == "C" else "molecular_like_or_unknown")
+        record = {"index": index + 1, "element": symbol, "is_metal": metal, "role": role,
+                  "geometric_neighbor_counts": dict(sorted(shells[index].items())),
+                  "hydrogen_bond_acceptor": "candidate" if symbol in {"O", "N"} else "unlikely",
+                  "state_confidence": "geometric_only", "oxidation_state": None}
+        if symbol == "N" and sum(shells[index].values()) >= 4:
+            record["hydrogen_bond_acceptor"] = "uncertain_saturated_n"
+        if symbol == "H":
+            parents = [(distance, j, image) for j, image, distance in neighbours[index]
+                       if slab[j].specie.symbol in {"O", "N"}]
+            if parents:
+                _, parent, image = min(parents)
+                record.update(role="polar_donor_h", donor_index=parent,
+                              donor_image=image, donor_coordinate=(slab[parent].coords + np.asarray(image) @ slab.lattice.matrix).tolist())
+        atom_records.append(record)
     maxima = {}
     for site in sites:
         for atom in site.get("surface_atoms", []):
@@ -217,9 +252,7 @@ def annotate_surface_sites(slab, sites):
             count = sum(shells[index].values())
             lower = count < maxima[(site.get("side", "top"), symbol)]
             lower_coordination |= lower
-            records.append({"index": index + 1, "image": atom["image"], "element": symbol,
-                            "is_metal": Element(symbol).is_metal,
-                            "geometric_neighbor_counts": dict(sorted(shells[index].items())),
+            records.append({**atom_records[index], "image": atom["image"],
                             "lower_coordination_than_exposed_same_element": lower})
         metal = [record for record in records if record["is_metal"]]
         kind = ("oxygen_coordinated_metal" if any("O" in record["geometric_neighbor_counts"] for record in metal)
@@ -230,6 +263,7 @@ def annotate_surface_sites(slab, sites):
         site["chemistry_priority"] = 2 if lower_coordination else 1
         summary[kind] += 1
     return {"version": CHEMISTRY_RULES_VERSION, "site_environment_counts": dict(summary),
+            "atoms": atom_records,
             "bound_hydrogen_indices": [index + 1 for index, site in enumerate(slab)
                                        if site.specie.symbol == "H" and shells[index]],
             "method": "periodic radius-based neighbour descriptors; no electronic activity prediction",

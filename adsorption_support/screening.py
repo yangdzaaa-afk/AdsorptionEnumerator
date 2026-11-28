@@ -84,10 +84,16 @@ class ContactScreen:
                 flags.append("expected_contact_long")
             if edge.get("contact_class") == "hydrogen_bond":
                 donor = edge.get("donor_index")
-                if donor is None:
-                    flags.append("hydrogen_bond_direction_unknown")
-                else:
+                surface_donor = edge.get("surface_donor_index")
+                if surface_donor is not None:
+                    donor_position = (self.slab[int(surface_donor)].coords
+                                      + np.asarray(edge.get("surface_donor_image", image)) @ self.slab.lattice.matrix)
+                    dh, ah = donor_position - target, coords[i] - target
+                elif donor is not None:
                     dh, ah = coords[int(donor)] - coords[i], target - coords[i]
+                else:
+                    flags.append("hydrogen_bond_direction_unknown")
+                if donor is not None or surface_donor is not None:
                     norm = np.linalg.norm(dh) * np.linalg.norm(ah)
                     angle = float(np.rad2deg(np.arccos(np.clip(np.dot(dh, ah) / norm, -1, 1)))) if norm > 1e-12 else 0.
                     metrics["hydrogen_bond_angles"].append(angle)

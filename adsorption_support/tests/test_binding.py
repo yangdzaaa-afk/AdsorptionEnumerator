@@ -144,6 +144,21 @@ def test_free_orientations_are_reproducible_rigid_and_not_anchored():
         assert np.min(a["coords"][:, 2]) > 0
 
 
+def test_free_pose_uses_each_atoms_own_weak_clearance_instead_of_largest_radius():
+    from ase.data import atomic_numbers, covalent_radii
+    molecule = Molecule(["C", "H"], [[0, 0, 1.1], [0, 0, 0]])
+    mode = {"kind": "free", "anchors": (), "priority": 1, "denticity": 0}
+    surface_site = site([atom(0, [0, 0, 0])])
+    surface_site["surface_atoms"][0].pop("target_distance")
+    poses = list(iter_binding_poses(molecule, [surface_site], [mode], options(free_orientations=16), seed=9))
+    targets = np.array([(covalent_radii[atomic_numbers[symbol]] + covalent_radii[29]) * 1.45
+                        for symbol in ("C", "H")])
+    for pose in poses:
+        residuals = np.linalg.norm(pose["coords"], axis=1) - targets
+        assert min(residuals) == pytest.approx(0., abs=1e-6)
+        assert np.all(residuals >= -1e-6)
+
+
 def test_pi_and_ring_face_modes_generate_rigid_geometry():
     for molecule in (from_smiles("O=C=O"), from_smiles("c1ccccc1")):
         modes = [m for m in enumerate_binding_modes(molecule) if m["kind"] in {"pi", "ring"}]

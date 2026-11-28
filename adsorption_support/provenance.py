@@ -81,7 +81,7 @@ def generation_provenance(poscar, source, *, effective_config=None, root=None):
         "provenance_schema_version": PROVENANCE_SCHEMA_VERSION,
         "input_files": inputs,
         "software": {
-            "version": "3.3.1",
+            "version": "3.4",
             "python": platform.python_version(),
             "platform": platform.platform(),
             "packages": package_versions(),

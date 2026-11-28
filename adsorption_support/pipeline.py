@@ -14,6 +14,7 @@ from pymatgen.core import Structure
 
 from adsorption_support.binding import _graph, enumerate_binding_modes, pose_streams
 from adsorption_support.chemistry import annotate_surface_sites, apply_chemistry_policy
+from adsorption_support.matching import add_surface_donor_modes, add_weak_contact_modes, match_contacts, JOINT_RULES_VERSION
 from adsorption_support.conformers import build_conformers
 from adsorption_support.equivalence import ContactEquivalence
 from adsorption_support.geometry import surface_frame, unwrap_slab
@@ -26,7 +27,7 @@ from adsorption_support.provenance import file_identity, generation_provenance
 from adsorption_support.surface_input import inspect_surface, preflight_text, read_surface_structure
 
 
-SCIENTIFIC_DEFAULTS_VERSION = "periodic-contact-3.3.1"
+SCIENTIFIC_DEFAULTS_VERSION = "periodic-contact-3.4.0"
 
 
 def _file_identity(path):
@@ -77,6 +78,32 @@ def _plan(streams, sampling):
     allocations = [total // len(streams) + (i < total % len(streams))
                    for i in range(len(streams))]
     return total, allocations
+
+
+def _redistribute_budget(streams, coverage, per_stratum_cap):
+    """Return exhausted streams' unused quota to live streams, without overspend."""
+    total = sum(item["allocation"] for item in coverage)
+    before = [item["allocation"] for item in coverage]
+    for item in coverage:
+        if item["generator_exhausted"]:
+            item["allocation"] = item["sampled"]
+    remaining = total - sum(item["allocation"] for item in coverage)
+    while remaining:
+        indices = [i for i, item in enumerate(coverage)
+                   if not item["generator_exhausted"] and item["allocation"] < per_stratum_cap]
+        if not indices:
+            break
+        weights = np.array([streams[i].get("budget_weight", 1.) for i in indices])
+        fractions = remaining * weights / weights.sum()
+        grants = np.minimum([per_stratum_cap - coverage[i]["allocation"] for i in indices],
+                            np.floor(fractions).astype(int))
+        if not grants.any():
+            order = sorted(range(len(indices)), key=lambda i: (-fractions[i], indices[i]))
+            grants[order[:remaining]] = 1
+        for i, grant in zip(indices, grants, strict=True):
+            coverage[i]["allocation"] += int(grant)
+        remaining -= int(grants.sum())
+    return [i for i, item in enumerate(coverage) if item["allocation"] > before[i]]
 
 
 def _mapped_metrics(metrics, index_map, slab_count):
@@ -225,6 +252,12 @@ def generate_periodic(poscar, adsorbate, output, *, sampling, site_types, repeat
                                     include_donor_hydrogens=sampling.chemistry_policy == "chon" and sampling.anchors == "heavy")
     modes, chemistry = apply_chemistry_policy(molecule, _graph(molecule), modes, sampling.chemistry_policy)
     screen.molecular_analysis = chemistry
+    if sampling.chemistry_policy == "chon":
+        modes = add_weak_contact_modes(modes, chemistry)
+        modes = add_surface_donor_modes(modes, chemistry)
+        sampling._molecular_analysis = chemistry
+        sampling._surface_analysis = surface_chemistry
+        sampling._surface_cell = slab.lattice.matrix
     say(f"离线化学分析 {chemistry['version']}：{chemistry['status']}；"
         f"排除 {chemistry['excluded_mode_count']} 个不适用的完整分子配位假设（未计入姿态尝试数）。")
     if not modes:
@@ -262,8 +295,9 @@ def generate_periodic(poscar, adsorbate, output, *, sampling, site_types, repeat
                            "invalid", "nuclear_coincidence", "below_surface", "outside_cell"), 0)
     stats.update(estimated_total=planned, status="running")
     rows, rejections, files, memberships = [], [], [], []
-    coverage = [{"key": repr(stream["key"]), "allocation": allocation, "sampled": 0,
+    coverage = [{"key": repr(stream["key"]), "allocation": allocation, "initial_allocation": allocation, "sampled": 0,
                  "chemistry_weight": stream.get("budget_weight", 1.),
+                 "joint_match": stream.get("joint_match"),
                  "site_count": stream.get("site_count"), "observed_sites": set(),
                  "observed_approaches": set(), "observed_scales": set(),
                  "observed_contact_patterns": set(),
@@ -286,6 +320,11 @@ def generate_periodic(poscar, adsorbate, output, *, sampling, site_types, repeat
                 pose = next(streams[si]["generator"])
             except StopIteration:
                 current["generator_exhausted"] = True
+                queued = set(active)
+                for recipient in _redistribute_budget(streams, coverage, sampling.budget_per_stratum):
+                    if recipient not in queued:
+                        active.append(recipient)
+                        queued.add(recipient)
                 continue
             active.append(si)
             current["sampled"] += 1
@@ -359,6 +398,7 @@ def generate_periodic(poscar, adsorbate, output, *, sampling, site_types, repeat
                     "chemical_roles": variant["mode"].get("chemical_roles"),
                     "chemistry_weight": streams[si].get("budget_weight", 1.),
                     "surface_chemical_environment": site.get("chemical_environment"),
+                    "joint_match": match_contacts(variant["mode"], contacts, chemistry, surface_chemistry),
                     "repair_of": sampled_id if variant.get("repair") else None,
                     "repair": variant.get("repair"), "stratum": repr(streams[si]["key"]),
                     "isolated_energy_kcal_mol": conformer.properties.get("energy_kcal_mol"),
@@ -460,6 +500,9 @@ def generate_periodic(poscar, adsorbate, output, *, sampling, site_types, repeat
         "binding_modes": modes,
         "molecular_chemistry": chemistry,
         "surface_chemistry": surface_chemistry,
+        "joint_matching": {"version": JOINT_RULES_VERSION, "budget_effect": "positive_joint_weights_with_one_start_per_retained_stratum",
+                           "surface_state_basis": "geometric_candidates_not_electronic_states",
+                           "energy_prediction": False},
         "sampling_coverage": coverage,
         "sampling_scope": "Finite geometry proposals; local exposed slab patches; atomic/pair/pi/ring/whole-molecule modes; rigid contact placement; no exhaustive continuous search.",
         "coverage_note": "Per-stratum budget limits sampled poses; observed site counts and generator exhaustion are recorded. No claim that all orientations or conformations were enumerated.",

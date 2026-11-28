@@ -1,0 +1,4174 @@
+{
+  "schema": "adsorption-reference-audit-1",
+  "scientific_defaults_version": "periodic-contact-3.4.0",
+  "code_sha256": {
+    "adsorption-C.py": "76222caf724b8814c71236bb74cb4c8a925153bf408d6755844e3e41e9f8cd58",
+    "adsorption_support/__init__.py": "f867c83c9a772683a047c1547e9a03924faf23548a2be26b4f283dcab9a0d347",
+    "adsorption_support/binding.py": "3193e83763fbfe4bab50a4d240a65ad25c7c43ccc436f9480f059f24a6917d7f",
+    "adsorption_support/chemistry.py": "a0c994d6a2dae2a81c73c96e2cda2c8fb37841339661c55dbb653b711f0ee02e",
+    "adsorption_support/conformers.py": "e70cf0510c8ac6de1e05360784505ed471430016ee4bff2fa41e424769041835",
+    "adsorption_support/curation.py": "3145360d65060408bee95ab9c930de11a0208e4632ff1b55bce8772cd203354e",
+    "adsorption_support/embedded_viewer.py": "43dcd8951bf3ff40ea8e5ee49a0f242b28fa6b2859a7d2085ede179eaebd8aaa",
+    "adsorption_support/energy.py": "1c80f449cdae38dd9821791ded6be10334a512b28662a3e735a31a0171da39d3",
+    "adsorption_support/equivalence.py": "d89457ea45bfa81f6e795825c8c798789814dc4979bfb5cc8c6390ac28c712ad",
+    "adsorption_support/file_drop.py": "ae80589c20df4452bef3a8c2dc42f08f2f8b385cd599cc92fe80f424379db017",
+    "adsorption_support/geometry.py": "9b3a449252318b3bcd10a4f2e241cebfaf58e26dede61d3b6bc052df5c27e334",
+    "adsorption_support/gui.py": "62370a4041c37c2d5dd44d6c0d81b969ec1ab7abff086db448655f6f7a5a0c3b",
+    "adsorption_support/guided_setup.py": "d1f23d2e9aa37d75617245d84ef54eda7f00567cd5d5bc0065d3cf9a172b0fb4",
+    "adsorption_support/identity.py": "597357101a4cb50306cca1a3a142515adacf54433f1d5e2467cca64064c6cf58",
+    "adsorption_support/input_preflight.py": "780e0e236d4f9274f2143e092d0017dcfa62bf035f053191d8e52ffd7f557c09",
+    "adsorption_support/input_selection.py": "10f29433f7e8c6aa6efde0946a152628a628a8069557252c82e97b5ddfc9bd97",
+    "adsorption_support/launcher.py": "e31a559bf236e8c1e36968f14fcfc238a7da0aa30a992ad96d6bacc3495dff62",
+    "adsorption_support/matching.py": "3ae97ef480ff044ff621aa5d47fc4c0a570d477a060bd4c48965ac5997533964",
+    "adsorption_support/molecule_io.py": "428f9dbc4fe7e908d9285112e98169a138122e18f87bb53e68b02d340d58f10a",
+    "adsorption_support/orientation.py": "5fa487a049230a57d8b51da5d5a886e79aa327765003d6704f2ca0fc94bb053a",
+    "adsorption_support/pipeline.py": "cdff7e5a65a3bfa0098c0969211cc40b586227d40c05bacbc249e812e532ba5e",
+    "adsorption_support/poscar_writer.py": "8997b94ec9641390d19c2769c85b8b91e0f9e19253a71d74f52f53a5a8e246f3",
+    "adsorption_support/preview_worker.py": "b85e3102acd061a4b4de580546d6e7486bbefa860c8572c333b46662e648048f",
+    "adsorption_support/provenance.py": "6e97a8feb32e1959a20ba19361c548eaec208c550170278f751daa6d74713fae",
+    "adsorption_support/queue_panel.py": "6ca8b2919e7662afc2bad7d2b4e2f9a4df8a1623a5c208d0233c8daaf0c41701",
+    "adsorption_support/reference_validation.py": "0573043b5ffd28ccee0f2bcc25f2a51a773b048fe99c29ceca39c343d968aea4",
+    "adsorption_support/reporting.py": "a70bff77761efec7865b28bcc0b92ed747e45985c409d7da3e3b7707d81ec5b6",
+    "adsorption_support/result_selection.py": "8e30a2d0aeb952010f1fd559b34c49cf97e86c8065e51e8876a73c3bd8181c91",
+    "adsorption_support/screening.py": "2d4391790ad28377dd06b0231e3a31cb799145149b946f192a7907d6b9f34450",
+    "adsorption_support/sites.py": "7ce67594dae8ceb65fd2844817bf4c098ebd057bf93d94da1967bda76353de5f",
+    "adsorption_support/surface_input.py": "0b85fd74330ad495218eb5c316b0fcfbbfd83ab06cd445ad39cbe475bcab1baa",
+    "adsorption_support/task_store.py": "f597d6f35d6cb43c8ef34b26d5848f5fd8b08a40a4603ce575f959da841c344e",
+    "adsorption_support/tasks.py": "ef31c2131d4fec8fcf5d7c0540d4edef036a4b593085f3f57de9a564b25de6c8",
+    "adsorption_support/tk_lifecycle.py": "9bc2e62fe62b947435eaae89706b0e98e1cfb7e7b0a5b5081c75a67bf6fd77b1",
+    "adsorption_support/viewer.py": "9b411aa8693c256418b33363eb3c90856c22c5d132c46c18b7992df81a3b459d",
+    "adsorption_support/viewer_scene.py": "dc31232c98a751f381003b5563a9a83f85bccb2d0f6973025595351fd5cf832f"
+  },
+  "reference_sha256": "873af9285559629b50f71d216ed40d43092aae2dcc9503f6204b752a3bc155ec",
+  "source_doi": "10.5281/zenodo.17157086",
+  "experiment": "placement_only_using_deposited_adsorbate_geometry_on_deposited_substrate",
+  "thresholds_angstrom": {
+    "heavy_atom_rmsd": 0.75,
+    "maximum_displacement": 1.25
+  },
+  "new_DFT_calculations": 0,
+  "DFT_basin_recall_measured": false,
+  "selection_or_relaxation_budget_K": null,
+  "summaries": [
+    {
+      "budget": 256,
+      "policy": "geometry",
+      "reference_count": 12,
+      "reference_filter_rejections": 0,
+      "geometry_coverage_count": 7,
+      "geometry_coverage_denominator": 12,
+      "status_counts": {
+        "completed": 10,
+        "insufficient_budget": 2
+      }
+    },
+    {
+      "budget": 256,
+      "policy": "chon",
+      "reference_count": 12,
+      "reference_filter_rejections": 0,
+      "geometry_coverage_count": 7,
+      "geometry_coverage_denominator": 12,
+      "status_counts": {
+        "completed": 10,
+        "insufficient_budget": 2
+      }
+    },
+    {
+      "budget": 1024,
+      "policy": "geometry",
+      "reference_count": 12,
+      "reference_filter_rejections": 0,
+      "geometry_coverage_count": 8,
+      "geometry_coverage_denominator": 12,
+      "status_counts": {
+        "completed": 12
+      }
+    },
+    {
+      "budget": 1024,
+      "policy": "chon",
+      "reference_count": 12,
+      "reference_filter_rejections": 0,
+      "geometry_coverage_count": 9,
+      "geometry_coverage_denominator": 12,
+      "status_counts": {
+        "completed": 12
+      }
+    }
+  ],
+  "results": [
+    {
+      "id": "group2_pt_2612",
+      "split": "holdout",
+      "family": "alcohol",
+      "policy": "geometry",
+      "budget": 256,
+      "reference_kind": "deposited_DFT_geometry_not_reoptimized_here",
+      "reference_hypothesis": {
+        "kind": "single",
+        "anchors": [
+          8
+        ]
+      },
+      "reference_filter_reason": null,
+      "reference_contact_basis": "1.25_covalent_radius_geometric_neighbour_not_verified_bond",
+      "excluded_mode_count": 0,
+      "sampled": 256,
+      "checked": 821,
+      "retained_pose_count": 220,
+      "covered": false,
+      "best_rmsd": 1.6346912115645118,
+      "best_max_displacement": 2.121849387240357,
+      "settings": {
+        "pipeline": "periodic_contact_v3",
+        "conformers": 1,
+        "conformer_rmsd": 0.25,
+        "energy_window": 20.0,
+        "anchors": "heavy",
+        "azimuths": [
+          0.0,
+          90.0,
+          180.0,
+          270.0
+        ],
+        "tilts": [
+          0.0,
+          45.0,
+          90.0,
+          135.0,
+          180.0
+        ],
+        "rolls": [
+          0.0,
+          90.0,
+          180.0,
+          270.0
+        ],
+        "heights": [
+          2.0
+        ],
+        "dedup_tol": 0.002,
+        "similarity_tol": 0.0,
+        "collision_scale": 0.65,
+        "max_candidates": 256,
+        "site_symmetry": false,
+        "penetration_tolerance": 0.5,
+        "distance_scales": [
+          1.0
+        ],
+        "free_orientations": 4,
+        "off_symmetry": 0,
+        "max_denticity": 2,
+        "budget_per_stratum": 16,
+        "reference_geometry": true,
+        "energy_prune": false,
+        "surface_side": "top",
+        "geometry_mode": "slab",
+        "molecular_charge": null,
+        "molecular_multiplicity": null,
+        "surface_region_indices": [],
+        "surface_region_rule": "any",
+        "binding_kinds": [
+          "single",
+          "chelate_same_center",
+          "cross_center",
+          "pi",
+          "ring",
+          "free"
+        ],
+        "required_anchor_indices": [],
+        "chemistry_policy": "geometry"
+      },
+      "status": "completed"
+    },
+    {
+      "id": "group3N_pt_15N1",
+      "split": "holdout",
+      "family": "amine",
+      "policy": "geometry",
+      "budget": 256,
+      "reference_kind": "deposited_DFT_geometry_not_reoptimized_here",
+      "reference_hypothesis": {
+        "kind": "single",
+        "anchors": [
+          6
+        ]
+      },
+      "reference_filter_reason": null,
+      "reference_contact_basis": "1.25_covalent_radius_geometric_neighbour_not_verified_bond",
+      "excluded_mode_count": 0,
+      "sampled": 256,
+      "checked": 447,
+      "retained_pose_count": 250,
+      "covered": true,
+      "best_rmsd": 0.5850315671403581,
+      "best_max_displacement": 0.8238049052833201,
+      "settings": {
+        "pipeline": "periodic_contact_v3",
+        "conformers": 1,
+        "conformer_rmsd": 0.25,
+        "energy_window": 20.0,
+        "anchors": "heavy",
+        "azimuths": [
+          0.0,
+          90.0,
+          180.0,
+          270.0
+        ],
+        "tilts": [
+          0.0,
+          45.0,
+          90.0,
+          135.0,
+          180.0
+        ],
+        "rolls": [
+          0.0,
+          90.0,
+          180.0,
+          270.0
+        ],
+        "heights": [
+          2.0
+        ],
+        "dedup_tol": 0.002,
+        "similarity_tol": 0.0,
+        "collision_scale": 0.65,
+        "max_candidates": 256,
+        "site_symmetry": false,
+        "penetration_tolerance": 0.5,
+        "distance_scales": [
+          1.0
+        ],
+        "free_orientations": 4,
+        "off_symmetry": 0,
+        "max_denticity": 2,
+        "budget_per_stratum": 16,
+        "reference_geometry": true,
+        "energy_prune": false,
+        "surface_side": "top",
+        "geometry_mode": "slab",
+        "molecular_charge": null,
+        "molecular_multiplicity": null,
+        "surface_region_indices": [],
+        "surface_region_rule": "any",
+        "binding_kinds": [
+          "single",
+          "chelate_same_center",
+          "cross_center",
+          "pi",
+          "ring",
+          "free"
+        ],
+        "required_anchor_indices": [],
+        "chemistry_policy": "geometry"
+      },
+      "status": "completed"
+    },
+    {
+      "id": "group2_pt_1211",
+      "split": "holdout",
+      "family": "carbonyl",
+      "policy": "geometry",
+      "budget": 256,
+      "reference_kind": "deposited_DFT_geometry_not_reoptimized_here",
+      "reference_hypothesis": {
+        "kind": "single",
+        "anchors": [
+          3
+        ]
+      },
+      "reference_filter_reason": null,
+      "reference_contact_basis": "1.25_covalent_radius_geometric_neighbour_not_verified_bond",
+      "excluded_mode_count": 0,
+      "sampled": 256,
+      "checked": 396,
+      "retained_pose_count": 252,
+      "covered": true,
+      "best_rmsd": 0.1654037086707631,
+      "best_max_displacement": 0.2014778753984976,
+      "settings": {
+        "pipeline": "periodic_contact_v3",
+        "conformers": 1,
+        "conformer_rmsd": 0.25,
+        "energy_window": 20.0,
+        "anchors": "heavy",
+        "azimuths": [
+          0.0,
+          90.0,
+          180.0,
+          270.0
+        ],
+        "tilts": [
+          0.0,
+          45.0,
+          90.0,
+          135.0,
+          180.0
+        ],
+        "rolls": [
+          0.0,
+          90.0,
+          180.0,
+          270.0
+        ],
+        "heights": [
+          2.0
+        ],
+        "dedup_tol": 0.002,
+        "similarity_tol": 0.0,
+        "collision_scale": 0.65,
+        "max_candidates": 256,
+        "site_symmetry": false,
+        "penetration_tolerance": 0.5,
+        "distance_scales": [
+          1.0
+        ],
+        "free_orientations": 4,
+        "off_symmetry": 0,
+        "max_denticity": 2,
+        "budget_per_stratum": 16,
+        "reference_geometry": true,
+        "energy_prune": false,
+        "surface_side": "top",
+        "geometry_mode": "slab",
+        "molecular_charge": null,
+        "molecular_multiplicity": null,
+        "surface_region_indices": [],
+        "surface_region_rule": "any",
+        "binding_kinds": [
+          "single",
+          "chelate_same_center",
+          "cross_center",
+          "pi",
+          "ring",
+          "free"
+        ],
+        "required_anchor_indices": [],
+        "chemistry_policy": "geometry"
+      },
+      "status": "completed"
+    },
+    {
+      "id": "group4_pt_2421",
+      "split": "holdout",
+      "family": "acid",
+      "policy": "geometry",
+      "budget": 256,
+      "reference_kind": "deposited_DFT_geometry_not_reoptimized_here",
+      "reference_hypothesis": {
+        "kind": "single",
+        "anchors": [
+          6
+        ]
+      },
+      "reference_filter_reason": null,
+      "reference_contact_basis": "1.25_covalent_radius_geometric_neighbour_not_verified_bond",
+      "excluded_mode_count": 0,
+      "sampled": 256,
+      "checked": 688,
+      "retained_pose_count": 223,
+      "covered": false,
+      "best_rmsd": 1.617982482242586,
+      "best_max_displacement": 2.270353018794233,
+      "settings": {
+        "pipeline": "periodic_contact_v3",
+        "conformers": 1,
+        "conformer_rmsd": 0.25,
+        "energy_window": 20.0,
+        "anchors": "heavy",
+        "azimuths": [
+          0.0,
+          90.0,
+          180.0,
+          270.0
+        ],
+        "tilts": [
+          0.0,
+          45.0,
+          90.0,
+          135.0,
+          180.0
+        ],
+        "rolls": [
+          0.0,
+          90.0,
+          180.0,
+          270.0
+        ],
+        "heights": [
+          2.0
+        ],
+        "dedup_tol": 0.002,
+        "similarity_tol": 0.0,
+        "collision_scale": 0.65,
+        "max_candidates": 256,
+        "site_symmetry": false,
+        "penetration_tolerance": 0.5,
+        "distance_scales": [
+          1.0
+        ],
+        "free_orientations": 4,
+        "off_symmetry": 0,
+        "max_denticity": 2,
+        "budget_per_stratum": 16,
+        "reference_geometry": true,
+        "energy_prune": false,
+        "surface_side": "top",
+        "geometry_mode": "slab",
+        "molecular_charge": null,
+        "molecular_multiplicity": null,
+        "surface_region_indices": [],
+        "surface_region_rule": "any",
+        "binding_kinds": [
+          "single",
+          "chelate_same_center",
+          "cross_center",
+          "pi",
+          "ring",
+          "free"
+        ],
+        "required_anchor_indices": [],
+        "chemistry_policy": "geometry"
+      },
+      "status": "completed"
+    },
+    {
+      "id": "aromatics_pt_55N1",
+      "split": "holdout",
+      "family": "heteroaromatic",
+      "policy": "geometry",
+      "budget": 256,
+      "reference_kind": "deposited_DFT_geometry_not_reoptimized_here",
+      "reference_hypothesis": {
+        "kind": "ring",
+        "anchors": [
+          5,
+          7,
+          8,
+          9,
+          10,
+          6
+        ]
+      },
+      "reference_filter_reason": null,
+      "reference_contact_basis": "1.25_covalent_radius_geometric_neighbour_not_verified_bond",
+      "excluded_mode_count": 0,
+      "sampled": 0,
+      "checked": 0,
+      "retained_pose_count": 0,
+      "covered": false,
+      "best_rmsd": null,
+      "best_max_displacement": null,
+      "settings": {
+        "pipeline": "periodic_contact_v3",
+        "conformers": 1,
+        "conformer_rmsd": 0.25,
+        "energy_window": 20.0,
+        "anchors": "heavy",
+        "azimuths": [
+          0.0,
+          90.0,
+          180.0,
+          270.0
+        ],
+        "tilts": [
+          0.0,
+          45.0,
+          90.0,
+          135.0,
+          180.0
+        ],
+        "rolls": [
+          0.0,
+          90.0,
+          180.0,
+          270.0
+        ],
+        "heights": [
+          2.0
+        ],
+        "dedup_tol": 0.002,
+        "similarity_tol": 0.0,
+        "collision_scale": 0.65,
+        "max_candidates": 256,
+        "site_symmetry": false,
+        "penetration_tolerance": 0.5,
+        "distance_scales": [
+          1.0
+        ],
+        "free_orientations": 4,
+        "off_symmetry": 0,
+        "max_denticity": 2,
+        "budget_per_stratum": 16,
+        "reference_geometry": true,
+        "energy_prune": false,
+        "surface_side": "top",
+        "geometry_mode": "slab",
+        "molecular_charge": null,
+        "molecular_multiplicity": null,
+        "surface_region_indices": [],
+        "surface_region_rule": "any",
+        "binding_kinds": [
+          "single",
+          "chelate_same_center",
+          "cross_center",
+          "pi",
+          "ring",
+          "free"
+        ],
+        "required_anchor_indices": [],
+        "chemistry_policy": "geometry"
+      },
+      "status": "insufficient_budget",
+      "error": "分层数 429 超过总预算 256，无法为每个环境×结合模式×内部构象保留一个起点；请提高总预算。"
+    },
+    {
+      "id": "aromatics_pt_6601",
+      "split": "holdout",
+      "family": "aromatic",
+      "policy": "geometry",
+      "budget": 256,
+      "reference_kind": "deposited_DFT_geometry_not_reoptimized_here",
+      "reference_hypothesis": {
+        "kind": "ring",
+        "anchors": [
+          0,
+          5,
+          4,
+          3,
+          2,
+          1
+        ]
+      },
+      "reference_filter_reason": null,
+      "reference_contact_basis": "1.25_covalent_radius_geometric_neighbour_not_verified_bond",
+      "excluded_mode_count": 0,
+      "sampled": 0,
+      "checked": 0,
+      "retained_pose_count": 0,
+      "covered": false,
+      "best_rmsd": null,
+      "best_max_displacement": null,
+      "settings": {
+        "pipeline": "periodic_contact_v3",
+        "conformers": 1,
+        "conformer_rmsd": 0.25,
+        "energy_window": 20.0,
+        "anchors": "heavy",
+        "azimuths": [
+          0.0,
+          90.0,
+          180.0,
+          270.0
+        ],
+        "tilts": [
+          0.0,
+          45.0,
+          90.0,
+          135.0,
+          180.0
+        ],
+        "rolls": [
+          0.0,
+          90.0,
+          180.0,
+          270.0
+        ],
+        "heights": [
+          2.0
+        ],
+        "dedup_tol": 0.002,
+        "similarity_tol": 0.0,
+        "collision_scale": 0.65,
+        "max_candidates": 256,
+        "site_symmetry": false,
+        "penetration_tolerance": 0.5,
+        "distance_scales": [
+          1.0
+        ],
+        "free_orientations": 4,
+        "off_symmetry": 0,
+        "max_denticity": 2,
+        "budget_per_stratum": 16,
+        "reference_geometry": true,
+        "energy_prune": false,
+        "surface_side": "top",
+        "geometry_mode": "slab",
+        "molecular_charge": null,
+        "molecular_multiplicity": null,
+        "surface_region_indices": [],
+        "surface_region_rule": "any",
+        "binding_kinds": [
+          "single",
+          "chelate_same_center",
+          "cross_center",
+          "pi",
+          "ring",
+          "free"
+        ],
+        "required_anchor_indices": [],
+        "chemistry_policy": "geometry"
+      },
+      "status": "insufficient_budget",
+      "error": "分层数 429 超过总预算 256，无法为每个环境×结合模式×内部构象保留一个起点；请提高总预算。"
+    },
+    {
+      "id": "group2_pt_2401",
+      "split": "holdout",
+      "family": "alkene",
+      "policy": "geometry",
+      "budget": 256,
+      "reference_kind": "deposited_DFT_geometry_not_reoptimized_here",
+      "reference_hypothesis": {
+        "kind": "pi",
+        "anchors": [
+          4,
+          5
+        ]
+      },
+      "reference_filter_reason": null,
+      "reference_contact_basis": "1.25_covalent_radius_geometric_neighbour_not_verified_bond",
+      "excluded_mode_count": 0,
+      "sampled": 256,
+      "checked": 393,
+      "retained_pose_count": 252,
+      "covered": true,
+      "best_rmsd": 0.2501600014979073,
+      "best_max_displacement": 0.29159093771599065,
+      "settings": {
+        "pipeline": "periodic_contact_v3",
+        "conformers": 1,
+        "conformer_rmsd": 0.25,
+        "energy_window": 20.0,
+        "anchors": "heavy",
+        "azimuths": [
+          0.0,
+          90.0,
+          180.0,
+          270.0
+        ],
+        "tilts": [
+          0.0,
+          45.0,
+          90.0,
+          135.0,
+          180.0
+        ],
+        "rolls": [
+          0.0,
+          90.0,
+          180.0,
+          270.0
+        ],
+        "heights": [
+          2.0
+        ],
+        "dedup_tol": 0.002,
+        "similarity_tol": 0.0,
+        "collision_scale": 0.65,
+        "max_candidates": 256,
+        "site_symmetry": false,
+        "penetration_tolerance": 0.5,
+        "distance_scales": [
+          1.0
+        ],
+        "free_orientations": 4,
+        "off_symmetry": 0,
+        "max_denticity": 2,
+        "budget_per_stratum": 16,
+        "reference_geometry": true,
+        "energy_prune": false,
+        "surface_side": "top",
+        "geometry_mode": "slab",
+        "molecular_charge": null,
+        "molecular_multiplicity": null,
+        "surface_region_indices": [],
+        "surface_region_rule": "any",
+        "binding_kinds": [
+          "single",
+          "chelate_same_center",
+          "cross_center",
+          "pi",
+          "ring",
+          "free"
+        ],
+        "required_anchor_indices": [],
+        "chemistry_policy": "geometry"
+      },
+      "status": "completed"
+    },
+    {
+      "id": "group2_pt_3801",
+      "split": "holdout",
+      "family": "alkane",
+      "policy": "geometry",
+      "budget": 256,
+      "reference_kind": "deposited_DFT_geometry_not_reoptimized_here",
+      "reference_hypothesis": {
+        "kind": "free",
+        "anchors": []
+      },
+      "reference_filter_reason": null,
+      "reference_contact_basis": "1.25_covalent_radius_geometric_neighbour_not_verified_bond",
+      "excluded_mode_count": 0,
+      "sampled": 256,
+      "checked": 655,
+      "retained_pose_count": 224,
+      "covered": false,
+      "best_rmsd": 1.6719092330471397,
+      "best_max_displacement": 1.9521561871974829,
+      "settings": {
+        "pipeline": "periodic_contact_v3",
+        "conformers": 1,
+        "conformer_rmsd": 0.25,
+        "energy_window": 20.0,
+        "anchors": "heavy",
+        "azimuths": [
+          0.0,
+          90.0,
+          180.0,
+          270.0
+        ],
+        "tilts": [
+          0.0,
+          45.0,
+          90.0,
+          135.0,
+          180.0
+        ],
+        "rolls": [
+          0.0,
+          90.0,
+          180.0,
+          270.0
+        ],
+        "heights": [
+          2.0
+        ],
+        "dedup_tol": 0.002,
+        "similarity_tol": 0.0,
+        "collision_scale": 0.65,
+        "max_candidates": 256,
+        "site_symmetry": false,
+        "penetration_tolerance": 0.5,
+        "distance_scales": [
+          1.0
+        ],
+        "free_orientations": 4,
+        "off_symmetry": 0,
+        "max_denticity": 2,
+        "budget_per_stratum": 16,
+        "reference_geometry": true,
+        "energy_prune": false,
+        "surface_side": "top",
+        "geometry_mode": "slab",
+        "molecular_charge": null,
+        "molecular_multiplicity": null,
+        "surface_region_indices": [],
+        "surface_region_rule": "any",
+        "binding_kinds": [
+          "single",
+          "chelate_same_center",
+          "cross_center",
+          "pi",
+          "ring",
+          "free"
+        ],
+        "required_anchor_indices": [],
+        "chemistry_policy": "geometry"
+      },
+      "status": "completed"
+    },
+    {
+      "id": "O16Ti8_H2O(g) - H2(g) + * -> O*",
+      "split": "holdout",
+      "family": "oxide_fragment",
+      "policy": "geometry",
+      "budget": 256,
+      "reference_kind": "deposited_DFT_geometry_not_reoptimized_here",
+      "reference_hypothesis": {
+        "kind": "single",
+        "anchors": [
+          0
+        ]
+      },
+      "reference_filter_reason": null,
+      "reference_contact_basis": "1.25_covalent_radius_geometric_neighbour_not_verified_bond",
+      "excluded_mode_count": 0,
+      "sampled": 256,
+      "checked": 921,
+      "retained_pose_count": 210,
+      "covered": true,
+      "best_rmsd": 0.24171049957865876,
+      "best_max_displacement": 0.24171049957865876,
+      "settings": {
+        "pipeline": "periodic_contact_v3",
+        "conformers": 1,
+        "conformer_rmsd": 0.25,
+        "energy_window": 20.0,
+        "anchors": "heavy",
+        "azimuths": [
+          0.0,
+          90.0,
+          180.0,
+          270.0
+        ],
+        "tilts": [
+          0.0,
+          45.0,
+          90.0,
+          135.0,
+          180.0
+        ],
+        "rolls": [
+          0.0,
+          90.0,
+          180.0,
+          270.0
+        ],
+        "heights": [
+          2.0
+        ],
+        "dedup_tol": 0.002,
+        "similarity_tol": 0.0,
+        "collision_scale": 0.65,
+        "max_candidates": 256,
+        "site_symmetry": false,
+        "penetration_tolerance": 0.5,
+        "distance_scales": [
+          1.0
+        ],
+        "free_orientations": 4,
+        "off_symmetry": 0,
+        "max_denticity": 2,
+        "budget_per_stratum": 16,
+        "reference_geometry": true,
+        "energy_prune": false,
+        "surface_side": "top",
+        "geometry_mode": "slab",
+        "molecular_charge": null,
+        "molecular_multiplicity": null,
+        "surface_region_indices": [],
+        "surface_region_rule": "any",
+        "binding_kinds": [
+          "single",
+          "chelate_same_center",
+          "cross_center",
+          "pi",
+          "ring",
+          "free"
+        ],
+        "required_anchor_indices": [],
+        "chemistry_policy": "geometry"
+      },
+      "status": "completed"
+    },
+    {
+      "id": "O16Ti8_H2O(g) - 0.5H2(g) + * -> OH*",
+      "split": "holdout",
+      "family": "oxide_fragment",
+      "policy": "geometry",
+      "budget": 256,
+      "reference_kind": "deposited_DFT_geometry_not_reoptimized_here",
+      "reference_hypothesis": {
+        "kind": "single",
+        "anchors": [
+          0
+        ]
+      },
+      "reference_filter_reason": null,
+      "reference_contact_basis": "1.25_covalent_radius_geometric_neighbour_not_verified_bond",
+      "excluded_mode_count": 0,
+      "sampled": 256,
+      "checked": 1159,
+      "retained_pose_count": 184,
+      "covered": true,
+      "best_rmsd": 0.34359708532747657,
+      "best_max_displacement": 0.34359708532747657,
+      "settings": {
+        "pipeline": "periodic_contact_v3",
+        "conformers": 1,
+        "conformer_rmsd": 0.25,
+        "energy_window": 20.0,
+        "anchors": "heavy",
+        "azimuths": [
+          0.0,
+          90.0,
+          180.0,
+          270.0
+        ],
+        "tilts": [
+          0.0,
+          45.0,
+          90.0,
+          135.0,
+          180.0
+        ],
+        "rolls": [
+          0.0,
+          90.0,
+          180.0,
+          270.0
+        ],
+        "heights": [
+          2.0
+        ],
+        "dedup_tol": 0.002,
+        "similarity_tol": 0.0,
+        "collision_scale": 0.65,
+        "max_candidates": 256,
+        "site_symmetry": false,
+        "penetration_tolerance": 0.5,
+        "distance_scales": [
+          1.0
+        ],
+        "free_orientations": 4,
+        "off_symmetry": 0,
+        "max_denticity": 2,
+        "budget_per_stratum": 16,
+        "reference_geometry": true,
+        "energy_prune": false,
+        "surface_side": "top",
+        "geometry_mode": "slab",
+        "molecular_charge": null,
+        "molecular_multiplicity": null,
+        "surface_region_indices": [],
+        "surface_region_rule": "any",
+        "binding_kinds": [
+          "single",
+          "chelate_same_center",
+          "cross_center",
+          "pi",
+          "ring",
+          "free"
+        ],
+        "required_anchor_indices": [],
+        "chemistry_policy": "geometry"
+      },
+      "status": "completed"
+    },
+    {
+      "id": "O16Zn8_H2O(g) - H2(g) + * -> O*",
+      "split": "holdout",
+      "family": "oxide_fragment",
+      "policy": "geometry",
+      "budget": 256,
+      "reference_kind": "deposited_DFT_geometry_not_reoptimized_here",
+      "reference_hypothesis": {
+        "kind": "single",
+        "anchors": [
+          0
+        ]
+      },
+      "reference_filter_reason": null,
+      "reference_contact_basis": "1.25_covalent_radius_geometric_neighbour_not_verified_bond",
+      "excluded_mode_count": 0,
+      "sampled": 256,
+      "checked": 535,
+      "retained_pose_count": 236,
+      "covered": true,
+      "best_rmsd": 0.10949382324060863,
+      "best_max_displacement": 0.10949382324060863,
+      "settings": {
+        "pipeline": "periodic_contact_v3",
+        "conformers": 1,
+        "conformer_rmsd": 0.25,
+        "energy_window": 20.0,
+        "anchors": "heavy",
+        "azimuths": [
+          0.0,
+          90.0,
+          180.0,
+          270.0
+        ],
+        "tilts": [
+          0.0,
+          45.0,
+          90.0,
+          135.0,
+          180.0
+        ],
+        "rolls": [
+          0.0,
+          90.0,
+          180.0,
+          270.0
+        ],
+        "heights": [
+          2.0
+        ],
+        "dedup_tol": 0.002,
+        "similarity_tol": 0.0,
+        "collision_scale": 0.65,
+        "max_candidates": 256,
+        "site_symmetry": false,
+        "penetration_tolerance": 0.5,
+        "distance_scales": [
+          1.0
+        ],
+        "free_orientations": 4,
+        "off_symmetry": 0,
+        "max_denticity": 2,
+        "budget_per_stratum": 16,
+        "reference_geometry": true,
+        "energy_prune": false,
+        "surface_side": "top",
+        "geometry_mode": "slab",
+        "molecular_charge": null,
+        "molecular_multiplicity": null,
+        "surface_region_indices": [],
+        "surface_region_rule": "any",
+        "binding_kinds": [
+          "single",
+          "chelate_same_center",
+          "cross_center",
+          "pi",
+          "ring",
+          "free"
+        ],
+        "required_anchor_indices": [],
+        "chemistry_policy": "geometry"
+      },
+      "status": "completed"
+    },
+    {
+      "id": "O16Zn8_H2O(g) - 0.5H2(g) + * -> OH*",
+      "split": "holdout",
+      "family": "oxide_fragment",
+      "policy": "geometry",
+      "budget": 256,
+      "reference_kind": "deposited_DFT_geometry_not_reoptimized_here",
+      "reference_hypothesis": {
+        "kind": "single",
+        "anchors": [
+          0
+        ]
+      },
+      "reference_filter_reason": null,
+      "reference_contact_basis": "1.25_covalent_radius_geometric_neighbour_not_verified_bond",
+      "excluded_mode_count": 0,
+      "sampled": 256,
+      "checked": 770,
+      "retained_pose_count": 224,
+      "covered": true,
+      "best_rmsd": 0.6108852989647677,
+      "best_max_displacement": 0.6108852989647677,
+      "settings": {
+        "pipeline": "periodic_contact_v3",
+        "conformers": 1,
+        "conformer_rmsd": 0.25,
+        "energy_window": 20.0,
+        "anchors": "heavy",
+        "azimuths": [
+          0.0,
+          90.0,
+          180.0,
+          270.0
+        ],
+        "tilts": [
+          0.0,
+          45.0,
+          90.0,
+          135.0,
+          180.0
+        ],
+        "rolls": [
+          0.0,
+          90.0,
+          180.0,
+          270.0
+        ],
+        "heights": [
+          2.0
+        ],
+        "dedup_tol": 0.002,
+        "similarity_tol": 0.0,
+        "collision_scale": 0.65,
+        "max_candidates": 256,
+        "site_symmetry": false,
+        "penetration_tolerance": 0.5,
+        "distance_scales": [
+          1.0
+        ],
+        "free_orientations": 4,
+        "off_symmetry": 0,
+        "max_denticity": 2,
+        "budget_per_stratum": 16,
+        "reference_geometry": true,
+        "energy_prune": false,
+        "surface_side": "top",
+        "geometry_mode": "slab",
+        "molecular_charge": null,
+        "molecular_multiplicity": null,
+        "surface_region_indices": [],
+        "surface_region_rule": "any",
+        "binding_kinds": [
+          "single",
+          "chelate_same_center",
+          "cross_center",
+          "pi",
+          "ring",
+          "free"
+        ],
+        "required_anchor_indices": [],
+        "chemistry_policy": "geometry"
+      },
+      "status": "completed"
+    },
+    {
+      "id": "group2_pt_2612",
+      "split": "holdout",
+      "family": "alcohol",
+      "policy": "chon",
+      "budget": 256,
+      "reference_kind": "deposited_DFT_geometry_not_reoptimized_here",
+      "reference_hypothesis": {
+        "kind": "single",
+        "anchors": [
+          8
+        ]
+      },
+      "reference_filter_reason": null,
+      "reference_contact_basis": "1.25_covalent_radius_geometric_neighbour_not_verified_bond",
+      "excluded_mode_count": 5,
+      "sampled": 192,
+      "checked": 536,
+      "retained_pose_count": 163,
+      "covered": false,
+      "best_rmsd": 1.3657438568564766,
+      "best_max_displacement": 1.8824165388970742,
+      "settings": {
+        "pipeline": "periodic_contact_v3",
+        "conformers": 1,
+        "conformer_rmsd": 0.25,
+        "energy_window": 20.0,
+        "anchors": "heavy",
+        "azimuths": [
+          0.0,
+          90.0,
+          180.0,
+          270.0
+        ],
+        "tilts": [
+          0.0,
+          45.0,
+          90.0,
+          135.0,
+          180.0
+        ],
+        "rolls": [
+          0.0,
+          90.0,
+          180.0,
+          270.0
+        ],
+        "heights": [
+          2.0
+        ],
+        "dedup_tol": 0.002,
+        "similarity_tol": 0.0,
+        "collision_scale": 0.65,
+        "max_candidates": 256,
+        "site_symmetry": false,
+        "penetration_tolerance": 0.5,
+        "distance_scales": [
+          1.0
+        ],
+        "free_orientations": 4,
+        "off_symmetry": 0,
+        "max_denticity": 2,
+        "budget_per_stratum": 16,
+        "reference_geometry": true,
+        "energy_prune": false,
+        "surface_side": "top",
+        "geometry_mode": "slab",
+        "molecular_charge": null,
+        "molecular_multiplicity": null,
+        "surface_region_indices": [],
+        "surface_region_rule": "any",
+        "binding_kinds": [
+          "single",
+          "chelate_same_center",
+          "cross_center",
+          "pi",
+          "ring",
+          "free"
+        ],
+        "required_anchor_indices": [],
+        "chemistry_policy": "chon"
+      },
+      "status": "completed"
+    },
+    {
+      "id": "group3N_pt_15N1",
+      "split": "holdout",
+      "family": "amine",
+      "policy": "chon",
+      "budget": 256,
+      "reference_kind": "deposited_DFT_geometry_not_reoptimized_here",
+      "reference_hypothesis": {
+        "kind": "single",
+        "anchors": [
+          6
+        ]
+      },
+      "reference_filter_reason": null,
+      "reference_contact_basis": "1.25_covalent_radius_geometric_neighbour_not_verified_bond",
+      "excluded_mode_count": 2,
+      "sampled": 256,
+      "checked": 607,
+      "retained_pose_count": 243,
+      "covered": true,
+      "best_rmsd": 0.2185920926463069,
+      "best_max_displacement": 0.2708661612098737,
+      "settings": {
+        "pipeline": "periodic_contact_v3",
+        "conformers": 1,
+        "conformer_rmsd": 0.25,
+        "energy_window": 20.0,
+        "anchors": "heavy",
+        "azimuths": [
+          0.0,
+          90.0,
+          180.0,
+          270.0
+        ],
+        "tilts": [
+          0.0,
+          45.0,
+          90.0,
+          135.0,
+          180.0
+        ],
+        "rolls": [
+          0.0,
+          90.0,
+          180.0,
+          270.0
+        ],
+        "heights": [
+          2.0
+        ],
+        "dedup_tol": 0.002,
+        "similarity_tol": 0.0,
+        "collision_scale": 0.65,
+        "max_candidates": 256,
+        "site_symmetry": false,
+        "penetration_tolerance": 0.5,
+        "distance_scales": [
+          1.0
+        ],
+        "free_orientations": 4,
+        "off_symmetry": 0,
+        "max_denticity": 2,
+        "budget_per_stratum": 16,
+        "reference_geometry": true,
+        "energy_prune": false,
+        "surface_side": "top",
+        "geometry_mode": "slab",
+        "molecular_charge": null,
+        "molecular_multiplicity": null,
+        "surface_region_indices": [],
+        "surface_region_rule": "any",
+        "binding_kinds": [
+          "single",
+          "chelate_same_center",
+          "cross_center",
+          "pi",
+          "ring",
+          "free"
+        ],
+        "required_anchor_indices": [],
+        "chemistry_policy": "chon"
+      },
+      "status": "completed"
+    },
+    {
+      "id": "group2_pt_1211",
+      "split": "holdout",
+      "family": "carbonyl",
+      "policy": "chon",
+      "budget": 256,
+      "reference_kind": "deposited_DFT_geometry_not_reoptimized_here",
+      "reference_hypothesis": {
+        "kind": "single",
+        "anchors": [
+          3
+        ]
+      },
+      "reference_filter_reason": null,
+      "reference_contact_basis": "1.25_covalent_radius_geometric_neighbour_not_verified_bond",
+      "excluded_mode_count": 0,
+      "sampled": 256,
+      "checked": 399,
+      "retained_pose_count": 252,
+      "covered": true,
+      "best_rmsd": 0.1654037086707631,
+      "best_max_displacement": 0.2014778753984976,
+      "settings": {
+        "pipeline": "periodic_contact_v3",
+        "conformers": 1,
+        "conformer_rmsd": 0.25,
+        "energy_window": 20.0,
+        "anchors": "heavy",
+        "azimuths": [
+          0.0,
+          90.0,
+          180.0,
+          270.0
+        ],
+        "tilts": [
+          0.0,
+          45.0,
+          90.0,
+          135.0,
+          180.0
+        ],
+        "rolls": [
+          0.0,
+          90.0,
+          180.0,
+          270.0
+        ],
+        "heights": [
+          2.0
+        ],
+        "dedup_tol": 0.002,
+        "similarity_tol": 0.0,
+        "collision_scale": 0.65,
+        "max_candidates": 256,
+        "site_symmetry": false,
+        "penetration_tolerance": 0.5,
+        "distance_scales": [
+          1.0
+        ],
+        "free_orientations": 4,
+        "off_symmetry": 0,
+        "max_denticity": 2,
+        "budget_per_stratum": 16,
+        "reference_geometry": true,
+        "energy_prune": false,
+        "surface_side": "top",
+        "geometry_mode": "slab",
+        "molecular_charge": null,
+        "molecular_multiplicity": null,
+        "surface_region_indices": [],
+        "surface_region_rule": "any",
+        "binding_kinds": [
+          "single",
+          "chelate_same_center",
+          "cross_center",
+          "pi",
+          "ring",
+          "free"
+        ],
+        "required_anchor_indices": [],
+        "chemistry_policy": "chon"
+      },
+      "status": "completed"
+    },
+    {
+      "id": "group4_pt_2421",
+      "split": "holdout",
+      "family": "acid",
+      "policy": "chon",
+      "budget": 256,
+      "reference_kind": "deposited_DFT_geometry_not_reoptimized_here",
+      "reference_hypothesis": {
+        "kind": "single",
+        "anchors": [
+          6
+        ]
+      },
+      "reference_filter_reason": null,
+      "reference_contact_basis": "1.25_covalent_radius_geometric_neighbour_not_verified_bond",
+      "excluded_mode_count": 4,
+      "sampled": 256,
+      "checked": 681,
+      "retained_pose_count": 230,
+      "covered": false,
+      "best_rmsd": 1.5435220928225128,
+      "best_max_displacement": 2.4804207694520515,
+      "settings": {
+        "pipeline": "periodic_contact_v3",
+        "conformers": 1,
+        "conformer_rmsd": 0.25,
+        "energy_window": 20.0,
+        "anchors": "heavy",
+        "azimuths": [
+          0.0,
+          90.0,
+          180.0,
+          270.0
+        ],
+        "tilts": [
+          0.0,
+          45.0,
+          90.0,
+          135.0,
+          180.0
+        ],
+        "rolls": [
+          0.0,
+          90.0,
+          180.0,
+          270.0
+        ],
+        "heights": [
+          2.0
+        ],
+        "dedup_tol": 0.002,
+        "similarity_tol": 0.0,
+        "collision_scale": 0.65,
+        "max_candidates": 256,
+        "site_symmetry": false,
+        "penetration_tolerance": 0.5,
+        "distance_scales": [
+          1.0
+        ],
+        "free_orientations": 4,
+        "off_symmetry": 0,
+        "max_denticity": 2,
+        "budget_per_stratum": 16,
+        "reference_geometry": true,
+        "energy_prune": false,
+        "surface_side": "top",
+        "geometry_mode": "slab",
+        "molecular_charge": null,
+        "molecular_multiplicity": null,
+        "surface_region_indices": [],
+        "surface_region_rule": "any",
+        "binding_kinds": [
+          "single",
+          "chelate_same_center",
+          "cross_center",
+          "pi",
+          "ring",
+          "free"
+        ],
+        "required_anchor_indices": [],
+        "chemistry_policy": "chon"
+      },
+      "status": "completed"
+    },
+    {
+      "id": "aromatics_pt_55N1",
+      "split": "holdout",
+      "family": "heteroaromatic",
+      "policy": "chon",
+      "budget": 256,
+      "reference_kind": "deposited_DFT_geometry_not_reoptimized_here",
+      "reference_hypothesis": {
+        "kind": "ring",
+        "anchors": [
+          5,
+          7,
+          8,
+          9,
+          10,
+          6
+        ]
+      },
+      "reference_filter_reason": null,
+      "reference_contact_basis": "1.25_covalent_radius_geometric_neighbour_not_verified_bond",
+      "excluded_mode_count": 0,
+      "sampled": 0,
+      "checked": 0,
+      "retained_pose_count": 0,
+      "covered": false,
+      "best_rmsd": null,
+      "best_max_displacement": null,
+      "settings": {
+        "pipeline": "periodic_contact_v3",
+        "conformers": 1,
+        "conformer_rmsd": 0.25,
+        "energy_window": 20.0,
+        "anchors": "heavy",
+        "azimuths": [
+          0.0,
+          90.0,
+          180.0,
+          270.0
+        ],
+        "tilts": [
+          0.0,
+          45.0,
+          90.0,
+          135.0,
+          180.0
+        ],
+        "rolls": [
+          0.0,
+          90.0,
+          180.0,
+          270.0
+        ],
+        "heights": [
+          2.0
+        ],
+        "dedup_tol": 0.002,
+        "similarity_tol": 0.0,
+        "collision_scale": 0.65,
+        "max_candidates": 256,
+        "site_symmetry": false,
+        "penetration_tolerance": 0.5,
+        "distance_scales": [
+          1.0
+        ],
+        "free_orientations": 4,
+        "off_symmetry": 0,
+        "max_denticity": 2,
+        "budget_per_stratum": 16,
+        "reference_geometry": true,
+        "energy_prune": false,
+        "surface_side": "top",
+        "geometry_mode": "slab",
+        "molecular_charge": null,
+        "molecular_multiplicity": null,
+        "surface_region_indices": [],
+        "surface_region_rule": "any",
+        "binding_kinds": [
+          "single",
+          "chelate_same_center",
+          "cross_center",
+          "pi",
+          "ring",
+          "free"
+        ],
+        "required_anchor_indices": [],
+        "chemistry_policy": "chon"
+      },
+      "status": "insufficient_budget",
+      "error": "分层数 462 超过总预算 256，无法为每个环境×结合模式×内部构象保留一个起点；请提高总预算。"
+    },
+    {
+      "id": "aromatics_pt_6601",
+      "split": "holdout",
+      "family": "aromatic",
+      "policy": "chon",
+      "budget": 256,
+      "reference_kind": "deposited_DFT_geometry_not_reoptimized_here",
+      "reference_hypothesis": {
+        "kind": "ring",
+        "anchors": [
+          0,
+          5,
+          4,
+          3,
+          2,
+          1
+        ]
+      },
+      "reference_filter_reason": null,
+      "reference_contact_basis": "1.25_covalent_radius_geometric_neighbour_not_verified_bond",
+      "excluded_mode_count": 0,
+      "sampled": 0,
+      "checked": 0,
+      "retained_pose_count": 0,
+      "covered": false,
+      "best_rmsd": null,
+      "best_max_displacement": null,
+      "settings": {
+        "pipeline": "periodic_contact_v3",
+        "conformers": 1,
+        "conformer_rmsd": 0.25,
+        "energy_window": 20.0,
+        "anchors": "heavy",
+        "azimuths": [
+          0.0,
+          90.0,
+          180.0,
+          270.0
+        ],
+        "tilts": [
+          0.0,
+          45.0,
+          90.0,
+          135.0,
+          180.0
+        ],
+        "rolls": [
+          0.0,
+          90.0,
+          180.0,
+          270.0
+        ],
+        "heights": [
+          2.0
+        ],
+        "dedup_tol": 0.002,
+        "similarity_tol": 0.0,
+        "collision_scale": 0.65,
+        "max_candidates": 256,
+        "site_symmetry": false,
+        "penetration_tolerance": 0.5,
+        "distance_scales": [
+          1.0
+        ],
+        "free_orientations": 4,
+        "off_symmetry": 0,
+        "max_denticity": 2,
+        "budget_per_stratum": 16,
+        "reference_geometry": true,
+        "energy_prune": false,
+        "surface_side": "top",
+        "geometry_mode": "slab",
+        "molecular_charge": null,
+        "molecular_multiplicity": null,
+        "surface_region_indices": [],
+        "surface_region_rule": "any",
+        "binding_kinds": [
+          "single",
+          "chelate_same_center",
+          "cross_center",
+          "pi",
+          "ring",
+          "free"
+        ],
+        "required_anchor_indices": [],
+        "chemistry_policy": "chon"
+      },
+      "status": "insufficient_budget",
+      "error": "分层数 451 超过总预算 256，无法为每个环境×结合模式×内部构象保留一个起点；请提高总预算。"
+    },
+    {
+      "id": "group2_pt_2401",
+      "split": "holdout",
+      "family": "alkene",
+      "policy": "chon",
+      "budget": 256,
+      "reference_kind": "deposited_DFT_geometry_not_reoptimized_here",
+      "reference_hypothesis": {
+        "kind": "pi",
+        "anchors": [
+          4,
+          5
+        ]
+      },
+      "reference_filter_reason": null,
+      "reference_contact_basis": "1.25_covalent_radius_geometric_neighbour_not_verified_bond",
+      "excluded_mode_count": 0,
+      "sampled": 256,
+      "checked": 393,
+      "retained_pose_count": 252,
+      "covered": true,
+      "best_rmsd": 0.2501600014979073,
+      "best_max_displacement": 0.29159093771599065,
+      "settings": {
+        "pipeline": "periodic_contact_v3",
+        "conformers": 1,
+        "conformer_rmsd": 0.25,
+        "energy_window": 20.0,
+        "anchors": "heavy",
+        "azimuths": [
+          0.0,
+          90.0,
+          180.0,
+          270.0
+        ],
+        "tilts": [
+          0.0,
+          45.0,
+          90.0,
+          135.0,
+          180.0
+        ],
+        "rolls": [
+          0.0,
+          90.0,
+          180.0,
+          270.0
+        ],
+        "heights": [
+          2.0
+        ],
+        "dedup_tol": 0.002,
+        "similarity_tol": 0.0,
+        "collision_scale": 0.65,
+        "max_candidates": 256,
+        "site_symmetry": false,
+        "penetration_tolerance": 0.5,
+        "distance_scales": [
+          1.0
+        ],
+        "free_orientations": 4,
+        "off_symmetry": 0,
+        "max_denticity": 2,
+        "budget_per_stratum": 16,
+        "reference_geometry": true,
+        "energy_prune": false,
+        "surface_side": "top",
+        "geometry_mode": "slab",
+        "molecular_charge": null,
+        "molecular_multiplicity": null,
+        "surface_region_indices": [],
+        "surface_region_rule": "any",
+        "binding_kinds": [
+          "single",
+          "chelate_same_center",
+          "cross_center",
+          "pi",
+          "ring",
+          "free"
+        ],
+        "required_anchor_indices": [],
+        "chemistry_policy": "chon"
+      },
+      "status": "completed"
+    },
+    {
+      "id": "group2_pt_3801",
+      "split": "holdout",
+      "family": "alkane",
+      "policy": "chon",
+      "budget": 256,
+      "reference_kind": "deposited_DFT_geometry_not_reoptimized_here",
+      "reference_hypothesis": {
+        "kind": "free",
+        "anchors": []
+      },
+      "reference_filter_reason": null,
+      "reference_contact_basis": "1.25_covalent_radius_geometric_neighbour_not_verified_bond",
+      "excluded_mode_count": 6,
+      "sampled": 64,
+      "checked": 64,
+      "retained_pose_count": 64,
+      "covered": false,
+      "best_rmsd": 1.6719092330471397,
+      "best_max_displacement": 1.9521561871974829,
+      "settings": {
+        "pipeline": "periodic_contact_v3",
+        "conformers": 1,
+        "conformer_rmsd": 0.25,
+        "energy_window": 20.0,
+        "anchors": "heavy",
+        "azimuths": [
+          0.0,
+          90.0,
+          180.0,
+          270.0
+        ],
+        "tilts": [
+          0.0,
+          45.0,
+          90.0,
+          135.0,
+          180.0
+        ],
+        "rolls": [
+          0.0,
+          90.0,
+          180.0,
+          270.0
+        ],
+        "heights": [
+          2.0
+        ],
+        "dedup_tol": 0.002,
+        "similarity_tol": 0.0,
+        "collision_scale": 0.65,
+        "max_candidates": 256,
+        "site_symmetry": false,
+        "penetration_tolerance": 0.5,
+        "distance_scales": [
+          1.0
+        ],
+        "free_orientations": 4,
+        "off_symmetry": 0,
+        "max_denticity": 2,
+        "budget_per_stratum": 16,
+        "reference_geometry": true,
+        "energy_prune": false,
+        "surface_side": "top",
+        "geometry_mode": "slab",
+        "molecular_charge": null,
+        "molecular_multiplicity": null,
+        "surface_region_indices": [],
+        "surface_region_rule": "any",
+        "binding_kinds": [
+          "single",
+          "chelate_same_center",
+          "cross_center",
+          "pi",
+          "ring",
+          "free"
+        ],
+        "required_anchor_indices": [],
+        "chemistry_policy": "chon"
+      },
+      "status": "completed"
+    },
+    {
+      "id": "O16Ti8_H2O(g) - H2(g) + * -> O*",
+      "split": "holdout",
+      "family": "oxide_fragment",
+      "policy": "chon",
+      "budget": 256,
+      "reference_kind": "deposited_DFT_geometry_not_reoptimized_here",
+      "reference_hypothesis": {
+        "kind": "single",
+        "anchors": [
+          0
+        ]
+      },
+      "reference_filter_reason": null,
+      "reference_contact_basis": "1.25_covalent_radius_geometric_neighbour_not_verified_bond",
+      "excluded_mode_count": 0,
+      "sampled": 256,
+      "checked": 960,
+      "retained_pose_count": 207,
+      "covered": true,
+      "best_rmsd": 0.24171049957865876,
+      "best_max_displacement": 0.24171049957865876,
+      "settings": {
+        "pipeline": "periodic_contact_v3",
+        "conformers": 1,
+        "conformer_rmsd": 0.25,
+        "energy_window": 20.0,
+        "anchors": "heavy",
+        "azimuths": [
+          0.0,
+          90.0,
+          180.0,
+          270.0
+        ],
+        "tilts": [
+          0.0,
+          45.0,
+          90.0,
+          135.0,
+          180.0
+        ],
+        "rolls": [
+          0.0,
+          90.0,
+          180.0,
+          270.0
+        ],
+        "heights": [
+          2.0
+        ],
+        "dedup_tol": 0.002,
+        "similarity_tol": 0.0,
+        "collision_scale": 0.65,
+        "max_candidates": 256,
+        "site_symmetry": false,
+        "penetration_tolerance": 0.5,
+        "distance_scales": [
+          1.0
+        ],
+        "free_orientations": 4,
+        "off_symmetry": 0,
+        "max_denticity": 2,
+        "budget_per_stratum": 16,
+        "reference_geometry": true,
+        "energy_prune": false,
+        "surface_side": "top",
+        "geometry_mode": "slab",
+        "molecular_charge": null,
+        "molecular_multiplicity": null,
+        "surface_region_indices": [],
+        "surface_region_rule": "any",
+        "binding_kinds": [
+          "single",
+          "chelate_same_center",
+          "cross_center",
+          "pi",
+          "ring",
+          "free"
+        ],
+        "required_anchor_indices": [],
+        "chemistry_policy": "chon"
+      },
+      "status": "completed"
+    },
+    {
+      "id": "O16Ti8_H2O(g) - 0.5H2(g) + * -> OH*",
+      "split": "holdout",
+      "family": "oxide_fragment",
+      "policy": "chon",
+      "budget": 256,
+      "reference_kind": "deposited_DFT_geometry_not_reoptimized_here",
+      "reference_hypothesis": {
+        "kind": "single",
+        "anchors": [
+          0
+        ]
+      },
+      "reference_filter_reason": null,
+      "reference_contact_basis": "1.25_covalent_radius_geometric_neighbour_not_verified_bond",
+      "excluded_mode_count": 0,
+      "sampled": 256,
+      "checked": 1179,
+      "retained_pose_count": 167,
+      "covered": true,
+      "best_rmsd": 0.05463893174910528,
+      "best_max_displacement": 0.05463893174910528,
+      "settings": {
+        "pipeline": "periodic_contact_v3",
+        "conformers": 1,
+        "conformer_rmsd": 0.25,
+        "energy_window": 20.0,
+        "anchors": "heavy",
+        "azimuths": [
+          0.0,
+          90.0,
+          180.0,
+          270.0
+        ],
+        "tilts": [
+          0.0,
+          45.0,
+          90.0,
+          135.0,
+          180.0
+        ],
+        "rolls": [
+          0.0,
+          90.0,
+          180.0,
+          270.0
+        ],
+        "heights": [
+          2.0
+        ],
+        "dedup_tol": 0.002,
+        "similarity_tol": 0.0,
+        "collision_scale": 0.65,
+        "max_candidates": 256,
+        "site_symmetry": false,
+        "penetration_tolerance": 0.5,
+        "distance_scales": [
+          1.0
+        ],
+        "free_orientations": 4,
+        "off_symmetry": 0,
+        "max_denticity": 2,
+        "budget_per_stratum": 16,
+        "reference_geometry": true,
+        "energy_prune": false,
+        "surface_side": "top",
+        "geometry_mode": "slab",
+        "molecular_charge": null,
+        "molecular_multiplicity": null,
+        "surface_region_indices": [],
+        "surface_region_rule": "any",
+        "binding_kinds": [
+          "single",
+          "chelate_same_center",
+          "cross_center",
+          "pi",
+          "ring",
+          "free"
+        ],
+        "required_anchor_indices": [],
+        "chemistry_policy": "chon"
+      },
+      "status": "completed"
+    },
+    {
+      "id": "O16Zn8_H2O(g) - H2(g) + * -> O*",
+      "split": "holdout",
+      "family": "oxide_fragment",
+      "policy": "chon",
+      "budget": 256,
+      "reference_kind": "deposited_DFT_geometry_not_reoptimized_here",
+      "reference_hypothesis": {
+        "kind": "single",
+        "anchors": [
+          0
+        ]
+      },
+      "reference_filter_reason": null,
+      "reference_contact_basis": "1.25_covalent_radius_geometric_neighbour_not_verified_bond",
+      "excluded_mode_count": 0,
+      "sampled": 256,
+      "checked": 528,
+      "retained_pose_count": 237,
+      "covered": true,
+      "best_rmsd": 0.10949382324060863,
+      "best_max_displacement": 0.10949382324060863,
+      "settings": {
+        "pipeline": "periodic_contact_v3",
+        "conformers": 1,
+        "conformer_rmsd": 0.25,
+        "energy_window": 20.0,
+        "anchors": "heavy",
+        "azimuths": [
+          0.0,
+          90.0,
+          180.0,
+          270.0
+        ],
+        "tilts": [
+          0.0,
+          45.0,
+          90.0,
+          135.0,
+          180.0
+        ],
+        "rolls": [
+          0.0,
+          90.0,
+          180.0,
+          270.0
+        ],
+        "heights": [
+          2.0
+        ],
+        "dedup_tol": 0.002,
+        "similarity_tol": 0.0,
+        "collision_scale": 0.65,
+        "max_candidates": 256,
+        "site_symmetry": false,
+        "penetration_tolerance": 0.5,
+        "distance_scales": [
+          1.0
+        ],
+        "free_orientations": 4,
+        "off_symmetry": 0,
+        "max_denticity": 2,
+        "budget_per_stratum": 16,
+        "reference_geometry": true,
+        "energy_prune": false,
+        "surface_side": "top",
+        "geometry_mode": "slab",
+        "molecular_charge": null,
+        "molecular_multiplicity": null,
+        "surface_region_indices": [],
+        "surface_region_rule": "any",
+        "binding_kinds": [
+          "single",
+          "chelate_same_center",
+          "cross_center",
+          "pi",
+          "ring",
+          "free"
+        ],
+        "required_anchor_indices": [],
+        "chemistry_policy": "chon"
+      },
+      "status": "completed"
+    },
+    {
+      "id": "O16Zn8_H2O(g) - 0.5H2(g) + * -> OH*",
+      "split": "holdout",
+      "family": "oxide_fragment",
+      "policy": "chon",
+      "budget": 256,
+      "reference_kind": "deposited_DFT_geometry_not_reoptimized_here",
+      "reference_hypothesis": {
+        "kind": "single",
+        "anchors": [
+          0
+        ]
+      },
+      "reference_filter_reason": null,
+      "reference_contact_basis": "1.25_covalent_radius_geometric_neighbour_not_verified_bond",
+      "excluded_mode_count": 0,
+      "sampled": 256,
+      "checked": 874,
+      "retained_pose_count": 211,
+      "covered": true,
+      "best_rmsd": 0.6108852989647677,
+      "best_max_displacement": 0.6108852989647677,
+      "settings": {
+        "pipeline": "periodic_contact_v3",
+        "conformers": 1,
+        "conformer_rmsd": 0.25,
+        "energy_window": 20.0,
+        "anchors": "heavy",
+        "azimuths": [
+          0.0,
+          90.0,
+          180.0,
+          270.0
+        ],
+        "tilts": [
+          0.0,
+          45.0,
+          90.0,
+          135.0,
+          180.0
+        ],
+        "rolls": [
+          0.0,
+          90.0,
+          180.0,
+          270.0
+        ],
+        "heights": [
+          2.0
+        ],
+        "dedup_tol": 0.002,
+        "similarity_tol": 0.0,
+        "collision_scale": 0.65,
+        "max_candidates": 256,
+        "site_symmetry": false,
+        "penetration_tolerance": 0.5,
+        "distance_scales": [
+          1.0
+        ],
+        "free_orientations": 4,
+        "off_symmetry": 0,
+        "max_denticity": 2,
+        "budget_per_stratum": 16,
+        "reference_geometry": true,
+        "energy_prune": false,
+        "surface_side": "top",
+        "geometry_mode": "slab",
+        "molecular_charge": null,
+        "molecular_multiplicity": null,
+        "surface_region_indices": [],
+        "surface_region_rule": "any",
+        "binding_kinds": [
+          "single",
+          "chelate_same_center",
+          "cross_center",
+          "pi",
+          "ring",
+          "free"
+        ],
+        "required_anchor_indices": [],
+        "chemistry_policy": "chon"
+      },
+      "status": "completed"
+    },
+    {
+      "id": "group2_pt_2612",
+      "split": "holdout",
+      "family": "alcohol",
+      "policy": "geometry",
+      "budget": 1024,
+      "reference_kind": "deposited_DFT_geometry_not_reoptimized_here",
+      "reference_hypothesis": {
+        "kind": "single",
+        "anchors": [
+          8
+        ]
+      },
+      "reference_filter_reason": null,
+      "reference_contact_basis": "1.25_covalent_radius_geometric_neighbour_not_verified_bond",
+      "excluded_mode_count": 0,
+      "sampled": 640,
+      "checked": 1931,
+      "retained_pose_count": 555,
+      "covered": false,
+      "best_rmsd": 1.3657438568564766,
+      "best_max_displacement": 1.8824165388970742,
+      "settings": {
+        "pipeline": "periodic_contact_v3",
+        "conformers": 1,
+        "conformer_rmsd": 0.25,
+        "energy_window": 20.0,
+        "anchors": "heavy",
+        "azimuths": [
+          0.0,
+          90.0,
+          180.0,
+          270.0
+        ],
+        "tilts": [
+          0.0,
+          45.0,
+          90.0,
+          135.0,
+          180.0
+        ],
+        "rolls": [
+          0.0,
+          90.0,
+          180.0,
+          270.0
+        ],
+        "heights": [
+          2.0
+        ],
+        "dedup_tol": 0.002,
+        "similarity_tol": 0.0,
+        "collision_scale": 0.65,
+        "max_candidates": 1024,
+        "site_symmetry": false,
+        "penetration_tolerance": 0.5,
+        "distance_scales": [
+          1.0
+        ],
+        "free_orientations": 4,
+        "off_symmetry": 0,
+        "max_denticity": 2,
+        "budget_per_stratum": 16,
+        "reference_geometry": true,
+        "energy_prune": false,
+        "surface_side": "top",
+        "geometry_mode": "slab",
+        "molecular_charge": null,
+        "molecular_multiplicity": null,
+        "surface_region_indices": [],
+        "surface_region_rule": "any",
+        "binding_kinds": [
+          "single",
+          "chelate_same_center",
+          "cross_center",
+          "pi",
+          "ring",
+          "free"
+        ],
+        "required_anchor_indices": [],
+        "chemistry_policy": "geometry"
+      },
+      "status": "completed"
+    },
+    {
+      "id": "group3N_pt_15N1",
+      "split": "holdout",
+      "family": "amine",
+      "policy": "geometry",
+      "budget": 1024,
+      "reference_kind": "deposited_DFT_geometry_not_reoptimized_here",
+      "reference_hypothesis": {
+        "kind": "single",
+        "anchors": [
+          6
+        ]
+      },
+      "reference_filter_reason": null,
+      "reference_contact_basis": "1.25_covalent_radius_geometric_neighbour_not_verified_bond",
+      "excluded_mode_count": 0,
+      "sampled": 832,
+      "checked": 1615,
+      "retained_pose_count": 808,
+      "covered": true,
+      "best_rmsd": 0.2185920926463069,
+      "best_max_displacement": 0.2708661612098737,
+      "settings": {
+        "pipeline": "periodic_contact_v3",
+        "conformers": 1,
+        "conformer_rmsd": 0.25,
+        "energy_window": 20.0,
+        "anchors": "heavy",
+        "azimuths": [
+          0.0,
+          90.0,
+          180.0,
+          270.0
+        ],
+        "tilts": [
+          0.0,
+          45.0,
+          90.0,
+          135.0,
+          180.0
+        ],
+        "rolls": [
+          0.0,
+          90.0,
+          180.0,
+          270.0
+        ],
+        "heights": [
+          2.0
+        ],
+        "dedup_tol": 0.002,
+        "similarity_tol": 0.0,
+        "collision_scale": 0.65,
+        "max_candidates": 1024,
+        "site_symmetry": false,
+        "penetration_tolerance": 0.5,
+        "distance_scales": [
+          1.0
+        ],
+        "free_orientations": 4,
+        "off_symmetry": 0,
+        "max_denticity": 2,
+        "budget_per_stratum": 16,
+        "reference_geometry": true,
+        "energy_prune": false,
+        "surface_side": "top",
+        "geometry_mode": "slab",
+        "molecular_charge": null,
+        "molecular_multiplicity": null,
+        "surface_region_indices": [],
+        "surface_region_rule": "any",
+        "binding_kinds": [
+          "single",
+          "chelate_same_center",
+          "cross_center",
+          "pi",
+          "ring",
+          "free"
+        ],
+        "required_anchor_indices": [],
+        "chemistry_policy": "geometry"
+      },
+      "status": "completed"
+    },
+    {
+      "id": "group2_pt_1211",
+      "split": "holdout",
+      "family": "carbonyl",
+      "policy": "geometry",
+      "budget": 1024,
+      "reference_kind": "deposited_DFT_geometry_not_reoptimized_here",
+      "reference_hypothesis": {
+        "kind": "single",
+        "anchors": [
+          3
+        ]
+      },
+      "reference_filter_reason": null,
+      "reference_contact_basis": "1.25_covalent_radius_geometric_neighbour_not_verified_bond",
+      "excluded_mode_count": 0,
+      "sampled": 832,
+      "checked": 1150,
+      "retained_pose_count": 819,
+      "covered": true,
+      "best_rmsd": 0.149858914521611,
+      "best_max_displacement": 0.18136500396008903,
+      "settings": {
+        "pipeline": "periodic_contact_v3",
+        "conformers": 1,
+        "conformer_rmsd": 0.25,
+        "energy_window": 20.0,
+        "anchors": "heavy",
+        "azimuths": [
+          0.0,
+          90.0,
+          180.0,
+          270.0
+        ],
+        "tilts": [
+          0.0,
+          45.0,
+          90.0,
+          135.0,
+          180.0
+        ],
+        "rolls": [
+          0.0,
+          90.0,
+          180.0,
+          270.0
+        ],
+        "heights": [
+          2.0
+        ],
+        "dedup_tol": 0.002,
+        "similarity_tol": 0.0,
+        "collision_scale": 0.65,
+        "max_candidates": 1024,
+        "site_symmetry": false,
+        "penetration_tolerance": 0.5,
+        "distance_scales": [
+          1.0
+        ],
+        "free_orientations": 4,
+        "off_symmetry": 0,
+        "max_denticity": 2,
+        "budget_per_stratum": 16,
+        "reference_geometry": true,
+        "energy_prune": false,
+        "surface_side": "top",
+        "geometry_mode": "slab",
+        "molecular_charge": null,
+        "molecular_multiplicity": null,
+        "surface_region_indices": [],
+        "surface_region_rule": "any",
+        "binding_kinds": [
+          "single",
+          "chelate_same_center",
+          "cross_center",
+          "pi",
+          "ring",
+          "free"
+        ],
+        "required_anchor_indices": [],
+        "chemistry_policy": "geometry"
+      },
+      "status": "completed"
+    },
+    {
+      "id": "group4_pt_2421",
+      "split": "holdout",
+      "family": "acid",
+      "policy": "geometry",
+      "budget": 1024,
+      "reference_kind": "deposited_DFT_geometry_not_reoptimized_here",
+      "reference_hypothesis": {
+        "kind": "single",
+        "anchors": [
+          6
+        ]
+      },
+      "reference_filter_reason": null,
+      "reference_contact_basis": "1.25_covalent_radius_geometric_neighbour_not_verified_bond",
+      "excluded_mode_count": 0,
+      "sampled": 1024,
+      "checked": 2572,
+      "retained_pose_count": 917,
+      "covered": false,
+      "best_rmsd": 1.2999042866945871,
+      "best_max_displacement": 1.4993125618583545,
+      "settings": {
+        "pipeline": "periodic_contact_v3",
+        "conformers": 1,
+        "conformer_rmsd": 0.25,
+        "energy_window": 20.0,
+        "anchors": "heavy",
+        "azimuths": [
+          0.0,
+          90.0,
+          180.0,
+          270.0
+        ],
+        "tilts": [
+          0.0,
+          45.0,
+          90.0,
+          135.0,
+          180.0
+        ],
+        "rolls": [
+          0.0,
+          90.0,
+          180.0,
+          270.0
+        ],
+        "heights": [
+          2.0
+        ],
+        "dedup_tol": 0.002,
+        "similarity_tol": 0.0,
+        "collision_scale": 0.65,
+        "max_candidates": 1024,
+        "site_symmetry": false,
+        "penetration_tolerance": 0.5,
+        "distance_scales": [
+          1.0
+        ],
+        "free_orientations": 4,
+        "off_symmetry": 0,
+        "max_denticity": 2,
+        "budget_per_stratum": 16,
+        "reference_geometry": true,
+        "energy_prune": false,
+        "surface_side": "top",
+        "geometry_mode": "slab",
+        "molecular_charge": null,
+        "molecular_multiplicity": null,
+        "surface_region_indices": [],
+        "surface_region_rule": "any",
+        "binding_kinds": [
+          "single",
+          "chelate_same_center",
+          "cross_center",
+          "pi",
+          "ring",
+          "free"
+        ],
+        "required_anchor_indices": [],
+        "chemistry_policy": "geometry"
+      },
+      "status": "completed"
+    },
+    {
+      "id": "aromatics_pt_55N1",
+      "split": "holdout",
+      "family": "heteroaromatic",
+      "policy": "geometry",
+      "budget": 1024,
+      "reference_kind": "deposited_DFT_geometry_not_reoptimized_here",
+      "reference_hypothesis": {
+        "kind": "ring",
+        "anchors": [
+          5,
+          7,
+          8,
+          9,
+          10,
+          6
+        ]
+      },
+      "reference_filter_reason": null,
+      "reference_contact_basis": "1.25_covalent_radius_geometric_neighbour_not_verified_bond",
+      "excluded_mode_count": 0,
+      "sampled": 1024,
+      "checked": 2105,
+      "retained_pose_count": 938,
+      "covered": true,
+      "best_rmsd": 0.5947012701948156,
+      "best_max_displacement": 0.7167675042385138,
+      "settings": {
+        "pipeline": "periodic_contact_v3",
+        "conformers": 1,
+        "conformer_rmsd": 0.25,
+        "energy_window": 20.0,
+        "anchors": "heavy",
+        "azimuths": [
+          0.0,
+          90.0,
+          180.0,
+          270.0
+        ],
+        "tilts": [
+          0.0,
+          45.0,
+          90.0,
+          135.0,
+          180.0
+        ],
+        "rolls": [
+          0.0,
+          90.0,
+          180.0,
+          270.0
+        ],
+        "heights": [
+          2.0
+        ],
+        "dedup_tol": 0.002,
+        "similarity_tol": 0.0,
+        "collision_scale": 0.65,
+        "max_candidates": 1024,
+        "site_symmetry": false,
+        "penetration_tolerance": 0.5,
+        "distance_scales": [
+          1.0
+        ],
+        "free_orientations": 4,
+        "off_symmetry": 0,
+        "max_denticity": 2,
+        "budget_per_stratum": 16,
+        "reference_geometry": true,
+        "energy_prune": false,
+        "surface_side": "top",
+        "geometry_mode": "slab",
+        "molecular_charge": null,
+        "molecular_multiplicity": null,
+        "surface_region_indices": [],
+        "surface_region_rule": "any",
+        "binding_kinds": [
+          "single",
+          "chelate_same_center",
+          "cross_center",
+          "pi",
+          "ring",
+          "free"
+        ],
+        "required_anchor_indices": [],
+        "chemistry_policy": "geometry"
+      },
+      "status": "completed"
+    },
+    {
+      "id": "aromatics_pt_6601",
+      "split": "holdout",
+      "family": "aromatic",
+      "policy": "geometry",
+      "budget": 1024,
+      "reference_kind": "deposited_DFT_geometry_not_reoptimized_here",
+      "reference_hypothesis": {
+        "kind": "ring",
+        "anchors": [
+          0,
+          5,
+          4,
+          3,
+          2,
+          1
+        ]
+      },
+      "reference_filter_reason": null,
+      "reference_contact_basis": "1.25_covalent_radius_geometric_neighbour_not_verified_bond",
+      "excluded_mode_count": 0,
+      "sampled": 1024,
+      "checked": 1676,
+      "retained_pose_count": 957,
+      "covered": false,
+      "best_rmsd": 1.0970111518820047,
+      "best_max_displacement": 1.6744656951385684,
+      "settings": {
+        "pipeline": "periodic_contact_v3",
+        "conformers": 1,
+        "conformer_rmsd": 0.25,
+        "energy_window": 20.0,
+        "anchors": "heavy",
+        "azimuths": [
+          0.0,
+          90.0,
+          180.0,
+          270.0
+        ],
+        "tilts": [
+          0.0,
+          45.0,
+          90.0,
+          135.0,
+          180.0
+        ],
+        "rolls": [
+          0.0,
+          90.0,
+          180.0,
+          270.0
+        ],
+        "heights": [
+          2.0
+        ],
+        "dedup_tol": 0.002,
+        "similarity_tol": 0.0,
+        "collision_scale": 0.65,
+        "max_candidates": 1024,
+        "site_symmetry": false,
+        "penetration_tolerance": 0.5,
+        "distance_scales": [
+          1.0
+        ],
+        "free_orientations": 4,
+        "off_symmetry": 0,
+        "max_denticity": 2,
+        "budget_per_stratum": 16,
+        "reference_geometry": true,
+        "energy_prune": false,
+        "surface_side": "top",
+        "geometry_mode": "slab",
+        "molecular_charge": null,
+        "molecular_multiplicity": null,
+        "surface_region_indices": [],
+        "surface_region_rule": "any",
+        "binding_kinds": [
+          "single",
+          "chelate_same_center",
+          "cross_center",
+          "pi",
+          "ring",
+          "free"
+        ],
+        "required_anchor_indices": [],
+        "chemistry_policy": "geometry"
+      },
+      "status": "completed"
+    },
+    {
+      "id": "group2_pt_2401",
+      "split": "holdout",
+      "family": "alkene",
+      "policy": "geometry",
+      "budget": 1024,
+      "reference_kind": "deposited_DFT_geometry_not_reoptimized_here",
+      "reference_hypothesis": {
+        "kind": "pi",
+        "anchors": [
+          4,
+          5
+        ]
+      },
+      "reference_filter_reason": null,
+      "reference_contact_basis": "1.25_covalent_radius_geometric_neighbour_not_verified_bond",
+      "excluded_mode_count": 0,
+      "sampled": 960,
+      "checked": 1459,
+      "retained_pose_count": 938,
+      "covered": true,
+      "best_rmsd": 0.2501600014979073,
+      "best_max_displacement": 0.29159093771599065,
+      "settings": {
+        "pipeline": "periodic_contact_v3",
+        "conformers": 1,
+        "conformer_rmsd": 0.25,
+        "energy_window": 20.0,
+        "anchors": "heavy",
+        "azimuths": [
+          0.0,
+          90.0,
+          180.0,
+          270.0
+        ],
+        "tilts": [
+          0.0,
+          45.0,
+          90.0,
+          135.0,
+          180.0
+        ],
+        "rolls": [
+          0.0,
+          90.0,
+          180.0,
+          270.0
+        ],
+        "heights": [
+          2.0
+        ],
+        "dedup_tol": 0.002,
+        "similarity_tol": 0.0,
+        "collision_scale": 0.65,
+        "max_candidates": 1024,
+        "site_symmetry": false,
+        "penetration_tolerance": 0.5,
+        "distance_scales": [
+          1.0
+        ],
+        "free_orientations": 4,
+        "off_symmetry": 0,
+        "max_denticity": 2,
+        "budget_per_stratum": 16,
+        "reference_geometry": true,
+        "energy_prune": false,
+        "surface_side": "top",
+        "geometry_mode": "slab",
+        "molecular_charge": null,
+        "molecular_multiplicity": null,
+        "surface_region_indices": [],
+        "surface_region_rule": "any",
+        "binding_kinds": [
+          "single",
+          "chelate_same_center",
+          "cross_center",
+          "pi",
+          "ring",
+          "free"
+        ],
+        "required_anchor_indices": [],
+        "chemistry_policy": "geometry"
+      },
+      "status": "completed"
+    },
+    {
+      "id": "group2_pt_3801",
+      "split": "holdout",
+      "family": "alkane",
+      "policy": "geometry",
+      "budget": 1024,
+      "reference_kind": "deposited_DFT_geometry_not_reoptimized_here",
+      "reference_hypothesis": {
+        "kind": "free",
+        "anchors": []
+      },
+      "reference_filter_reason": null,
+      "reference_contact_basis": "1.25_covalent_radius_geometric_neighbour_not_verified_bond",
+      "excluded_mode_count": 0,
+      "sampled": 640,
+      "checked": 1683,
+      "retained_pose_count": 554,
+      "covered": false,
+      "best_rmsd": 1.1474675287555962,
+      "best_max_displacement": 1.4907103000917208,
+      "settings": {
+        "pipeline": "periodic_contact_v3",
+        "conformers": 1,
+        "conformer_rmsd": 0.25,
+        "energy_window": 20.0,
+        "anchors": "heavy",
+        "azimuths": [
+          0.0,
+          90.0,
+          180.0,
+          270.0
+        ],
+        "tilts": [
+          0.0,
+          45.0,
+          90.0,
+          135.0,
+          180.0
+        ],
+        "rolls": [
+          0.0,
+          90.0,
+          180.0,
+          270.0
+        ],
+        "heights": [
+          2.0
+        ],
+        "dedup_tol": 0.002,
+        "similarity_tol": 0.0,
+        "collision_scale": 0.65,
+        "max_candidates": 1024,
+        "site_symmetry": false,
+        "penetration_tolerance": 0.5,
+        "distance_scales": [
+          1.0
+        ],
+        "free_orientations": 4,
+        "off_symmetry": 0,
+        "max_denticity": 2,
+        "budget_per_stratum": 16,
+        "reference_geometry": true,
+        "energy_prune": false,
+        "surface_side": "top",
+        "geometry_mode": "slab",
+        "molecular_charge": null,
+        "molecular_multiplicity": null,
+        "surface_region_indices": [],
+        "surface_region_rule": "any",
+        "binding_kinds": [
+          "single",
+          "chelate_same_center",
+          "cross_center",
+          "pi",
+          "ring",
+          "free"
+        ],
+        "required_anchor_indices": [],
+        "chemistry_policy": "geometry"
+      },
+      "status": "completed"
+    },
+    {
+      "id": "O16Ti8_H2O(g) - H2(g) + * -> O*",
+      "split": "holdout",
+      "family": "oxide_fragment",
+      "policy": "geometry",
+      "budget": 1024,
+      "reference_kind": "deposited_DFT_geometry_not_reoptimized_here",
+      "reference_hypothesis": {
+        "kind": "single",
+        "anchors": [
+          0
+        ]
+      },
+      "reference_filter_reason": null,
+      "reference_contact_basis": "1.25_covalent_radius_geometric_neighbour_not_verified_bond",
+      "excluded_mode_count": 0,
+      "sampled": 324,
+      "checked": 1248,
+      "retained_pose_count": 256,
+      "covered": true,
+      "best_rmsd": 0.24171049957865876,
+      "best_max_displacement": 0.24171049957865876,
+      "settings": {
+        "pipeline": "periodic_contact_v3",
+        "conformers": 1,
+        "conformer_rmsd": 0.25,
+        "energy_window": 20.0,
+        "anchors": "heavy",
+        "azimuths": [
+          0.0,
+          90.0,
+          180.0,
+          270.0
+        ],
+        "tilts": [
+          0.0,
+          45.0,
+          90.0,
+          135.0,
+          180.0
+        ],
+        "rolls": [
+          0.0,
+          90.0,
+          180.0,
+          270.0
+        ],
+        "heights": [
+          2.0
+        ],
+        "dedup_tol": 0.002,
+        "similarity_tol": 0.0,
+        "collision_scale": 0.65,
+        "max_candidates": 1024,
+        "site_symmetry": false,
+        "penetration_tolerance": 0.5,
+        "distance_scales": [
+          1.0
+        ],
+        "free_orientations": 4,
+        "off_symmetry": 0,
+        "max_denticity": 2,
+        "budget_per_stratum": 16,
+        "reference_geometry": true,
+        "energy_prune": false,
+        "surface_side": "top",
+        "geometry_mode": "slab",
+        "molecular_charge": null,
+        "molecular_multiplicity": null,
+        "surface_region_indices": [],
+        "surface_region_rule": "any",
+        "binding_kinds": [
+          "single",
+          "chelate_same_center",
+          "cross_center",
+          "pi",
+          "ring",
+          "free"
+        ],
+        "required_anchor_indices": [],
+        "chemistry_policy": "geometry"
+      },
+      "status": "completed"
+    },
+    {
+      "id": "O16Ti8_H2O(g) - 0.5H2(g) + * -> OH*",
+      "split": "holdout",
+      "family": "oxide_fragment",
+      "policy": "geometry",
+      "budget": 1024,
+      "reference_kind": "deposited_DFT_geometry_not_reoptimized_here",
+      "reference_hypothesis": {
+        "kind": "single",
+        "anchors": [
+          0
+        ]
+      },
+      "reference_filter_reason": null,
+      "reference_contact_basis": "1.25_covalent_radius_geometric_neighbour_not_verified_bond",
+      "excluded_mode_count": 0,
+      "sampled": 1024,
+      "checked": 4154,
+      "retained_pose_count": 796,
+      "covered": true,
+      "best_rmsd": 0.34359708532747657,
+      "best_max_displacement": 0.34359708532747657,
+      "settings": {
+        "pipeline": "periodic_contact_v3",
+        "conformers": 1,
+        "conformer_rmsd": 0.25,
+        "energy_window": 20.0,
+        "anchors": "heavy",
+        "azimuths": [
+          0.0,
+          90.0,
+          180.0,
+          270.0
+        ],
+        "tilts": [
+          0.0,
+          45.0,
+          90.0,
+          135.0,
+          180.0
+        ],
+        "rolls": [
+          0.0,
+          90.0,
+          180.0,
+          270.0
+        ],
+        "heights": [
+          2.0
+        ],
+        "dedup_tol": 0.002,
+        "similarity_tol": 0.0,
+        "collision_scale": 0.65,
+        "max_candidates": 1024,
+        "site_symmetry": false,
+        "penetration_tolerance": 0.5,
+        "distance_scales": [
+          1.0
+        ],
+        "free_orientations": 4,
+        "off_symmetry": 0,
+        "max_denticity": 2,
+        "budget_per_stratum": 16,
+        "reference_geometry": true,
+        "energy_prune": false,
+        "surface_side": "top",
+        "geometry_mode": "slab",
+        "molecular_charge": null,
+        "molecular_multiplicity": null,
+        "surface_region_indices": [],
+        "surface_region_rule": "any",
+        "binding_kinds": [
+          "single",
+          "chelate_same_center",
+          "cross_center",
+          "pi",
+          "ring",
+          "free"
+        ],
+        "required_anchor_indices": [],
+        "chemistry_policy": "geometry"
+      },
+      "status": "completed"
+    },
+    {
+      "id": "O16Zn8_H2O(g) - H2(g) + * -> O*",
+      "split": "holdout",
+      "family": "oxide_fragment",
+      "policy": "geometry",
+      "budget": 1024,
+      "reference_kind": "deposited_DFT_geometry_not_reoptimized_here",
+      "reference_hypothesis": {
+        "kind": "single",
+        "anchors": [
+          0
+        ]
+      },
+      "reference_filter_reason": null,
+      "reference_contact_basis": "1.25_covalent_radius_geometric_neighbour_not_verified_bond",
+      "excluded_mode_count": 0,
+      "sampled": 456,
+      "checked": 1077,
+      "retained_pose_count": 403,
+      "covered": true,
+      "best_rmsd": 0.10949382324060863,
+      "best_max_displacement": 0.10949382324060863,
+      "settings": {
+        "pipeline": "periodic_contact_v3",
+        "conformers": 1,
+        "conformer_rmsd": 0.25,
+        "energy_window": 20.0,
+        "anchors": "heavy",
+        "azimuths": [
+          0.0,
+          90.0,
+          180.0,
+          270.0
+        ],
+        "tilts": [
+          0.0,
+          45.0,
+          90.0,
+          135.0,
+          180.0
+        ],
+        "rolls": [
+          0.0,
+          90.0,
+          180.0,
+          270.0
+        ],
+        "heights": [
+          2.0
+        ],
+        "dedup_tol": 0.002,
+        "similarity_tol": 0.0,
+        "collision_scale": 0.65,
+        "max_candidates": 1024,
+        "site_symmetry": false,
+        "penetration_tolerance": 0.5,
+        "distance_scales": [
+          1.0
+        ],
+        "free_orientations": 4,
+        "off_symmetry": 0,
+        "max_denticity": 2,
+        "budget_per_stratum": 16,
+        "reference_geometry": true,
+        "energy_prune": false,
+        "surface_side": "top",
+        "geometry_mode": "slab",
+        "molecular_charge": null,
+        "molecular_multiplicity": null,
+        "surface_region_indices": [],
+        "surface_region_rule": "any",
+        "binding_kinds": [
+          "single",
+          "chelate_same_center",
+          "cross_center",
+          "pi",
+          "ring",
+          "free"
+        ],
+        "required_anchor_indices": [],
+        "chemistry_policy": "geometry"
+      },
+      "status": "completed"
+    },
+    {
+      "id": "O16Zn8_H2O(g) - 0.5H2(g) + * -> OH*",
+      "split": "holdout",
+      "family": "oxide_fragment",
+      "policy": "geometry",
+      "budget": 1024,
+      "reference_kind": "deposited_DFT_geometry_not_reoptimized_here",
+      "reference_hypothesis": {
+        "kind": "single",
+        "anchors": [
+          0
+        ]
+      },
+      "reference_filter_reason": null,
+      "reference_contact_basis": "1.25_covalent_radius_geometric_neighbour_not_verified_bond",
+      "excluded_mode_count": 0,
+      "sampled": 1024,
+      "checked": 2850,
+      "retained_pose_count": 907,
+      "covered": true,
+      "best_rmsd": 0.6108852989647677,
+      "best_max_displacement": 0.6108852989647677,
+      "settings": {
+        "pipeline": "periodic_contact_v3",
+        "conformers": 1,
+        "conformer_rmsd": 0.25,
+        "energy_window": 20.0,
+        "anchors": "heavy",
+        "azimuths": [
+          0.0,
+          90.0,
+          180.0,
+          270.0
+        ],
+        "tilts": [
+          0.0,
+          45.0,
+          90.0,
+          135.0,
+          180.0
+        ],
+        "rolls": [
+          0.0,
+          90.0,
+          180.0,
+          270.0
+        ],
+        "heights": [
+          2.0
+        ],
+        "dedup_tol": 0.002,
+        "similarity_tol": 0.0,
+        "collision_scale": 0.65,
+        "max_candidates": 1024,
+        "site_symmetry": false,
+        "penetration_tolerance": 0.5,
+        "distance_scales": [
+          1.0
+        ],
+        "free_orientations": 4,
+        "off_symmetry": 0,
+        "max_denticity": 2,
+        "budget_per_stratum": 16,
+        "reference_geometry": true,
+        "energy_prune": false,
+        "surface_side": "top",
+        "geometry_mode": "slab",
+        "molecular_charge": null,
+        "molecular_multiplicity": null,
+        "surface_region_indices": [],
+        "surface_region_rule": "any",
+        "binding_kinds": [
+          "single",
+          "chelate_same_center",
+          "cross_center",
+          "pi",
+          "ring",
+          "free"
+        ],
+        "required_anchor_indices": [],
+        "chemistry_policy": "geometry"
+      },
+      "status": "completed"
+    },
+    {
+      "id": "group2_pt_2612",
+      "split": "holdout",
+      "family": "alcohol",
+      "policy": "chon",
+      "budget": 1024,
+      "reference_kind": "deposited_DFT_geometry_not_reoptimized_here",
+      "reference_hypothesis": {
+        "kind": "single",
+        "anchors": [
+          8
+        ]
+      },
+      "reference_filter_reason": null,
+      "reference_contact_basis": "1.25_covalent_radius_geometric_neighbour_not_verified_bond",
+      "excluded_mode_count": 5,
+      "sampled": 192,
+      "checked": 536,
+      "retained_pose_count": 163,
+      "covered": false,
+      "best_rmsd": 1.3657438568564766,
+      "best_max_displacement": 1.8824165388970742,
+      "settings": {
+        "pipeline": "periodic_contact_v3",
+        "conformers": 1,
+        "conformer_rmsd": 0.25,
+        "energy_window": 20.0,
+        "anchors": "heavy",
+        "azimuths": [
+          0.0,
+          90.0,
+          180.0,
+          270.0
+        ],
+        "tilts": [
+          0.0,
+          45.0,
+          90.0,
+          135.0,
+          180.0
+        ],
+        "rolls": [
+          0.0,
+          90.0,
+          180.0,
+          270.0
+        ],
+        "heights": [
+          2.0
+        ],
+        "dedup_tol": 0.002,
+        "similarity_tol": 0.0,
+        "collision_scale": 0.65,
+        "max_candidates": 1024,
+        "site_symmetry": false,
+        "penetration_tolerance": 0.5,
+        "distance_scales": [
+          1.0
+        ],
+        "free_orientations": 4,
+        "off_symmetry": 0,
+        "max_denticity": 2,
+        "budget_per_stratum": 16,
+        "reference_geometry": true,
+        "energy_prune": false,
+        "surface_side": "top",
+        "geometry_mode": "slab",
+        "molecular_charge": null,
+        "molecular_multiplicity": null,
+        "surface_region_indices": [],
+        "surface_region_rule": "any",
+        "binding_kinds": [
+          "single",
+          "chelate_same_center",
+          "cross_center",
+          "pi",
+          "ring",
+          "free"
+        ],
+        "required_anchor_indices": [],
+        "chemistry_policy": "chon"
+      },
+      "status": "completed"
+    },
+    {
+      "id": "group3N_pt_15N1",
+      "split": "holdout",
+      "family": "amine",
+      "policy": "chon",
+      "budget": 1024,
+      "reference_kind": "deposited_DFT_geometry_not_reoptimized_here",
+      "reference_hypothesis": {
+        "kind": "single",
+        "anchors": [
+          6
+        ]
+      },
+      "reference_filter_reason": null,
+      "reference_contact_basis": "1.25_covalent_radius_geometric_neighbour_not_verified_bond",
+      "excluded_mode_count": 2,
+      "sampled": 480,
+      "checked": 837,
+      "retained_pose_count": 467,
+      "covered": true,
+      "best_rmsd": 0.2185920926463069,
+      "best_max_displacement": 0.2708661612098737,
+      "settings": {
+        "pipeline": "periodic_contact_v3",
+        "conformers": 1,
+        "conformer_rmsd": 0.25,
+        "energy_window": 20.0,
+        "anchors": "heavy",
+        "azimuths": [
+          0.0,
+          90.0,
+          180.0,
+          270.0
+        ],
+        "tilts": [
+          0.0,
+          45.0,
+          90.0,
+          135.0,
+          180.0
+        ],
+        "rolls": [
+          0.0,
+          90.0,
+          180.0,
+          270.0
+        ],
+        "heights": [
+          2.0
+        ],
+        "dedup_tol": 0.002,
+        "similarity_tol": 0.0,
+        "collision_scale": 0.65,
+        "max_candidates": 1024,
+        "site_symmetry": false,
+        "penetration_tolerance": 0.5,
+        "distance_scales": [
+          1.0
+        ],
+        "free_orientations": 4,
+        "off_symmetry": 0,
+        "max_denticity": 2,
+        "budget_per_stratum": 16,
+        "reference_geometry": true,
+        "energy_prune": false,
+        "surface_side": "top",
+        "geometry_mode": "slab",
+        "molecular_charge": null,
+        "molecular_multiplicity": null,
+        "surface_region_indices": [],
+        "surface_region_rule": "any",
+        "binding_kinds": [
+          "single",
+          "chelate_same_center",
+          "cross_center",
+          "pi",
+          "ring",
+          "free"
+        ],
+        "required_anchor_indices": [],
+        "chemistry_policy": "chon"
+      },
+      "status": "completed"
+    },
+    {
+      "id": "group2_pt_1211",
+      "split": "holdout",
+      "family": "carbonyl",
+      "policy": "chon",
+      "budget": 1024,
+      "reference_kind": "deposited_DFT_geometry_not_reoptimized_here",
+      "reference_hypothesis": {
+        "kind": "single",
+        "anchors": [
+          3
+        ]
+      },
+      "reference_filter_reason": null,
+      "reference_contact_basis": "1.25_covalent_radius_geometric_neighbour_not_verified_bond",
+      "excluded_mode_count": 0,
+      "sampled": 1024,
+      "checked": 1352,
+      "retained_pose_count": 1011,
+      "covered": true,
+      "best_rmsd": 0.149858914521611,
+      "best_max_displacement": 0.18136500396008903,
+      "settings": {
+        "pipeline": "periodic_contact_v3",
+        "conformers": 1,
+        "conformer_rmsd": 0.25,
+        "energy_window": 20.0,
+        "anchors": "heavy",
+        "azimuths": [
+          0.0,
+          90.0,
+          180.0,
+          270.0
+        ],
+        "tilts": [
+          0.0,
+          45.0,
+          90.0,
+          135.0,
+          180.0
+        ],
+        "rolls": [
+          0.0,
+          90.0,
+          180.0,
+          270.0
+        ],
+        "heights": [
+          2.0
+        ],
+        "dedup_tol": 0.002,
+        "similarity_tol": 0.0,
+        "collision_scale": 0.65,
+        "max_candidates": 1024,
+        "site_symmetry": false,
+        "penetration_tolerance": 0.5,
+        "distance_scales": [
+          1.0
+        ],
+        "free_orientations": 4,
+        "off_symmetry": 0,
+        "max_denticity": 2,
+        "budget_per_stratum": 16,
+        "reference_geometry": true,
+        "energy_prune": false,
+        "surface_side": "top",
+        "geometry_mode": "slab",
+        "molecular_charge": null,
+        "molecular_multiplicity": null,
+        "surface_region_indices": [],
+        "surface_region_rule": "any",
+        "binding_kinds": [
+          "single",
+          "chelate_same_center",
+          "cross_center",
+          "pi",
+          "ring",
+          "free"
+        ],
+        "required_anchor_indices": [],
+        "chemistry_policy": "chon"
+      },
+      "status": "completed"
+    },
+    {
+      "id": "group4_pt_2421",
+      "split": "holdout",
+      "family": "acid",
+      "policy": "chon",
+      "budget": 1024,
+      "reference_kind": "deposited_DFT_geometry_not_reoptimized_here",
+      "reference_hypothesis": {
+        "kind": "single",
+        "anchors": [
+          6
+        ]
+      },
+      "reference_filter_reason": null,
+      "reference_contact_basis": "1.25_covalent_radius_geometric_neighbour_not_verified_bond",
+      "excluded_mode_count": 4,
+      "sampled": 896,
+      "checked": 2235,
+      "retained_pose_count": 815,
+      "covered": false,
+      "best_rmsd": 1.2999042866945871,
+      "best_max_displacement": 1.4993125618583545,
+      "settings": {
+        "pipeline": "periodic_contact_v3",
+        "conformers": 1,
+        "conformer_rmsd": 0.25,
+        "energy_window": 20.0,
+        "anchors": "heavy",
+        "azimuths": [
+          0.0,
+          90.0,
+          180.0,
+          270.0
+        ],
+        "tilts": [
+          0.0,
+          45.0,
+          90.0,
+          135.0,
+          180.0
+        ],
+        "rolls": [
+          0.0,
+          90.0,
+          180.0,
+          270.0
+        ],
+        "heights": [
+          2.0
+        ],
+        "dedup_tol": 0.002,
+        "similarity_tol": 0.0,
+        "collision_scale": 0.65,
+        "max_candidates": 1024,
+        "site_symmetry": false,
+        "penetration_tolerance": 0.5,
+        "distance_scales": [
+          1.0
+        ],
+        "free_orientations": 4,
+        "off_symmetry": 0,
+        "max_denticity": 2,
+        "budget_per_stratum": 16,
+        "reference_geometry": true,
+        "energy_prune": false,
+        "surface_side": "top",
+        "geometry_mode": "slab",
+        "molecular_charge": null,
+        "molecular_multiplicity": null,
+        "surface_region_indices": [],
+        "surface_region_rule": "any",
+        "binding_kinds": [
+          "single",
+          "chelate_same_center",
+          "cross_center",
+          "pi",
+          "ring",
+          "free"
+        ],
+        "required_anchor_indices": [],
+        "chemistry_policy": "chon"
+      },
+      "status": "completed"
+    },
+    {
+      "id": "aromatics_pt_55N1",
+      "split": "holdout",
+      "family": "heteroaromatic",
+      "policy": "chon",
+      "budget": 1024,
+      "reference_kind": "deposited_DFT_geometry_not_reoptimized_here",
+      "reference_hypothesis": {
+        "kind": "ring",
+        "anchors": [
+          5,
+          7,
+          8,
+          9,
+          10,
+          6
+        ]
+      },
+      "reference_filter_reason": null,
+      "reference_contact_basis": "1.25_covalent_radius_geometric_neighbour_not_verified_bond",
+      "excluded_mode_count": 0,
+      "sampled": 1024,
+      "checked": 1935,
+      "retained_pose_count": 978,
+      "covered": true,
+      "best_rmsd": 0.5947012701948156,
+      "best_max_displacement": 0.7167675042385138,
+      "settings": {
+        "pipeline": "periodic_contact_v3",
+        "conformers": 1,
+        "conformer_rmsd": 0.25,
+        "energy_window": 20.0,
+        "anchors": "heavy",
+        "azimuths": [
+          0.0,
+          90.0,
+          180.0,
+          270.0
+        ],
+        "tilts": [
+          0.0,
+          45.0,
+          90.0,
+          135.0,
+          180.0
+        ],
+        "rolls": [
+          0.0,
+          90.0,
+          180.0,
+          270.0
+        ],
+        "heights": [
+          2.0
+        ],
+        "dedup_tol": 0.002,
+        "similarity_tol": 0.0,
+        "collision_scale": 0.65,
+        "max_candidates": 1024,
+        "site_symmetry": false,
+        "penetration_tolerance": 0.5,
+        "distance_scales": [
+          1.0
+        ],
+        "free_orientations": 4,
+        "off_symmetry": 0,
+        "max_denticity": 2,
+        "budget_per_stratum": 16,
+        "reference_geometry": true,
+        "energy_prune": false,
+        "surface_side": "top",
+        "geometry_mode": "slab",
+        "molecular_charge": null,
+        "molecular_multiplicity": null,
+        "surface_region_indices": [],
+        "surface_region_rule": "any",
+        "binding_kinds": [
+          "single",
+          "chelate_same_center",
+          "cross_center",
+          "pi",
+          "ring",
+          "free"
+        ],
+        "required_anchor_indices": [],
+        "chemistry_policy": "chon"
+      },
+      "status": "completed"
+    },
+    {
+      "id": "aromatics_pt_6601",
+      "split": "holdout",
+      "family": "aromatic",
+      "policy": "chon",
+      "budget": 1024,
+      "reference_kind": "deposited_DFT_geometry_not_reoptimized_here",
+      "reference_hypothesis": {
+        "kind": "ring",
+        "anchors": [
+          0,
+          5,
+          4,
+          3,
+          2,
+          1
+        ]
+      },
+      "reference_filter_reason": null,
+      "reference_contact_basis": "1.25_covalent_radius_geometric_neighbour_not_verified_bond",
+      "excluded_mode_count": 0,
+      "sampled": 1024,
+      "checked": 1676,
+      "retained_pose_count": 957,
+      "covered": true,
+      "best_rmsd": 0.16400825997977872,
+      "best_max_displacement": 0.20302772911729933,
+      "settings": {
+        "pipeline": "periodic_contact_v3",
+        "conformers": 1,
+        "conformer_rmsd": 0.25,
+        "energy_window": 20.0,
+        "anchors": "heavy",
+        "azimuths": [
+          0.0,
+          90.0,
+          180.0,
+          270.0
+        ],
+        "tilts": [
+          0.0,
+          45.0,
+          90.0,
+          135.0,
+          180.0
+        ],
+        "rolls": [
+          0.0,
+          90.0,
+          180.0,
+          270.0
+        ],
+        "heights": [
+          2.0
+        ],
+        "dedup_tol": 0.002,
+        "similarity_tol": 0.0,
+        "collision_scale": 0.65,
+        "max_candidates": 1024,
+        "site_symmetry": false,
+        "penetration_tolerance": 0.5,
+        "distance_scales": [
+          1.0
+        ],
+        "free_orientations": 4,
+        "off_symmetry": 0,
+        "max_denticity": 2,
+        "budget_per_stratum": 16,
+        "reference_geometry": true,
+        "energy_prune": false,
+        "surface_side": "top",
+        "geometry_mode": "slab",
+        "molecular_charge": null,
+        "molecular_multiplicity": null,
+        "surface_region_indices": [],
+        "surface_region_rule": "any",
+        "binding_kinds": [
+          "single",
+          "chelate_same_center",
+          "cross_center",
+          "pi",
+          "ring",
+          "free"
+        ],
+        "required_anchor_indices": [],
+        "chemistry_policy": "chon"
+      },
+      "status": "completed"
+    },
+    {
+      "id": "group2_pt_2401",
+      "split": "holdout",
+      "family": "alkene",
+      "policy": "chon",
+      "budget": 1024,
+      "reference_kind": "deposited_DFT_geometry_not_reoptimized_here",
+      "reference_hypothesis": {
+        "kind": "pi",
+        "anchors": [
+          4,
+          5
+        ]
+      },
+      "reference_filter_reason": null,
+      "reference_contact_basis": "1.25_covalent_radius_geometric_neighbour_not_verified_bond",
+      "excluded_mode_count": 0,
+      "sampled": 1024,
+      "checked": 1523,
+      "retained_pose_count": 1002,
+      "covered": true,
+      "best_rmsd": 0.2501600014979073,
+      "best_max_displacement": 0.29159093771599065,
+      "settings": {
+        "pipeline": "periodic_contact_v3",
+        "conformers": 1,
+        "conformer_rmsd": 0.25,
+        "energy_window": 20.0,
+        "anchors": "heavy",
+        "azimuths": [
+          0.0,
+          90.0,
+          180.0,
+          270.0
+        ],
+        "tilts": [
+          0.0,
+          45.0,
+          90.0,
+          135.0,
+          180.0
+        ],
+        "rolls": [
+          0.0,
+          90.0,
+          180.0,
+          270.0
+        ],
+        "heights": [
+          2.0
+        ],
+        "dedup_tol": 0.002,
+        "similarity_tol": 0.0,
+        "collision_scale": 0.65,
+        "max_candidates": 1024,
+        "site_symmetry": false,
+        "penetration_tolerance": 0.5,
+        "distance_scales": [
+          1.0
+        ],
+        "free_orientations": 4,
+        "off_symmetry": 0,
+        "max_denticity": 2,
+        "budget_per_stratum": 16,
+        "reference_geometry": true,
+        "energy_prune": false,
+        "surface_side": "top",
+        "geometry_mode": "slab",
+        "molecular_charge": null,
+        "molecular_multiplicity": null,
+        "surface_region_indices": [],
+        "surface_region_rule": "any",
+        "binding_kinds": [
+          "single",
+          "chelate_same_center",
+          "cross_center",
+          "pi",
+          "ring",
+          "free"
+        ],
+        "required_anchor_indices": [],
+        "chemistry_policy": "chon"
+      },
+      "status": "completed"
+    },
+    {
+      "id": "group2_pt_3801",
+      "split": "holdout",
+      "family": "alkane",
+      "policy": "chon",
+      "budget": 1024,
+      "reference_kind": "deposited_DFT_geometry_not_reoptimized_here",
+      "reference_hypothesis": {
+        "kind": "free",
+        "anchors": []
+      },
+      "reference_filter_reason": null,
+      "reference_contact_basis": "1.25_covalent_radius_geometric_neighbour_not_verified_bond",
+      "excluded_mode_count": 6,
+      "sampled": 64,
+      "checked": 64,
+      "retained_pose_count": 64,
+      "covered": false,
+      "best_rmsd": 1.6719092330471397,
+      "best_max_displacement": 1.9521561871974829,
+      "settings": {
+        "pipeline": "periodic_contact_v3",
+        "conformers": 1,
+        "conformer_rmsd": 0.25,
+        "energy_window": 20.0,
+        "anchors": "heavy",
+        "azimuths": [
+          0.0,
+          90.0,
+          180.0,
+          270.0
+        ],
+        "tilts": [
+          0.0,
+          45.0,
+          90.0,
+          135.0,
+          180.0
+        ],
+        "rolls": [
+          0.0,
+          90.0,
+          180.0,
+          270.0
+        ],
+        "heights": [
+          2.0
+        ],
+        "dedup_tol": 0.002,
+        "similarity_tol": 0.0,
+        "collision_scale": 0.65,
+        "max_candidates": 1024,
+        "site_symmetry": false,
+        "penetration_tolerance": 0.5,
+        "distance_scales": [
+          1.0
+        ],
+        "free_orientations": 4,
+        "off_symmetry": 0,
+        "max_denticity": 2,
+        "budget_per_stratum": 16,
+        "reference_geometry": true,
+        "energy_prune": false,
+        "surface_side": "top",
+        "geometry_mode": "slab",
+        "molecular_charge": null,
+        "molecular_multiplicity": null,
+        "surface_region_indices": [],
+        "surface_region_rule": "any",
+        "binding_kinds": [
+          "single",
+          "chelate_same_center",
+          "cross_center",
+          "pi",
+          "ring",
+          "free"
+        ],
+        "required_anchor_indices": [],
+        "chemistry_policy": "chon"
+      },
+      "status": "completed"
+    },
+    {
+      "id": "O16Ti8_H2O(g) - H2(g) + * -> O*",
+      "split": "holdout",
+      "family": "oxide_fragment",
+      "policy": "chon",
+      "budget": 1024,
+      "reference_kind": "deposited_DFT_geometry_not_reoptimized_here",
+      "reference_hypothesis": {
+        "kind": "single",
+        "anchors": [
+          0
+        ]
+      },
+      "reference_filter_reason": null,
+      "reference_contact_basis": "1.25_covalent_radius_geometric_neighbour_not_verified_bond",
+      "excluded_mode_count": 0,
+      "sampled": 324,
+      "checked": 1248,
+      "retained_pose_count": 256,
+      "covered": true,
+      "best_rmsd": 0.24171049957865876,
+      "best_max_displacement": 0.24171049957865876,
+      "settings": {
+        "pipeline": "periodic_contact_v3",
+        "conformers": 1,
+        "conformer_rmsd": 0.25,
+        "energy_window": 20.0,
+        "anchors": "heavy",
+        "azimuths": [
+          0.0,
+          90.0,
+          180.0,
+          270.0
+        ],
+        "tilts": [
+          0.0,
+          45.0,
+          90.0,
+          135.0,
+          180.0
+        ],
+        "rolls": [
+          0.0,
+          90.0,
+          180.0,
+          270.0
+        ],
+        "heights": [
+          2.0
+        ],
+        "dedup_tol": 0.002,
+        "similarity_tol": 0.0,
+        "collision_scale": 0.65,
+        "max_candidates": 1024,
+        "site_symmetry": false,
+        "penetration_tolerance": 0.5,
+        "distance_scales": [
+          1.0
+        ],
+        "free_orientations": 4,
+        "off_symmetry": 0,
+        "max_denticity": 2,
+        "budget_per_stratum": 16,
+        "reference_geometry": true,
+        "energy_prune": false,
+        "surface_side": "top",
+        "geometry_mode": "slab",
+        "molecular_charge": null,
+        "molecular_multiplicity": null,
+        "surface_region_indices": [],
+        "surface_region_rule": "any",
+        "binding_kinds": [
+          "single",
+          "chelate_same_center",
+          "cross_center",
+          "pi",
+          "ring",
+          "free"
+        ],
+        "required_anchor_indices": [],
+        "chemistry_policy": "chon"
+      },
+      "status": "completed"
+    },
+    {
+      "id": "O16Ti8_H2O(g) - 0.5H2(g) + * -> OH*",
+      "split": "holdout",
+      "family": "oxide_fragment",
+      "policy": "chon",
+      "budget": 1024,
+      "reference_kind": "deposited_DFT_geometry_not_reoptimized_here",
+      "reference_hypothesis": {
+        "kind": "single",
+        "anchors": [
+          0
+        ]
+      },
+      "reference_filter_reason": null,
+      "reference_contact_basis": "1.25_covalent_radius_geometric_neighbour_not_verified_bond",
+      "excluded_mode_count": 0,
+      "sampled": 1024,
+      "checked": 3997,
+      "retained_pose_count": 794,
+      "covered": true,
+      "best_rmsd": 0.05463893174910528,
+      "best_max_displacement": 0.05463893174910528,
+      "settings": {
+        "pipeline": "periodic_contact_v3",
+        "conformers": 1,
+        "conformer_rmsd": 0.25,
+        "energy_window": 20.0,
+        "anchors": "heavy",
+        "azimuths": [
+          0.0,
+          90.0,
+          180.0,
+          270.0
+        ],
+        "tilts": [
+          0.0,
+          45.0,
+          90.0,
+          135.0,
+          180.0
+        ],
+        "rolls": [
+          0.0,
+          90.0,
+          180.0,
+          270.0
+        ],
+        "heights": [
+          2.0
+        ],
+        "dedup_tol": 0.002,
+        "similarity_tol": 0.0,
+        "collision_scale": 0.65,
+        "max_candidates": 1024,
+        "site_symmetry": false,
+        "penetration_tolerance": 0.5,
+        "distance_scales": [
+          1.0
+        ],
+        "free_orientations": 4,
+        "off_symmetry": 0,
+        "max_denticity": 2,
+        "budget_per_stratum": 16,
+        "reference_geometry": true,
+        "energy_prune": false,
+        "surface_side": "top",
+        "geometry_mode": "slab",
+        "molecular_charge": null,
+        "molecular_multiplicity": null,
+        "surface_region_indices": [],
+        "surface_region_rule": "any",
+        "binding_kinds": [
+          "single",
+          "chelate_same_center",
+          "cross_center",
+          "pi",
+          "ring",
+          "free"
+        ],
+        "required_anchor_indices": [],
+        "chemistry_policy": "chon"
+      },
+      "status": "completed"
+    },
+    {
+      "id": "O16Zn8_H2O(g) - H2(g) + * -> O*",
+      "split": "holdout",
+      "family": "oxide_fragment",
+      "policy": "chon",
+      "budget": 1024,
+      "reference_kind": "deposited_DFT_geometry_not_reoptimized_here",
+      "reference_hypothesis": {
+        "kind": "single",
+        "anchors": [
+          0
+        ]
+      },
+      "reference_filter_reason": null,
+      "reference_contact_basis": "1.25_covalent_radius_geometric_neighbour_not_verified_bond",
+      "excluded_mode_count": 0,
+      "sampled": 456,
+      "checked": 1077,
+      "retained_pose_count": 403,
+      "covered": true,
+      "best_rmsd": 0.10949382324060863,
+      "best_max_displacement": 0.10949382324060863,
+      "settings": {
+        "pipeline": "periodic_contact_v3",
+        "conformers": 1,
+        "conformer_rmsd": 0.25,
+        "energy_window": 20.0,
+        "anchors": "heavy",
+        "azimuths": [
+          0.0,
+          90.0,
+          180.0,
+          270.0
+        ],
+        "tilts": [
+          0.0,
+          45.0,
+          90.0,
+          135.0,
+          180.0
+        ],
+        "rolls": [
+          0.0,
+          90.0,
+          180.0,
+          270.0
+        ],
+        "heights": [
+          2.0
+        ],
+        "dedup_tol": 0.002,
+        "similarity_tol": 0.0,
+        "collision_scale": 0.65,
+        "max_candidates": 1024,
+        "site_symmetry": false,
+        "penetration_tolerance": 0.5,
+        "distance_scales": [
+          1.0
+        ],
+        "free_orientations": 4,
+        "off_symmetry": 0,
+        "max_denticity": 2,
+        "budget_per_stratum": 16,
+        "reference_geometry": true,
+        "energy_prune": false,
+        "surface_side": "top",
+        "geometry_mode": "slab",
+        "molecular_charge": null,
+        "molecular_multiplicity": null,
+        "surface_region_indices": [],
+        "surface_region_rule": "any",
+        "binding_kinds": [
+          "single",
+          "chelate_same_center",
+          "cross_center",
+          "pi",
+          "ring",
+          "free"
+        ],
+        "required_anchor_indices": [],
+        "chemistry_policy": "chon"
+      },
+      "status": "completed"
+    },
+    {
+      "id": "O16Zn8_H2O(g) - 0.5H2(g) + * -> OH*",
+      "split": "holdout",
+      "family": "oxide_fragment",
+      "policy": "chon",
+      "budget": 1024,
+      "reference_kind": "deposited_DFT_geometry_not_reoptimized_here",
+      "reference_hypothesis": {
+        "kind": "single",
+        "anchors": [
+          0
+        ]
+      },
+      "reference_filter_reason": null,
+      "reference_contact_basis": "1.25_covalent_radius_geometric_neighbour_not_verified_bond",
+      "excluded_mode_count": 0,
+      "sampled": 1024,
+      "checked": 3323,
+      "retained_pose_count": 883,
+      "covered": true,
+      "best_rmsd": 0.36040479494443656,
+      "best_max_displacement": 0.36040479494443656,
+      "settings": {
+        "pipeline": "periodic_contact_v3",
+        "conformers": 1,
+        "conformer_rmsd": 0.25,
+        "energy_window": 20.0,
+        "anchors": "heavy",
+        "azimuths": [
+          0.0,
+          90.0,
+          180.0,
+          270.0
+        ],
+        "tilts": [
+          0.0,
+          45.0,
+          90.0,
+          135.0,
+          180.0
+        ],
+        "rolls": [
+          0.0,
+          90.0,
+          180.0,
+          270.0
+        ],
+        "heights": [
+          2.0
+        ],
+        "dedup_tol": 0.002,
+        "similarity_tol": 0.0,
+        "collision_scale": 0.65,
+        "max_candidates": 1024,
+        "site_symmetry": false,
+        "penetration_tolerance": 0.5,
+        "distance_scales": [
+          1.0
+        ],
+        "free_orientations": 4,
+        "off_symmetry": 0,
+        "max_denticity": 2,
+        "budget_per_stratum": 16,
+        "reference_geometry": true,
+        "energy_prune": false,
+        "surface_side": "top",
+        "geometry_mode": "slab",
+        "molecular_charge": null,
+        "molecular_multiplicity": null,
+        "surface_region_indices": [],
+        "surface_region_rule": "any",
+        "binding_kinds": [
+          "single",
+          "chelate_same_center",
+          "cross_center",
+          "pi",
+          "ring",
+          "free"
+        ],
+        "required_anchor_indices": [],
+        "chemistry_policy": "chon"
+      },
+      "status": "completed"
+    }
+  ]
+}

@@ -2,7 +2,7 @@
 
 独立的吸附初始构型生成桌面程序。导入表面 POSCAR，输入分子名称、SMILES、CAS 或本地分子文件，枚举周期位点、结合方式、取向和内部构象，筛除严重碰撞并严格去重，最后浏览、勾选和导出 POSCAR。
 
-**当前版本：3.3.1。** 几何生成在本地运行，不依赖大语言模型、API token、Chem Compute 或集群服务。CLI 与新任务默认离线；内置物种、SMILES 和本地结构可离线使用。未知名称/CAS 需要预先准备本地映射，或在有网络的环境显式启用 `--online` 查询 PubChem。
+**当前版本：3.4。** 几何生成在本地运行，不依赖大语言模型、API token、Chem Compute 或集群服务。CLI 与新任务默认离线；内置物种、SMILES 和本地结构可离线使用。未知名称/CAS 需要预先准备本地映射，或在有网络的环境显式启用 `--online` 查询 PubChem。
 
 ## 启动
 
@@ -46,7 +46,9 @@ python adsorption-C.py --cli name:CO2 \
 
 当前针对有真空方向的周期 slab；完整柔性多齿联合扭转、任意孔道可达体积搜索和独立 DFT 盆地召回基准仍未完成。macOS 已有实际桌面验收；Windows 启动器和通用代码提供支持，真机拖放和高 DPI 验收尚待执行。
 
-3.3 默认启用离线 CHON 化学分析：区分普通配位锚点、共振/芳香环境、自由基和供氢键 H，排除饱和 C 等不适用的完整分子普通配位假设；保留 π/环面、整体弱接触与不确定环境探索。表面记录近邻组成和几何配位环境；预算受限时优先采样较相关的假设。权重表示采样优先级，未预测吸附能。`--chemistry-policy geometry` 可与原几何空间对照。
+3.4 默认启用离线 CHON 化学分析，并把吸附物局部角色与具体表面端点联合匹配。显式分子图下排除饱和 C 等不适用的完整分子普通配位假设；保留 π/环面、弱接触、不确定配对和反向表面供氢键探索。强配位、弱接触和供氢键使用不同的几何通道；联合权重只改变有限预算的采样分配，不预测吸附能。`--chemistry-policy geometry` 可与未启用 CHON 规则的几何流程对照。
+
+固定的独立 CatBench 参考子集上，开发集与留出集均未被过滤器拒绝；1024 起点的几何覆盖为开发集 9/12、留出集 geometry 8/12 与 CHON 9/12。该指标只核对 deposited DFT 坐标的几何放置覆盖，不是弛豫后低能盆地召回率。逐项报告、来源许可和复跑命令见 [验证记录](docs/VALIDATION.md)。
 
 ## 开发与测试
 
@@ -78,4 +80,4 @@ start_windows.bat            Windows 启动入口
 - [40 项交互验收状态](docs/INTERACTION_ACCEPTANCE.zh-CN.md)
 - [CHON 离线化学规则、调研依据与测试范围](docs/CHON_CHEMISTRY.zh-CN.md)
 
-本仓库只维护当前版本。科学参数版本 `periodic-contact-3.3.1`、化学规则 `chon-intact-1.0.1` 与向后兼容的输出 schema `adsorption-enumerator-3.2` 保持显式记录，后续修改通过 Git 历史追踪。
+本仓库只维护当前版本。科学参数版本 `periodic-contact-3.4.0`、化学规则 `chon-intact-1.1`、吸附物—表面匹配规则 `chon-surface-match-1.0` 与向后兼容的输出 schema `adsorption-enumerator-3.2` 保持显式记录，后续修改通过 Git 历史追踪。

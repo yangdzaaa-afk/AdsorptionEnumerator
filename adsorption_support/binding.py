@@ -11,6 +11,7 @@ from __future__ import annotations
 from collections import defaultdict, deque
 from copy import copy
 from itertools import chain, combinations, islice, product
+from hashlib import sha256
 import json
 import math
 
@@ -22,6 +23,7 @@ from scipy.optimize import least_squares, minimize_scalar
 from scipy.spatial import cKDTree
 from scipy.spatial.transform import Rotation
 from adsorption_support.orientation import rigid_orientation
+from adsorption_support.matching import match_site
 
 from adsorption_support.geometry import orient_coordinates, select_anchors
 
@@ -393,6 +395,9 @@ def _round_robin(generators):
 def _single_poses(conformer, site, mode, options, normal):
     atoms = site.get("surface_atoms", [])
     interaction = mode.get("interaction_type", "chemical")
+    if interaction == "surface_hydrogen_bond":
+        yield from _surface_hbond_poses(conformer, site, mode, options, normal)
+        return
     if interaction == "hydrogen_bond":
         atoms = [atom for atom in atoms if atom["element"] in _HBOND_ELEMENTS]
     if not atoms:
@@ -406,7 +411,8 @@ def _single_poses(conformer, site, mode, options, normal):
                                       phase=_option(options, "orientation_phase", 0)):
         relative = orient_coordinates(conformer, anchor, frame, azimuth, tilt, roll)
         for scale in _option(options, "distance_scales", (0.85, 1.0, 1.15)):
-            distances = [_distance(symbol, atom, site, scale, interaction=interaction) for atom in atoms]
+            distances = [_distance(symbol, atom, site, scale, interaction=interaction,
+                                   weak=interaction == "weak_atomic_contact") for atom in atoms]
             target, residual = solve_contact_position(
                 [atom["coordinate"] for atom in atoms], distances, normal,
                 np.mean([atom["coordinate"] for atom in atoms], axis=0)
@@ -414,7 +420,8 @@ def _single_poses(conformer, site, mode, options, normal):
                 lateral_limit=0 if off_symmetry else None,
             )
             kind = "single_center" if len(atoms) == 1 else "one_anchor_many_centers"
-            contacts = [_contact(anchor, atom, d, kind, contact_class=interaction,
+            contacts = [_contact(anchor, atom, d, kind,
+                                 contact_class="weak" if interaction == "weak_atomic_contact" else interaction,
                                  interval=(1.6 * scale, 2.2 * scale) if interaction == "hydrogen_bond" else None)
                         for atom, d in zip(atoms, distances, strict=True)]
             if interaction == "hydrogen_bond":
@@ -423,6 +430,34 @@ def _single_poses(conformer, site, mode, options, normal):
             yield _result(relative + target, site, {**mode, "contact_pattern": kind}, contacts,
                           normal, scale, (azimuth, tilt, roll),
                           ["contact_prior_residual"] if residual > 0.05 else [], residual)
+
+
+def _surface_hbond_poses(conformer, site, mode, options, normal):
+    records = _option(options, "_surface_analysis", {}).get("atoms", [])
+    anchor = mode["anchors"][0]
+    slab_matrix = np.asarray(_option(options, "_surface_cell", np.eye(3)))
+    for atom in site.get("surface_atoms", []):
+        record = records[atom["index"]]
+        if record.get("role") != "polar_donor_h":
+            continue
+        image = np.asarray(atom["image"], dtype=int)
+        parent = np.asarray(record["donor_coordinate"]) + image @ slab_matrix
+        hydrogen = np.asarray(atom["coordinate"])
+        direction = _unit(hydrogen - parent)
+        if np.dot(direction, normal) < -1e-6:
+            continue
+        for azimuth, tilt, roll in _angles(options, linear=_is_linear(conformer.cart_coords),
+                                          atom=len(conformer) == 1, phase=_option(options, "orientation_phase", 0)):
+            relative = orient_coordinates(conformer, anchor, _frame(direction), azimuth, tilt, roll)
+            for scale in _option(options, "distance_scales", (1.,)):
+                distance = 1.9 * scale
+                placed = relative + hydrogen + distance * direction
+                edge = _contact(anchor, atom, distance, "surface_donor_hydrogen_bond", "hydrogen_bond",
+                                interval=(1.6 * scale, 2.2 * scale))
+                edge.update(surface_donor_index=record["donor_index"],
+                            surface_donor_image=(np.asarray(record["donor_image"]) + image).tolist())
+                yield _result(placed, site, {**mode, "contact_pattern": "surface_donor_hydrogen_bond"},
+                              [edge], direction, scale, (azimuth, tilt, roll), flags=["surface_donor_geometry_inferred"])
 
 
 def _pair_targets(coords, anchors, centers, distances, normal, azimuth):
@@ -581,9 +616,16 @@ def _face_poses(conformer, site, mode, options, normal, rng):
         oriented = relative @ rotation.T
         for scale in _option(options, "distance_scales", (0.85, 1, 1.15)):
             if is_free:
-                gap = max(_distance(conformer[i].specie.symbol, atom, site, scale, weak=True)
-                          for i in chosen for atom in atoms)
-                height = gap - float(np.min(oriented @ normal))
+                lower_bounds = []
+                for i in chosen:
+                    for atom in atoms:
+                        delta = np.asarray(site["coordinate"]) + oriented[i] - atom["coordinate"]
+                        vertical = float(np.dot(delta, normal))
+                        lateral_squared = max(0., float(np.dot(delta, delta)) - vertical * vertical)
+                        target = _distance(conformer[i].specie.symbol, atom, site, scale, weak=True)
+                        if lateral_squared < target * target:
+                            lower_bounds.append(math.sqrt(target * target - lateral_squared) - vertical)
+                height = max(0., max(lower_bounds, default=0.))
                 placed = oriented + np.asarray(site["coordinate"]) + height * normal
                 pose = _result(placed, site, placed_mode, [], normal, scale,
                                flags=["unanchored_weak_contact_prior"])
@@ -725,6 +767,9 @@ def pose_streams(conformer, sites, modes, options, seed=61453, *, max_streams=No
     Surface atom pairs include nonnearest centers within geometric reach.
     """
     sites = list(sites)
+    molecular_analysis = _option(options, "_molecular_analysis", {})
+    surface_analysis = _option(options, "_surface_analysis", {})
+    joint_enabled = _option(options, "chemistry_policy", "geometry") == "chon" and bool(molecular_analysis)
     atoms = _surface_atoms(sites)
     if not atoms:
         return []
@@ -757,7 +802,6 @@ def pose_streams(conformer, sites, modes, options, seed=61453, *, max_streams=No
             grouped[environment, branch].append(local)
     conformer_id = int(conformer.properties.get("conformer_id", 0))
     maximum = int(_option(options, "max_denticity", 2))
-    seed_sequence = np.random.SeedSequence(seed)
     streams = []
     for mode in modes:
         if mode.get("denticity", len(mode["anchors"])) > maximum:
@@ -768,6 +812,14 @@ def pose_streams(conformer, sites, modes, options, seed=61453, *, max_streams=No
         if mode["kind"] == "pair" and patterns == (None,):
             patterns = ("chelate_same_center", "cross_center")
         for (environment, approach), local_sites in sorted(grouped.items()):
+            if mode.get("interaction_type") == "surface_hydrogen_bond":
+                surface_records = surface_analysis.get("atoms", [])
+                local_sites = [site for site in local_sites if any(
+                    atom["index"] < len(surface_records)
+                    and surface_records[atom["index"]].get("role") == "polar_donor_h"
+                    for atom in site.get("surface_atoms", []))]
+                if not local_sites:
+                    continue
             if mode.get("interaction_type") == "hydrogen_bond":
                 local_sites = [site for site in local_sites if any(
                     atom["element"] in _HBOND_ELEMENTS for atom in site.get("surface_atoms", []))]
@@ -776,9 +828,22 @@ def pose_streams(conformer, sites, modes, options, seed=61453, *, max_streams=No
             # Use consecutive ranks rather than raw atom indices as phases.
             # Sparse layer indices can share one residue modulo the angle
             # grid and otherwise make every site start at the same pole.
+            matches = {id(site): match_site(mode, site, molecular_analysis, surface_analysis) for site in local_sites}
             ordered_sites = sorted(local_sites, key=lambda site: (
-                -site.get("chemistry_priority", 1) if _option(options, "chemistry_policy", "geometry") == "chon" else 0,
-                _site_orientation_key(site)))
+                -matches[id(site)]["factor"] if joint_enabled else 0, _site_orientation_key(site)))
+            joint_factors = [matches[id(site)]["factor"] for site in local_sites]
+            joint_factor = sum(joint_factors) / len(joint_factors) if joint_enabled else 1.
+            joint = {
+                "version": matches[id(ordered_sites[0])]["version"],
+                "factor": joint_factor,
+                "minimum_factor": min(joint_factors),
+                "maximum_factor": max(joint_factors),
+                "tier": "preferred" if joint_factor > 1 else "exploration",
+                "rules": sorted({rule for site in local_sites for rule in matches[id(site)]["rules"]}),
+                "basis": "mean_over_reference_site_endpoints",
+                "site_count": len(local_sites),
+                "adsorption_energy_predicted": False,
+            }
             faces = (mode.get("requested_ring_face"),)
             if mode["kind"] == "ring" and faces == (None,):
                 faces = (1, -1)
@@ -795,7 +860,11 @@ def pose_streams(conformer, sites, modes, options, seed=61453, *, max_streams=No
                     local_mode["requested_contact_pattern"] = pattern
                 if face is not None:
                     local_mode["requested_ring_face"] = face
-                child_seed = seed_sequence.spawn(1)[0]
+                stream_key = (environment, mode["kind"], tuple(mode["anchors"]), conformer_id,
+                              approach, float(scale), pattern, mode.get("interaction_type", "chemical"), face)
+                digest = sha256(json.dumps(stream_key, ensure_ascii=False, separators=(",", ":")).encode("utf-8")).digest()
+                child_seed = np.random.SeedSequence(seed, spawn_key=tuple(
+                    int.from_bytes(digest[offset:offset + 4], "big") for offset in range(0, 16, 4)))
                 rng = np.random.default_rng(child_seed)
                 generators = []
                 for site_rank, site in enumerate(ordered_sites):
@@ -803,11 +872,13 @@ def pose_streams(conformer, sites, modes, options, seed=61453, *, max_streams=No
                     phase = int(_option(options, "orientation_phase", 0)) + site_rank
                     if isinstance(site_options, dict):
                         site_options["orientation_phase"] = phase
-                        site_options["orientation_seed"] = {"root_seed": int(seed), "stream_spawn_key": list(child_seed.spawn_key)}
+                        site_options["orientation_seed"] = {"root_seed": int(seed), "stream_spawn_key": list(child_seed.spawn_key),
+                                                            "identity_version": "stream-key-sha256-1"}
                         site_options["orientation_site_rank"] = site_rank
                     else:
                         site_options.orientation_phase = phase
-                        site_options.orientation_seed = {"root_seed": int(seed), "stream_spawn_key": list(child_seed.spawn_key)}
+                        site_options.orientation_seed = {"root_seed": int(seed), "stream_spawn_key": list(child_seed.spawn_key),
+                                                         "identity_version": "stream-key-sha256-1"}
                         site_options.orientation_site_rank = site_rank
                     generator = _site_poses(conformer, site, local_mode, site_options, rng, atoms, tree, periodic)
                     if region:
@@ -823,9 +894,9 @@ def pose_streams(conformer, sites, modes, options, seed=61453, *, max_streams=No
                 if max_streams is not None and len(streams) >= max_streams:
                     raise ValueError("分层数超过总起点预算，无法为每层分配一个起点；请提高总预算或减少采样维度。")
                 streams.append({
-                    "budget_weight": mode.get("chemistry_weight", 1.),
-                    "key": (environment, mode["kind"], tuple(mode["anchors"]), conformer_id,
-                            approach, float(scale), pattern, mode.get("interaction_type", "chemical"), face),
+                    "budget_weight": mode.get("chemistry_weight", 1.) * joint_factor,
+                    "joint_match": joint,
+                    "key": stream_key,
                     "environment": environment, "mode": local_mode,
                     "approach_label": approach, "distance_scale": float(scale),
                     "contact_pattern": pattern, "site_count": len(local_sites),

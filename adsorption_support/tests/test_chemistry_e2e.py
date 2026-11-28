@@ -149,7 +149,7 @@ def test_substitution_resonance_and_ring_counterexamples_in_public_pipeline(prog
                                        "off_symmetry": 0, "azimuths": [0], "tilts": [0], "rolls": [0],
                                        "budget_per_stratum": 1, "max_candidates": 5000})
     meta = json.loads(Path(result["metadata"]).read_text(encoding="utf-8"))
-    assert meta["molecular_chemistry"]["version"] == "chon-intact-1.0.1"
+    assert meta["molecular_chemistry"]["version"] == "chon-intact-1.1"
     assert meta["extreme_overlap_radius_fraction"] == .35
     atoms, modes = meta["molecular_chemistry"]["atoms"], meta["binding_modes"]
     if smiles == "Cn1cccc1":
