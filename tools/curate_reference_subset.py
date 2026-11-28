@@ -137,7 +137,8 @@ def curate(source, destination):
               "source_sha256": FILES, "selection": "24 frozen entries; 12 Cu/Co/Ni development, 12 Pt/Ti/Zn holdout; no energy selection",
               "cases": cases}
     destination.parent.mkdir(parents=True, exist_ok=True)
-    destination.write_text(json.dumps(result, ensure_ascii=False, separators=(",", ":")) + "\n", encoding="utf-8")
+    with destination.open("w", encoding="utf-8", newline="\n") as handle:
+        handle.write(json.dumps(result, ensure_ascii=False, separators=(",", ":")) + "\n")
     return len(cases)
 
 

@@ -30,6 +30,10 @@ from adsorption_support.provenance import source_hashes
 DEFAULT_REFERENCES = Path(__file__).with_name("reference_data") / "catbench_chon24.json"
 
 
+def _canonical_reference_bytes(path):
+    return Path(path).read_bytes().replace(b"\r\n", b"\n")
+
+
 def load_reference(case):
     original = Structure(case["lattice"], case["substrate_symbols"], case["substrate_coords"], coords_are_cartesian=True)
     slab = unwrap_slab(original)
@@ -191,7 +195,7 @@ def audit_case(case, *, policy="chon", budget=256, rmsd_limit=.75, max_displacem
 
 
 def audit_references(path=DEFAULT_REFERENCES, *, budgets=(256,), policies=("geometry", "chon"), split=None):
-    raw = Path(path).read_bytes()
+    raw = _canonical_reference_bytes(path)
     source = json.loads(raw)
     cases = [case for case in source["cases"] if split is None or case["split"] == split]
     results = [audit_case(case, policy=policy, budget=budget) for budget in budgets for policy in policies for case in cases]

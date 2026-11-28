@@ -8,7 +8,7 @@ import numpy as np
 import pytest
 
 from adsorption_support.reference_validation import (
-    DEFAULT_REFERENCES, ReferenceMatcher, audit_case, load_reference,
+    DEFAULT_REFERENCES, ReferenceMatcher, _canonical_reference_bytes, audit_case, load_reference,
 )
 
 
@@ -24,7 +24,14 @@ def test_frozen_reference_set_has_attribution_and_disjoint_development_holdout()
     assert sum(case["split"] == "development" for case in data["cases"]) == 12
     assert sum(case["split"] == "holdout" for case in data["cases"]) == 12
     assert all(case["source_atoms_sha256"] for case in data["cases"])
-    assert hashlib.sha256(DEFAULT_REFERENCES.read_bytes()).hexdigest() == "873af9285559629b50f71d216ed40d43092aae2dcc9503f6204b752a3bc155ec"
+    assert hashlib.sha256(_canonical_reference_bytes(DEFAULT_REFERENCES)).hexdigest() == "873af9285559629b50f71d216ed40d43092aae2dcc9503f6204b752a3bc155ec"
+
+
+def test_reference_hash_canonicalizes_windows_line_endings(tmp_path):
+    source = DEFAULT_REFERENCES.read_bytes()
+    windows_copy = tmp_path / "reference.json"
+    windows_copy.write_bytes(source.replace(b"\n", b"\r\n"))
+    assert _canonical_reference_bytes(windows_copy) == _canonical_reference_bytes(DEFAULT_REFERENCES)
 
 
 @pytest.mark.parametrize("case", references()["cases"], ids=lambda case: case["id"])
@@ -56,4 +63,4 @@ def test_deposited_coordinates_and_graph_are_reproducible_finite_and_independent
         slab, molecule = load_reference(case)
         assert np.isfinite(slab.cart_coords).all() and np.isfinite(molecule.cart_coords).all()
         assert case["reference_kind"] == "deposited_DFT_geometry_not_reoptimized_here"
-    assert len(hashlib.sha256(DEFAULT_REFERENCES.read_bytes()).hexdigest()) == 64
+    assert len(hashlib.sha256(_canonical_reference_bytes(DEFAULT_REFERENCES)).hexdigest()) == 64
