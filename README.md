@@ -90,5 +90,6 @@ start_windows.bat            Windows 启动入口
 - [当前验证记录](docs/VALIDATION.md)
 - [40 项交互验收状态](docs/INTERACTION_ACCEPTANCE.zh-CN.md)
 - [CHON 离线化学规则、调研依据与测试范围](docs/CHON_CHEMISTRY.zh-CN.md)
+- [多源位点、模型预弛豫与 SOAP 联合方案调研](docs/INTEGRATED_DESIGN_RESEARCH.zh-CN.md)
 
 本仓库只维护当前版本。科学参数版本 `periodic-contact-3.4.0`、化学规则 `chon-intact-1.1`、吸附物—表面匹配规则 `chon-surface-match-1.0` 与向后兼容的输出 schema `adsorption-enumerator-3.2` 保持显式记录，后续修改通过 Git 历史追踪。
