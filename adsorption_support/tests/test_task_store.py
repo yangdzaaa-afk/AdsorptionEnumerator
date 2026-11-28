@@ -116,7 +116,7 @@ def test_cli_uses_safe_tokens_and_matches_actual_parser_for_existing_fields(tmp_
     for key in ("required_anchor_indices", "surface_region_indices", "surface_region_rule", "binding_kinds"):
         values["options"].pop(key)
     argv = cli_argv(values, script="/a path/adsorption-C.py", python="python 3")
-    assert shlex.split(cli_command(values, script="/a path/adsorption-C.py", python="python 3")) == argv
+    assert shlex.split(cli_command(values, script="/a path/adsorption-C.py", python="python 3", platform="posix")) == argv
     assert values["adsorbate"] in argv
     assert "--no-opt" in argv and "--resample-reference" in argv and "--no-plot" in argv
     script = Path(__file__).resolve().parents[2] / "adsorption-C.py"
@@ -156,7 +156,7 @@ def test_queue_isolates_outputs_records_failures_and_continues_with_valid_inputs
     assert calls[1]["options"]["required_anchor_indices"] == []
     assert calls[2]["options"]["molecular_charge"] == 0
     assert calls[2]["options"]["surface_region_indices"] == [35, 36]
-    persisted = json.loads(Path(result["queue_record"]).read_text())
+    persisted = json.loads(Path(result["queue_record"]).read_text(encoding="utf-8"))
     assert persisted["status"] == "completed_with_errors"
     assert updates[0]["status"] == "running" and updates[-1]["status"] == "completed_with_errors"
 

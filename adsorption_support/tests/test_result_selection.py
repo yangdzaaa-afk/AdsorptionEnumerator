@@ -49,7 +49,7 @@ def snapshot(output):
 
 def test_load_run_rebuilds_paths_after_copy_or_move_and_never_changes_sources(tmp_path):
     output, rows = make_run(tmp_path)
-    old_metadata = json.loads((output / "metadata.json").read_text())
+    old_metadata = json.loads((output / "metadata.json").read_text(encoding="utf-8"))
     # Simulate older manifests with absolute paths; the old directory remains
     # present, so an unsafe fallback would still open the wrong location.
     with (output / "manifest.csv").open("w", encoding="utf-8-sig", newline="") as handle:
@@ -166,7 +166,7 @@ def test_export_selected_copies_exact_bytes_and_preserves_candidate_contact_reco
         exported_rows = list(csv.DictReader(handle))
     assert [row["candidate_id"] for row in exported_rows] == ["59", "6"]
     assert exported_rows[1]["expected_contacts"] == rows[0]["expected_contacts"]
-    selection = json.loads(Path(first["selection"]).read_text())
+    selection = json.loads(Path(first["selection"]).read_text(encoding="utf-8"))
     assert selection["count"] == 2
     assert selection["candidates"][1]["manifest_row"] == rows[0]
     assert len(selection["candidates"][0]["sha256"]) == 64
@@ -241,7 +241,7 @@ def test_directory_layout_uses_poscar_filename_and_keeps_notes_and_contacts(tmp_
     assert {Path(path).name for path in result["files"]} == {"POSCAR"}
     for row, path in zip(rows, result["files"], strict=True):
         assert Path(path).read_bytes() == (output / row["file"]).read_bytes()
-    exported = json.loads(Path(result["selection"]).read_text())
+    exported = json.loads(Path(result["selection"]).read_text(encoding="utf-8"))
     assert exported["layout"] == "directories"
     assert exported["candidates"][0]["manifest_row"]["user_note"] == rows[0]["user_note"]
     assert exported["candidates"][0]["manifest_row"]["expected_contacts"] == rows[0]["expected_contacts"]

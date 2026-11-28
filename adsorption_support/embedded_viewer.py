@@ -314,7 +314,10 @@ class EmbeddedPreview(ttk.Frame):
         complete set; ``clear()`` removes it, and ``load()`` applies the latest
         set to its scene. Selection is intentionally absent from get_state().
         """
-        self._selection = normalize_selection(groups)
+        selection = normalize_selection(groups)
+        if selection == self._selection:
+            return None
+        self._selection = selection
         return self._send("set_selection", groups=deepcopy(self._selection))
 
     def export_png(self, path):

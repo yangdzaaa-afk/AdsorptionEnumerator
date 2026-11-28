@@ -95,7 +95,7 @@ def test_public_generation_loads_extensionless_chinese_poscar_and_records_prefli
     Poscar(slab).write_file(poscar)
     result = program.generate(poscar, "O", tmp_path / "output", offline=True,
                               site_types=["ontop"], optimize=False, make_plot=False, options=_small())
-    meta = json.loads(Path(result["metadata"]).read_text())
+    meta = json.loads(Path(result["metadata"]).read_text(encoding="utf-8"))
     assert meta["surface_preflight"]["status"] == "planar_vacuum_found"
     assert result["files"]
     written = Poscar.from_file(result["files"][0], check_for_potcar=False)
@@ -131,13 +131,13 @@ def test_six_free_rotations_are_replayable_from_final_poscars_and_coverage(progr
     result = program.generate(poscar, str(molecule), tmp_path / "free", offline=True,
                               site_types=["ontop"], optimize=False, make_plot=False,
                               options=_small(free_orientations=6, budget_per_stratum=6))
-    meta = json.loads(Path(result["metadata"]).read_text())
+    meta = json.loads(Path(result["metadata"]).read_text(encoding="utf-8"))
     assert result["stats"]["accepted"] == 6
     coverage = meta["sampling_coverage"][0]
     assert coverage["observed_free_orientation_count"] == 6
     assert len(coverage["observed_free_quaternions_xyzw"]) == 6
     assert coverage["observed_orientations"] == []
-    records = [json.loads(line) for line in Path(meta["candidate_ledger"]).read_text().splitlines()]
+    records = [json.loads(line) for line in Path(meta["candidate_ledger"]).read_text(encoding="utf-8").splitlines()]
     indices = np.array(meta["adsorbate_poscar_indices"]) - 1
     for row in records:
         orientation = row["orientation"]

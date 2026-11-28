@@ -79,6 +79,20 @@ def test_both_protocol_queues_keep_only_latest_selection_for_one_revision(monkey
     assert incoming.commands[-1]["groups"] == [{"indices": [100]}]
 
 
+def test_repeated_equivalent_selection_does_not_send_redundant_render_requests():
+    preview = object.__new__(EmbeddedPreview)
+    preview._selection = []
+    preview._send = Mock(return_value=7)
+    first = [{"kind": "required_anchor", "indices": [3, 1]}]
+    assert preview.set_selection(first) == 7
+    for _ in range(1000):
+        assert preview.set_selection([{"kind": "required_anchor", "indices": [1, 3, 1]}]) is None
+    assert preview._send.call_count == 1
+    assert preview.set_selection([]) == 7
+    assert preview._send.call_count == 2
+    assert preview.set_selection([]) is None
+
+
 def _description(path):
     data = path.read_bytes()
     offset = 8
