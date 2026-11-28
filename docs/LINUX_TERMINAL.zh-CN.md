@@ -1,6 +1,6 @@
-# Linux 离线终端版 3.5
+# Linux 离线终端版 3.7
 
-同一源码提供桌面 GUI、参数 CLI 和终端向导。终端向导使用数字菜单和逐行输入，适用于 SSH、tmux、screen 及无 DISPLAY 节点；不会导入 Tk、Qt、VTK，也不会联网查询物种。科学生成仍使用 `periodic-contact-3.4.0`、`chon-intact-1.1`、`chon-surface-match-1.0`，没有改变生成的科学默认值。
+同一源码提供桌面 GUI、参数 CLI 和终端向导。终端向导使用数字菜单和逐行输入，适用于 SSH、tmux、screen 及无 DISPLAY 节点；不会导入 Tk、Qt、VTK，也不会联网查询物种。目录入口采用可修改的 `balanced-offline-3.7.0` 联合流程；兼容几何算法与参数 CLI 保持原有行为。具体默认值、流程开关和结果身份见 [推荐流程说明](WORKFLOW.zh-CN.md)。
 
 `--tui` 的标准输入、输出和错误流统一采用 UTF-8，避免 Windows 代码页或日志重定向导致中文菜单乱码。
 
@@ -10,10 +10,15 @@
 
 ```bash
 python -m pip install -r requirements-core.txt
+python -m pip install -r requirements-backend.txt
+python -m pip install --no-deps --target .backends/catkit CatKit==0.5.4
+python tools/install_cli.py --python /absolute/path/to/python
+adsorb
+# 不安装命令时：
 ./start_linux.sh
 ```
 
-启动器依次使用 `ADSORPTION_PYTHON` 指定的解释器、项目 `.venv`、已激活的虚拟环境、PATH 中的 python3。保留调用时的当前目录，默认在该目录寻找 POSCAR 并保存输出。也可以直接：
+启动器依次使用 `ADSORPTION_PYTHON` 指定的解释器、项目 `.venv`、已激活的虚拟环境、PATH 中的 python3。保留调用目录，列出其中的 POSCAR/CONTCAR，输出默认在所选源文件目录旁另建 `adsorption_001`。可输入其他路径并修改输出位置。也可以直接：
 
 ```bash
 python /path/to/AdsorptionEnumerator/adsorption-C.py --tui
@@ -39,9 +44,9 @@ macOS/Windows 的 wheel 不能直接用于 Linux。跨平台下载时须显式�
 
 ## 新建任务
 
-主页输入 `1` 进入五步向导。每一步都支持 `/back` 返回、`/cancel` 保存草稿返回主页；回车保留提示中当前值。
+主页输入 `1` 从当前目录开始，明确选择表面；中间体一行一个，单个/批量共用一个清单。解析后核对摘要，`1` 改表面/区域，`2` 改采样，`3` 改流程与预算，`4` 改输出，`y` 执行。启动和摘要都会提醒参数不是固定值，所有步骤均可按需要调整。
 
-第一次使用可从主页 `7` 载入 Cu(111)+CO₂ 小型离线示例。它进入同一向导，输入和输出位置仍可修改；示例预算仅用于验证操作流程。
+详细五步向导在主页 `4` → `1`；详细批量在 `4` → `2`。每一步都支持 `/back` 返回、`/cancel` 保存草稿返回主页；回车保留提示中的当前值。第一次使用可从 `4` → `5` 载入 Cu(111)+CO₂ 小型离线示例，预算仅用于熟悉操作。
 
 1. **基底**：输入 POSCAR 路径，显示元素、原子数、固定约束和真空判断，选择 top/bottom/both 与面内扩胞。疑似体相不会自动接受；特殊模型需明确选择 manual。编号始终对应原始基底。
 2. **分子**：支持 SMILES、内置名称/CAS、本地库、分子文件。裸 `CO` 会选择一氧化碳或 SMILES 甲醇。多组分 CIF 显示列表选有限分子，周期网络由读取器拒绝。显示分子式、电荷、多重度、H 数、来源和原子编号；电荷/多重度可覆盖或保持未知。
@@ -67,11 +72,18 @@ none                               清除当前筛选内的勾选
 export "/path/我的选样" flat        集中导出 .vasp
 export "/path/我的选样" directories 每个构型一个目录、结构名 POSCAR
 q                                  保存浏览状态并返回主页
+view recommended                   当前轮推荐结构
+view original                      全部几何初态
+view endpoints                     模型终点
+view review                        待检查结构
+view all                           全部结构版本
+round refinement_...               指定后处理轮次；round all 恢复
+refine "/path/backend.json"         以本地配置建立新一轮后处理
 ```
 
 筛选中的各条件取交集，`element=Ni,Ag` 要求同时接触 Ni 和 Ag；flag 支持 yes/no 或具体标记名。详情分别显示预期接触目标/实际距离、全局最近原子对、POSCAR 编号及周期镜像；旧任务缺字段显示未记录。几何分数与采样权重不作为吸附能。
 
-勾选、备注、当前候选和终端筛选保存在结果目录的 `browse_state.json`。桌面 GUI 与终端共用勾选和备注；各自保留筛选字段。整个结果目录移动后可通过主页 `3` 重开。导出先校验全部源文件，再复制到唯一新目录，附带清单、散列及备注；不修改原 POSCAR。
+勾选、备注、当前结构身份和终端筛选保存在结果目录的 `browse_state.json`；只读目录则保存到个人配置目录。桌面 GUI 与终端共用勾选、备注和结构视图，各自保留其他筛选字段。整个结果目录移动后可通过主页 `2` 重开。同候选不同终点按列表中的完整 `编号@轮次` 选择；省略轮次而产生歧义时会提示。导出先校验全部源文件，再复制到唯一新目录，附带身份、散列及备注；不修改原 POSCAR。
 
 ## 重复任务与本地物种库
 

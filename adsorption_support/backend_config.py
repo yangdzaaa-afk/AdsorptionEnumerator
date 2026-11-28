@@ -22,10 +22,13 @@ class BackendOptions:
     soap: dict = field(default_factory=lambda: {"r_cut": 5., "n_max": 6, "l_max": 4, "sigma": .5})
     models: tuple = ()
     relaxation: dict = field(default_factory=lambda: {"max_steps": 50, "fmax": .1, "maxstep": .1})
+    postprocess: bool = True
 
     @classmethod
     def from_dict(cls, value=None):
         result = cls(**dict(value or {}))
+        if not isinstance(result.postprocess, bool):
+            raise ValueError("postprocess 必须为布尔值。")
         if isinstance(result.site_backends, str):
             result.site_backends = result.site_backends.split(",")
         result.site_backends = tuple(dict.fromkeys(result.site_backends))
@@ -68,6 +71,8 @@ class BackendOptions:
         if result.relaxation.get("optimizer", "FIRE") not in {"FIRE", "BFGS"}:
             raise ValueError("预弛豫 optimizer 必须为 FIRE 或 BFGS。")
         result.models = tuple(dict(model) for model in result.models)
+        if result.models and not result.postprocess:
+            raise ValueError("模型预弛豫需要启用 SOAP 与后处理。")
         for model in result.models:
             known = {"kind", "path", "python", "head", "task", "device", "dtype", "threads", "timeout", "name", "scope", "energy_quantity", "dispersion"}
             if set(model) - known:

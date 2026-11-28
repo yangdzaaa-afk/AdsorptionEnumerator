@@ -2,9 +2,9 @@
 
 独立的吸附初始构型生成桌面程序。导入表面 POSCAR，输入分子名称、SMILES、CAS 或本地分子文件，枚举周期位点、结合方式、取向和内部构象，筛除严重碰撞并严格去重，最后浏览、勾选和导出 POSCAR。
 
-**当前版本：3.6。** 几何生成在本地运行，不依赖大语言模型、API token、Chem Compute 或集群服务。CLI 与新任务默认离线；Linux 终端向导始终离线，支持导入本地名称/CAS—SMILES 库。参数 CLI 可在有网络环境显式启用 `--online` 查询 PubChem。
+**当前版本：3.7。** 几何生成在本地运行，不依赖大语言模型、API token、Chem Compute 或集群服务。CLI 与新任务默认离线；Linux 终端向导始终离线，支持导入本地名称/CAS—SMILES 库。参数 CLI 可在有网络环境显式启用 `--online` 查询 PubChem。
 
-3.6 新增显式启用的联合科学后端：周期 Delaunay＋Voronoi＋CatKit、局部 SOAP 选样、本地 MACE 预弛豫、可选 D3、模型反馈补采与推荐 POSCAR。柔性接触拟合和实验三锚点分别启用，原几何流程仍可重放。安装、配置、结果与验证范围见[后端说明](docs/BACKEND.zh-CN.md)。集群交互改版在后端之后设计。
+3.7 将已有联合后端接入共享结果浏览和可修改的推荐流程：桌面新任务与终端目录入口采用 `balanced-offline-3.7.0`，启动时提醒参数与步骤均可调整。支持分别浏览推荐、初态、各轮模型终点和待检查结构，跨视图勾选、备注与导出保留结构身份。Linux 在 slab 目录输入 `adsorb`，选择当前目录的 POSCAR/CONTCAR，逐行加入一个或一批中间体，默认建立同级结果目录。详见[推荐流程与参数](docs/WORKFLOW.zh-CN.md)。
 
 ## 启动
 
@@ -12,6 +12,8 @@
 
 ```bash
 python -m pip install -r requirements.txt
+python -m pip install -r requirements-backend.txt
+python -m pip install --no-deps --target .backends/catkit CatKit==0.5.4
 python adsorption-C.py
 ```
 
@@ -24,11 +26,16 @@ Linux/SSH 无图形界面版本：
 
 ```bash
 python -m pip install -r requirements-core.txt
+python -m pip install -r requirements-backend.txt
+python -m pip install --no-deps --target .backends/catkit CatKit==0.5.4
+python tools/install_cli.py --python /absolute/path/to/python
+adsorb
+# 不安装 PATH 命令时：
 ./start_linux.sh
 # 或：python adsorption-C.py --tui
 ```
 
-终端主页提供新建任务、批量中间体、打开结果、最近任务、草稿和本地物种库。五步向导中可 `/back` 返回，`/cancel` 保存草稿；结果命令支持筛选、勾选、备注和 POSCAR 导出。终端模式无需 Tk、Qt、VTK 或显示服务。离线安装、集群运行及命令详见 [Linux 终端说明](docs/LINUX_TERMINAL.zh-CN.md)。
+终端主页提供当前目录生成、打开结果、最近任务与更多设置。一个或多个中间体共用清单和摘要；采样参数、流程开关及预算均能修改。详细五步向导、草稿、预设和示例位于更多设置。结果命令支持结构视图、轮次、筛选、勾选、备注、重新后处理及 POSCAR 导出。终端模式无需 Tk、Qt、VTK 或显示服务。离线安装、集群运行及命令详见 [Linux 终端说明](docs/LINUX_TERMINAL.zh-CN.md)。
 
 启动器优先使用项目 `.venv` 或当前激活环境，再尝试本机可用 Python。缺少可选组件时，界面明确说明对应功能；生成、结果表和导出可独立使用。
 

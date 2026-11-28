@@ -555,7 +555,7 @@ def generate_periodic(poscar, adsorbate, output, *, sampling, site_types, repeat
         progress(stats["sampled"], planned, {**stats, "stage": stage})
     result = {**report, "files": files, "plot": str(plot_path) if plot_path else None,
               "output": str(run), "stats": stats, "membership": str(membership_path)}
-    if backend is not None and stats["status"] not in {"cancelled", "no_valid_candidates"}:
+    if backend is not None and backend.postprocess and stats["status"] not in {"cancelled", "no_valid_candidates"}:
         from .refinement import refine_result
         report_stage("SOAP与模型选样", counts=stats)
         result["backend"] = refine_result(run, backend, cancel_event=cancel_event, log=say)

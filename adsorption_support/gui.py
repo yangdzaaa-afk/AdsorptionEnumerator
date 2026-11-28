@@ -33,6 +33,8 @@ from .result_selection import (
     save_browser_state,
 )
 from .task_store import TaskStore, atomic_json, cli_command, compare_settings
+from .result_catalog import VIEWS, view_rows
+from .workflow import workflow_text
 
 
 def make_embedded_preview(parent, **callbacks):
@@ -133,6 +135,7 @@ def generation_summary(config, *, identity=None, counts=None):
         lines.insert(4, "位点数与去重后的内部构象数：正在后台预检。")
     if options.get("pipeline") == "legacy_grid_v2":
         lines.append("当前为固定高度兼容算法；接触分层与试跑摘要仅适用于新版周期算法，请核对实际生效的旧版参数。")
+    lines.append("实际启用流程：" + workflow_text(config))
     return "\n".join(lines)
 
 
@@ -314,6 +317,17 @@ def parse_settings(values: dict) -> dict:
     heights = str(values.get("heights", "") or "").strip()
     options["heights"] = _numbers(heights, "heights", "高度列表", positive=True) if heights else None
     config["options"] = options
+    options["workflow_preset"] = values.get("workflow_preset") or None
+    options["joint_torsions"] = bool(values.get("joint_torsions", False))
+    options["experimental_multidentate"] = False
+    options["torsion_max_evaluations"] = int(values.get("torsion_max_evaluations", 80))
+    try:
+        from .workflow_controls import from_values
+        backend = from_values(values)
+        if backend is not None:
+            config["backend"] = backend
+    except (ValueError, TypeError, KeyError) as error:
+        raise InputError("backend_enabled", f"流程设置：{error}") from error
     return config
 
 
@@ -326,6 +340,11 @@ def _display(value) -> str:
 
 
 def _read_result_rows(result: dict) -> list[dict]:
+    root = Path(result["output"])
+    if (root / "metadata.json").is_file() and (root / "manifest.csv").is_file():
+        loaded, rows, _metadata = load_run(root)
+        result.update(loaded)
+        return rows
     path = result.get("csv")
     if not path:
         path = Path(result["output"]) / "manifest.csv"
@@ -431,9 +450,15 @@ class AdsorptionApp:
         supplied = dict(defaults or {})
         settings.update(supplied)
         settings.update(supplied.get("options") or {})
+        from .workflow_controls import fields
+        from .workflow import recommended_backend
+        new_default = defaults is None and not history.get("defaults")
+        backend = settings.get("backend")
+        workflow_fields = fields(backend or (recommended_backend() if new_default else None), enabled=new_default or backend is not None)
+        settings = {**workflow_fields, **settings}
         self.values = {}
         for field, value in settings.items():
-            if field in {"options", "site_types"}:
+            if field in {"options", "site_types", "backend"}:
                 continue
             if field in {"pipeline", "surface_side", "geometry_mode", "chemistry_policy"}:
                 value = {"pipeline": PIPELINES, "surface_side": SURFACE_SIDES, "geometry_mode": GEOMETRY_MODES,
@@ -497,9 +522,12 @@ class AdsorptionApp:
         self.atom_text = tk.StringVar(root, value="点击三维结构中的原子查看编号。")
         self.compare_text = tk.StringVar(root, value="可固定一个参考构型，与当前构型比较接触和取向。")
         self.side_filter = tk.StringVar(root, value="全部")
+        self.result_view = tk.StringVar(root, value="全部结构")
+        self.refinement_filter = tk.StringVar(root, value="所有轮次")
+        self.backend_status_text = tk.StringVar(root, value="")
         self.element_filter = tk.StringVar(root, value="")
         self.flag_filter = tk.StringVar(root, value="全部")
-        self.export_layout = tk.StringVar(root, value="集中 .vasp 文件")
+        self.export_layout = tk.StringVar(root, value="独立目录 / POSCAR")
         self.selection_text = tk.StringVar(root, value="已勾选 0 个")
         self._entries = {}
         self._editable = []
@@ -748,6 +776,8 @@ class AdsorptionApp:
             button.grid(row=index // 3, column=index % 3, sticky="w", padx=(0, 12), pady=4)
             self._editable.append(button)
             self._contact_widgets.append(button)
+        from .workflow_controls import build
+        self.workflow_controls = build(self, frame, 14)
 
     def _update_controls(self):
         periodic = self.values["pipeline"].get() in {"periodic_contact_v3", PIPELINES["periodic_contact_v3"]}
@@ -804,6 +834,21 @@ class AdsorptionApp:
             ttk.Button(recovery_actions, text=label,
                        command=lambda selected=field: self.return_to_generation_setting(selected)).pack(side="left", padx=(0, 5))
         self.recovery_bar.grid_remove()
+        catalog_bar = ttk.Frame(result_header)
+        self.catalog_bar = catalog_bar
+        catalog_bar.grid(row=2, column=0, columnspan=3, sticky="ew", pady=(5, 0))
+        ttk.Label(catalog_bar, text="结构视图").pack(side="left")
+        self.view_combo = ttk.Combobox(catalog_bar, textvariable=self.result_view, state="readonly",
+                                      values=tuple(VIEWS.values()), width=16)
+        self.view_combo.pack(side="left", padx=5)
+        self.view_combo.bind("<<ComboboxSelected>>", self._filter_changed)
+        self.round_combo = ttk.Combobox(catalog_bar, textvariable=self.refinement_filter, state="readonly",
+                                       values=("所有轮次",), width=24)
+        self.round_combo.pack(side="left", padx=5)
+        self.round_combo.bind("<<ComboboxSelected>>", self._filter_changed)
+        self.retry_backend_button = ttk.Button(catalog_bar, text="重试模型 / 选样后处理", command=self.retry_backend)
+        self.retry_backend_button.pack(side="left", padx=5)
+        catalog_bar.grid_remove()
         self.browser_area = ttk.Frame(frame)
         self.browser_area.grid(row=4, column=0, sticky="nsew")
         frame.rowconfigure(4, weight=3)
@@ -1189,11 +1234,17 @@ class AdsorptionApp:
                 slab = read_surface_structure(config["poscar"])
                 inspect_surface(slab, mode=config["options"]["geometry_mode"])
                 slab.make_supercell(config["repeat"])
-                sites = enumerate_periodic_sites(
-                    slab, config["site_types"], side=config["options"]["surface_side"],
-                    off_symmetry=config["options"]["off_symmetry"], seed=config["seed"],
-                    cancel_event=cancellation,
-                )
+                keywords = dict(side=config["options"]["surface_side"],
+                                off_symmetry=config["options"]["off_symmetry"], seed=config["seed"],
+                                cancel_event=cancellation)
+                if config.get("backend") is not None:
+                    from .site_backends import enumerate_joint_sites
+                    backend = config["backend"]
+                    sites, _diagnostics = enumerate_joint_sites(slab, config["site_types"],
+                        backends=backend["site_backends"], catkit_python=backend.get("catkit_python"),
+                        catkit_path=backend.get("catkit_path"), max_image_extent=backend.get("max_image_extent", 4), **keywords)
+                else:
+                    sites = enumerate_periodic_sites(slab, config["site_types"], **keywords)
                 count = "尚未解析分子"
                 options = config["options"]
                 if molecule is not None and options["conformers"] <= 32 and not cancellation.is_set():
@@ -1469,6 +1520,11 @@ class AdsorptionApp:
             return
         if field == "poscar":
             self.values["surface_region_indices"].set("")
+            output = self.values["output"].get()
+            if output in {"adsorption_results", "adsorption_output", getattr(self, "_auto_output_path", None)} and Path(value).expanduser().is_file():
+                from .workflow import next_output_directory
+                self._auto_output_path = str(next_output_directory(value))
+                self.values["output"].set(self._auto_output_path)
             self.status.set("表面文件已更换；请重新指定区域，留空时搜索整个所选表面。")
         else:
             # Atom identities and electronic overrides belong to one input.
@@ -1508,6 +1564,9 @@ class AdsorptionApp:
             self._applying_settings = previous
 
     def _apply_settings_values(self, values):
+        if "backend" in values:
+            from .workflow_controls import fields
+            values = {**fields(values["backend"], enabled=values["backend"] is not None), **values}
         for key, value in values.items():
             if key in self.values:
                 if key in {"pipeline", "surface_side", "geometry_mode", "chemistry_policy"}:
@@ -1766,7 +1825,8 @@ class AdsorptionApp:
         self.start_button.configure(state="disabled" if self._closing else state)
         self.curate_button.configure(state="disabled" if self._closing else state)
         self.reopen_button.configure(state="disabled" if self._closing or self._selection_busy else state)
-        self.cancel_button.configure(state="normal" if running else "disabled")
+        stoppable = running or self._selection_busy and getattr(self, "_selection_operation", None) == "backend"
+        self.cancel_button.configure(state="normal" if stoppable else "disabled")
         self._update_controls()
         self._refresh_start_state()
         self._update_selection_actions()
@@ -1896,7 +1956,10 @@ class AdsorptionApp:
                     from .guided_setup import open_region_options
                     open_region_options(self)
                 widget.focus_set()
-                widget.selection_range(0, "end")
+                try:
+                    widget.selection_range(0, "end")
+                except (AttributeError, tk.TclError):
+                    pass
             messagebox.showerror("请检查输入", str(exc), parent=self.root)
             return
         state, message = self._surface_generation_state()
@@ -1905,6 +1968,14 @@ class AdsorptionApp:
             self.status.set(message)
             if state == "pending":
                 self._queue_surface_preview(show=False)
+            return
+        try:
+            from .workflow import validate_runtime
+            validate_runtime(config)
+        except ValueError as error:
+            self.status.set(str(error))
+            self.return_to_generation_setting("backend_enabled")
+            messagebox.showerror("流程组件未准备好", str(error), parent=self.root)
             return
         self._begin_task(config)
 
@@ -1943,11 +2014,15 @@ class AdsorptionApp:
 
     def _run_selection_task(self, kind, callback):
         self._selection_busy = True
+        self._selection_operation = kind
         self._refresh_start_state()
         self._update_selection_actions()
         self.reopen_button.configure(state="disabled")
         self.curate_button.configure(state="disabled")
-        self.status.set({"open": "正在读取已有结果…", "export": "正在导出勾选的 POSCAR…", "excel": "正在重试 Excel 导出；核心结果可继续浏览。"}[kind])
+        if kind == "backend":
+            self.cancel_button.configure(state="normal")
+        self.status.set({"open": "正在读取已有结果…", "export": "正在导出勾选的 POSCAR…", "excel": "正在重试 Excel 导出；核心结果可继续浏览。",
+                         "backend": "正在进行新一轮后处理；已有几何与选择保留。"}[kind])
 
         def run():
             try:
@@ -1994,6 +2069,11 @@ class AdsorptionApp:
                     self._append_log(metadata.get("report_error", "未提供导出错误"))
                 except (OSError, ValueError):
                     pass
+        elif kind == "backend":
+            result, rows, metadata = load_run(self.result["output"])
+            self._run_metadata = metadata
+            self._task_kind = "reopen"
+            self._finished(result, rows, False)
         self._update_selection_actions()
         if self._closing:
             self._maybe_finish_close()
@@ -2017,6 +2097,25 @@ class AdsorptionApp:
         from .reporting import retry_xlsx_export
         output = self.result["output"]
         self._run_selection_task("excel", lambda: retry_xlsx_export(output))
+
+    def retry_backend(self):
+        if not self.result or self.running or self._selection_busy:
+            return
+        try:
+            from .workflow_controls import from_values
+            backend = from_values(self._settings_snapshot())
+            if backend is None or not backend.get("postprocess", True):
+                raise ValueError("请在流程设置中启用 SOAP 后处理，并按需加载本地模型配置。")
+            self._save_browser_state()
+            output = self.result["output"]
+            from .refinement import refine_result
+            def work():
+                return refine_result(output, backend, cancel_event=self.cancel_event,
+                                     log=lambda text: self.events.put(("log", text)))
+            self.cancel_event.clear()
+            self._run_selection_task("backend", work)
+        except (OSError, ValueError) as error:
+            self.status.set(str(error))
 
     def _update_selection_actions(self):
         count = len(self._checked_files)
@@ -2050,6 +2149,8 @@ class AdsorptionApp:
                                environment_filter=self.environment_filter.get(),
                                side_filter=self.side_filter.get(), element_filter=self.element_filter.get(),
                                flag_filter=self.flag_filter.get(), notes=self._notes,
+                               result_view=next((key for key, label in VIEWS.items() if label == self.result_view.get()), "all"),
+                               refinement_filter=None if self.refinement_filter.get() == "所有轮次" else self.refinement_filter.get(),
                                preview_state=self.embedded_preview.get_state(),
                                reference_file=self._result_rows[self._reference_index]["file"] if self._reference_index is not None else None,
                                scroll_fraction=self.tree.yview()[0], **table_state)
@@ -2323,6 +2424,8 @@ class AdsorptionApp:
             except (OSError, ValueError, TypeError) as error:
                 self._append_log(f"任务设置未保存：{error}；核心结果仍可浏览。")
         state = load_browser_state(result["output"])
+        if state.get("state_storage"):
+            self._append_log(f"浏览状态保存在个人目录：{state['state_storage']}")
         self._checked_files = set(state.get("checked_files", []))
         self._notes = dict(state.get("notes", {}))
         self._selection_undo.clear()
@@ -2347,6 +2450,20 @@ class AdsorptionApp:
         if state.get("preview_state"):
             self.embedded_preview.restore_state(state["preview_state"])
         self._current_index = None
+        saved_view = state.get("result_view", result.get("default_view", "all"))
+        self.result_view.set(VIEWS.get(saved_view, saved_view if saved_view in VIEWS.values() else "全部结构"))
+        self.round_combo.configure(values=("所有轮次", *(r["id"] for r in result.get("refinement_runs", []))))
+        self.refinement_filter.set(state.get("refinement_filter") or "所有轮次")
+        rounds = result.get("refinement_runs", [])
+        active = next((r for r in rounds if r["id"] == result.get("active_refinement")), None)
+        self.backend_status_text.set((f"后处理：{active['status']}；{active.get('error') or ''}；原始几何始终可浏览。" if active else "")
+                                     + " ".join(result.get("catalog_warnings", [])))
+        if rounds:
+            self.catalog_bar.grid()
+        else:
+            self.catalog_bar.grid_remove()
+        if self.backend_status_text.get():
+            self._append_log(self.backend_status_text.get())
         self._refresh_result_filters()
         for variable, field, widget in ((self.mode_filter, "mode_filter", self.mode_combo),
                                          (self.environment_filter, "environment_filter", self.environment_combo)):
@@ -2397,6 +2514,8 @@ class AdsorptionApp:
             if getattr(self, "_trial_full_settings", None):
                 self.status.set(self.status.get() + " 本次为小规模试跑；可恢复完整设置再生成。")
         self._show_recovery_actions(stats)
+        if active:
+            self.status.set(f"可浏览 {count:,} 份初态/终点结构。{self.backend_status_text.get()}")
         if self._closing:
             self._maybe_finish_close()
 
@@ -2433,6 +2552,8 @@ class AdsorptionApp:
             self._append_log("此旧任务未记录可复用设置；已有结构和浏览状态仍可查看。")
             return None
         restored = {**DEFAULTS, **recorded}
+        if "backend" not in recorded and "backend_enabled" not in recorded:
+            restored["backend"] = None
         options = recorded.get("options")
         if isinstance(options, dict):
             restored.update(options)
@@ -2631,8 +2752,13 @@ class AdsorptionApp:
 
     def _visible_rows(self):
         elements = set(re.findall(r"[A-Z][a-z]?", self.element_filter.get()))
+        view = next((key for key, label in VIEWS.items() if label == self.result_view.get()), "all")
+        refinement = self.refinement_filter.get()
+        allowed = {row["file"] for row in view_rows(self._result_rows, view,
+                   None if refinement == "所有轮次" else refinement, (self.result or {}).get("active_refinement"))}
         return [index for index, row in enumerate(self._result_rows)
-                   if (self.mode_filter.get() == "全部" or str(row.get("binding_mode", "") or "未标记") == self.mode_filter.get())
+                   if row.get("file") in allowed
+                   and (self.mode_filter.get() == "全部" or str(row.get("binding_mode", "") or "未标记") == self.mode_filter.get())
                    and (self.environment_filter.get() == "全部" or (_compact(row.get("local_environment", "")) or "未标记") == self.environment_filter.get())
                    and (self.side_filter.get() == "全部" or row.get("surface_side") == self.side_filter.get())
                    and elements.issubset(set(re.findall(r"[A-Z][a-z]?", _surface_elements(row))))
@@ -2647,7 +2773,7 @@ class AdsorptionApp:
         self.element_filter.set("")
         self._filter_changed()
 
-    def _filter_changed(self):
+    def _filter_changed(self, _event=None):
         self._show_page(0)
         self._update_selection_actions()
         self._queue_browser_save()
@@ -2687,7 +2813,7 @@ class AdsorptionApp:
                 _compact(row.get("local_environment", "")), number(row, "placement_score", 3), row.get("repair_of", ""),
                 row.get("conformer_id", ""), number(row, "azimuth"), number(row, "tilt"), number(row, "roll"),
                 number(row, "height", 2), number(row, "min_surface_distance", 3),
-                row.get("candidate_id", index + 1), _surface_elements(row),
+                row.get("display_id", row.get("candidate_id", index + 1)), _surface_elements(row),
                 "☑" if str(row.get("file")) in self._checked_files else "☐",
             ))
         self.page_text.set(f"第 {self._page + 1 if pages else 0} / {pages} 页 · 显示 {len(visible):,} / {len(self._result_rows):,} 个")
@@ -3045,7 +3171,7 @@ class AdsorptionApp:
         self._append_log(f"三维预览：{message}")
 
     def cancel(self):
-        if self.running:
+        if self.running or self._selection_busy and getattr(self, "_selection_operation", None) == "backend":
             self.cancel_event.set()
             self.cancel_button.configure(state="disabled")
             self.status.set("正在取消；等待当前步骤结束并保存记录…")
@@ -3092,7 +3218,7 @@ class AdsorptionApp:
                 # A queue window may have been closed by its own protocol
                 # handler between snapshots; it is already safe to forget.
                 continue
-        if self.running:
+        if self.running or self._selection_busy and getattr(self, "_selection_operation", None) == "backend":
             self.cancel()
             self.status.set("正在取消；任务停止后关闭窗口。")
         else:
@@ -3173,6 +3299,11 @@ class AdsorptionApp:
                 f"几何接触拟合残差（Å）：{row.get('placement_score', '未记录')}；此值不表示能量\n"
                 f"实际旋转记录：{_compact(row.get('orientation', '')) or '未记录'}\n"
                 f"局部环境：{_compact(row.get('local_environment', '')) or '未记录'}"
+                f"\n结构状态：{row.get('structure_state', 'original')}；身份：{row.get('structure_id', '未记录')}"
+                f"\n后处理轮次：{row.get('refinement_id') or '无'}；推荐原因：{row.get('selection_reason') or '未记录'}"
+                f"\n模型状态：{row.get('model_status', '未计算')}；数值收敛：{row.get('numerical_converged', '未记录')}"
+                f"\n同轮同模型复合体系相对能：{row.get('relative_model_energy_eV', '未记录')} eV（非吸附能）"
+                f"\n轨迹事件：{_compact(row.get('events')) or '未记录'}"
             )
             if index != self._current_index:
                 self._current_index = index
@@ -3187,7 +3318,7 @@ class AdsorptionApp:
                 self.atom_combo.set("选择原子以定位" if atom_values else "未记录可定位原子")
                 self.atom_text.set("点击结构原子查看 POSCAR 编号和分子内编号。")
                 self._update_comparison()
-                self.preview_title.set(f"#{index + 1:06d} · {Path(str(row.get('file', ''))).name} · {row.get('surface_side', '')}")
+                self.preview_title.set(f"#{row.get('display_id', index + 1)} · {row.get('structure_state', 'original')} · {row.get('surface_side', '')}")
                 if self._preview_after_id is not None:
                     self.root.after_cancel(self._preview_after_id)
                 self._preview_after_id = self.root.after(80, self._load_selected_preview)
@@ -3203,7 +3334,10 @@ class AdsorptionApp:
             surface = self._run_metadata.get("poscar") or self.result.get("camera_surface") or self.result["output"]
             repeat = self._run_metadata.get("repeat") or self.result.get("camera_repeat")
             surface_path = Path(surface).expanduser()
-            if surface_path.is_file():
+            recorded_digest = self._run_metadata.get("input_files", {}).get("poscar", {}).get("sha256")
+            if recorded_digest:
+                surface_key = f"sha256:{recorded_digest}|repeat:{repeat}"
+            elif surface_path.is_file():
                 stat = surface_path.stat()
                 cache_key = str(surface_path.resolve())
                 signature = (stat.st_size, stat.st_mtime_ns)

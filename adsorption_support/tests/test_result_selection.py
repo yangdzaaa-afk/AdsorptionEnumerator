@@ -63,7 +63,8 @@ def test_load_run_rebuilds_paths_after_copy_or_move_and_never_changes_sources(tm
     result, loaded_rows, metadata = load_run(moved)
     assert Path(result["output"]) == moved.resolve()
     assert all(Path(file).parent == moved.resolve() for file in result["files"])
-    assert loaded_rows == rows
+    assert [{key: row[key] for key in rows[0]} for row in loaded_rows] == rows
+    assert all(row["structure_id"] and row["structure_state"] == "original" for row in loaded_rows)
     assert metadata["stats"] == old_metadata["stats"]
     assert metadata["output_files"] == result["files"]
     assert Path(metadata["candidate_ledger"]).parent == moved.resolve()

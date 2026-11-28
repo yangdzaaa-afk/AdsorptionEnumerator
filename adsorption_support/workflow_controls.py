@@ -1,0 +1,86 @@
+"""Small desktop controls for the shared, editable scientific workflow."""
+
+import json
+
+from .backend_config import BackendOptions, load_backend_config
+from .workflow import PRESET_VERSION, STARTUP_NOTICE, recommended_backend
+
+
+def fields(backend=None, *, enabled=False):
+    backend = BackendOptions.from_dict(backend).as_dict()
+    return {"backend_enabled": enabled, "backend_json": json.dumps(backend, ensure_ascii=False),
+            "soap_enabled": backend["postprocess"], "model_enabled": bool(backend["models"]),
+            "secondary_enabled": len(backend["models"]) > 1,
+            "selection_budget": backend["selection_budget"], "relaxation_budget": backend["relaxation_budget"],
+            "model_max_steps": backend["relaxation"].get("max_steps", 50),
+            "adaptive_rounds": backend["adaptive_rounds"], "workflow_preset": PRESET_VERSION if enabled else None,
+            "joint_torsions": False, "experimental_multidentate": False, "torsion_max_evaluations": 80,
+            **{"site_" + name: name in backend["site_backends"] for name in ("native", "voronoi", "catkit")}}
+
+
+def from_values(values):
+    if not values.get("backend_enabled"):
+        return None
+    backend = json.loads(values.get("backend_json") or json.dumps(recommended_backend()))
+    if "site_native" in values:
+        backend["site_backends"] = [name for name in ("native", "voronoi", "catkit") if values.get("site_" + name)]
+    backend["postprocess"] = bool(values.get("soap_enabled", True))
+    if values.get("model_enabled") and not backend["postprocess"]:
+        raise ValueError("模型预弛豫依赖 SOAP 后处理；请启用 SOAP，或同时关闭模型预弛豫。")
+    if values.get("model_enabled") and not backend.get("models"):
+        raise ValueError("请先加载带本地 checkpoint 的模型配置；程序不会在线下载模型。")
+    if not values.get("model_enabled"):
+        backend["models"] = []
+    elif not values.get("secondary_enabled"):
+        backend["models"] = backend["models"][:1]
+    for key in ("selection_budget", "relaxation_budget", "adaptive_rounds"):
+        backend[key] = int(values.get(key, backend[key]))
+    backend["relaxation"]["max_steps"] = int(values.get("model_max_steps", 50))
+    return BackendOptions.from_dict(backend).as_dict()
+
+
+def build(app, parent, row):
+    from tkinter import filedialog, messagebox, ttk
+    box = ttk.LabelFrame(parent, text="推荐流程与参数（可修改）", padding=10)
+    box.grid(row=row, column=0, columnspan=2, sticky="ew", pady=(0, 10))
+    box.columnconfigure(1, weight=1)
+    label = ttk.Label(box, text=STARTUP_NOTICE, wraplength=650, justify="left")
+    label.grid(row=0, column=0, columnspan=2, sticky="ew")
+    label.bind("<Configure>", lambda e: e.widget.configure(wraplength=max(180, e.width)))
+    for index, (key, text) in enumerate((("backend_enabled", "联合位点（原生 + Voronoi + CatKit，可在配置中调整）"),
+                                       ("soap_enabled", "SOAP 多样性选样与推荐"),
+                                       ("model_enabled", "本地模型预弛豫（需加载模型配置）"),
+                                       ("secondary_enabled", "额外模型复核（配置包含多个模型时）"),
+                                       ("joint_torsions", "实验柔性扭转联合拟合")), 1):
+        button = ttk.Checkbutton(box, text=text, variable=app.values[key])
+        button.grid(row=index, column=0, columnspan=2, sticky="w", pady=3)
+        app._editable.append(button)
+        app._entries[key] = button
+    sources = ttk.Frame(box)
+    sources.grid(row=11, column=0, columnspan=2, sticky="w", pady=(6, 0))
+    ttk.Label(sources, text="位点来源：").pack(side="left")
+    for key, text in (("native", "原生周期几何"), ("voronoi", "Voronoi"), ("catkit", "CatKit")):
+        widget = ttk.Checkbutton(sources, text=text, variable=app.values["site_" + key])
+        widget.pack(side="left", padx=4)
+        app._editable.append(widget)
+    for index, (key, title) in enumerate((("selection_budget", "每个中间体最终推荐上限"),
+                                         ("relaxation_budget", "模型预弛豫总起点上限"),
+                                         ("model_max_steps", "每起点模型最大步数（0–50）"),
+                                         ("adaptive_rounds", "反馈补采轮数（0–3，计入总预算）")), 6):
+        app._entry(box, index, key, title, width=10)
+    def load():
+        path = filedialog.askopenfilename(parent=app.root, title="加载离线位点/模型配置", filetypes=(("JSON", "*.json"),))
+        if not path:
+            return
+        try:
+            backend = load_backend_config(path).as_dict()
+            values = fields(backend, enabled=True)
+            values.pop("joint_torsions")
+            app._apply_settings(values)
+            app.status.set("已加载本地后端配置；参数和流程仍可修改，请查看本次生成摘要。")
+        except (OSError, ValueError, TypeError) as error:
+            messagebox.showerror("后端配置未加载", str(error), parent=app.root)
+    button = ttk.Button(box, text="加载位点 / 本地模型配置…", command=load)
+    button.grid(row=10, column=0, columnspan=2, sticky="w", pady=(6, 0))
+    app._editable.append(button)
+    return box

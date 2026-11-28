@@ -87,7 +87,7 @@ def build_preparation(app):
     header = ttk.Frame(frame)
     header.grid(row=0, column=0, sticky="ew", pady=(0, 12))
     header.columnconfigure(0, weight=1)
-    ttk.Label(header, text="导入表面和分子，确认结构后生成候选。", font=("TkDefaultFont", 11)).grid(row=0, column=0, sticky="w")
+    ttk.Label(header, text="导入表面和分子，确认结构后生成候选。参数与流程均可修改。", font=("TkDefaultFont", 11)).grid(row=0, column=0, sticky="w")
     actions = ttk.Frame(header)
     actions.grid(row=1, column=0, sticky="w", pady=(8, 0))
     open_result = ttk.Button(actions, text="打开已有结果", command=app.open_existing)
@@ -106,6 +106,15 @@ def build_preparation(app):
         menu.add_command(label=label, command=callback)
     more.configure(menu=menu)
     app._editable.extend((open_result, example, more))
+    def workflow():
+        app.notebook.select(app.enumeration_tab)
+        app.root.after_idle(lambda: app._reveal_widget(app.workflow_controls))
+    workflow_button = ttk.Button(actions, text="流程与预算…", command=workflow)
+    workflow_button.pack(side="left", padx=6)
+    app._editable.append(workflow_button)
+    from .workflow import STARTUP_NOTICE
+    _wrap(ttk.Label(header, text=STARTUP_NOTICE, wraplength=800, justify="left")).grid(
+        row=2, column=0, sticky="ew", pady=(7, 0))
     app.preparation_task_menu = menu
 
     workspace = ttk.Frame(frame)

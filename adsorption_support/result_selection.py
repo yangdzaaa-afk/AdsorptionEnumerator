@@ -59,6 +59,10 @@ def safe_candidate_path(output, row_file) -> Path:
             raise ValueError(f"候选路径指向结果目录之外：{row_file}")
         if candidate.is_file():
             return candidate
+        if len(path.parts) > 1:
+            # Nested POSCAR files are distinct refinement versions. Never
+            # recover a missing endpoint as another round's same basename.
+            raise FileNotFoundError(f"当前结果目录中找不到候选：{row_file}")
     basename = path.name
     direct = _inside(root, root / basename)
     if direct is not None and direct.is_file():
@@ -107,6 +111,11 @@ def load_run(output) -> tuple[dict, list[dict], dict]:
         if not reader.fieldnames or "file" not in reader.fieldnames:
             raise ValueError(f"manifest.csv 缺少 file 列：{csv_path}")
         rows = [dict(row) for row in reader]
+    for row in rows:
+        if row.get("file"):
+            row["file"] = _portable_key(root, row["file"])
+    from .result_catalog import augment_catalog
+    rows, catalog = augment_catalog(root, rows, metadata)
     files, missing = [], []
     for row in rows:
         if not row.get("file"):
@@ -132,7 +141,7 @@ def load_run(output) -> tuple[dict, list[dict], dict]:
     plot = root / "adsorption_sites.png"
     result = {**reports, "output": str(root), "files": files,
               "stats": metadata.get("stats", {}), "missing_files": missing,
-              "plot": str(plot) if plot.is_file() else None}
+              "plot": str(plot) if plot.is_file() else None, **catalog}
     return result, rows, metadata
 
 
@@ -158,10 +167,35 @@ def save_browser_state(output, checked_files, current_file=None, **extra) -> dic
     checked = list(dict.fromkeys(
         value for item in checked_files if (value := _portable_key(root, item)) is not None
     ))
-    state = {**extra, "schema_version": "adsorption-browser-state-1",
+    state = {**extra, "schema_version": "adsorption-browser-state-2",
+             "saved_utc": datetime.now(timezone.utc).isoformat(),
              "checked_files": checked, "current_file": _portable_key(root, current_file)}
-    _atomic_json(root / "browse_state.json", state)
+    from .result_catalog import structure_id
+    state["checked_structure_ids"] = [structure_id(file) for file in checked]
+    state["current_structure_id"] = structure_id(state["current_file"]) if state["current_file"] else None
+    try:
+        _atomic_json(root / "browse_state.json", state)
+    except PermissionError:
+        path = _personal_state_path(root)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        state["state_storage"] = str(path)
+        _atomic_json(path, state)
     return state
+
+
+def _personal_state_path(root):
+    from .task_store import default_store_path
+    manifest = root / "manifest.csv"
+    digest = hashlib.sha256(manifest.read_bytes() if manifest.is_file() else str(root).encode())
+    try:
+        metadata = json.loads((root / "metadata.json").read_text(encoding="utf-8"))
+        stable = {"input": metadata.get("input"), "seed": metadata.get("seed"),
+                  "input_sha256": {name: item.get("sha256") for name, item in metadata.get("input_files", {}).items()}}
+        digest.update(json.dumps(stable, sort_keys=True).encode())
+    except (OSError, ValueError, AttributeError):
+        pass
+    identity = digest.hexdigest()
+    return default_store_path().parent / "browser-state" / f"{identity}.json"
 
 
 def load_browser_state(output) -> dict:
@@ -170,8 +204,19 @@ def load_browser_state(output) -> dict:
     default = {"schema_version": "adsorption-browser-state-1", "checked_files": [],
                "current_file": None}
     path = root / "browse_state.json"
+    personal = _personal_state_path(root)
+    if path.is_file() and personal.is_file():
+        try:
+            local_time = json.loads(path.read_text(encoding="utf-8")).get("saved_utc", "")
+            personal_time = json.loads(personal.read_text(encoding="utf-8")).get("saved_utc", "")
+            if personal_time > local_time:
+                path = personal
+        except (OSError, ValueError, AttributeError):
+            pass
     if not path.is_file():
-        return default
+        path = personal
+        if not path.is_file():
+            return default
     try:
         state = json.loads(path.read_text(encoding="utf-8"))
         if not isinstance(state, dict) or not isinstance(state.get("checked_files", []), list):
@@ -179,6 +224,10 @@ def load_browser_state(output) -> dict:
         checked = list(dict.fromkeys(
             value for item in state.get("checked_files", []) if (value := _portable_key(root, item)) is not None
         ))
+        if "notes" in state:
+            if not isinstance(state["notes"], dict):
+                raise ValueError("备注必须为字典。")
+            state["notes"] = {_portable_key(root, key): value for key, value in state["notes"].items()}
         return {**default, **state, "checked_files": checked,
                 "current_file": _portable_key(root, state.get("current_file"))}
     except (OSError, TypeError, ValueError) as error:
@@ -240,7 +289,9 @@ def export_selected(output, selected_rows, destination, *, layout="flat") -> dic
             source_key = source.relative_to(root).as_posix()
             records.append({**record, "file": name, "source_file": source_key,
                             "sha256": target_digest})
-            selections.append({"candidate_id": record.get("candidate_id"), "file": name,
+            selections.append({"candidate_id": record.get("candidate_id"),
+                               "structure_id": record.get("structure_id"),
+                               "structure_state": record.get("structure_state", "original"), "file": name,
                                "source_file": source_key, "sha256": target_digest,
                                "manifest_row": record})
             files.append(str(target))

@@ -74,7 +74,7 @@ def test_wizard_generate_browse_select_export_and_reopen_without_display_or_netw
     settings = config(program, tmp_path)
     output = []
     # Menu, surface, molecular identity, region, sampling, final confirmation.
-    answers = iter(["1", "", "", "", "smiles:O", "", "", "y",
+    answers = iter(["4", "1", "", "", "", "smiles:O", "", "", "y",
                     "n", "-", "any", "heavy", "-", "single", "1", "chon", "1", "5000", "1", "n", "", "y"])
     browser_commands = iter(["all", f'export "{tmp_path / "导出目录"}" directories', "q"])
     def read(prompt):

@@ -26,6 +26,7 @@ from .surface_input import inspect_surface, preflight_text, read_surface_structu
 from .task_store import TaskStore, atomic_json, cli_command, default_task_name, reuse_settings
 from .tasks import run_queue
 from .terminal_results import ResultBrowser
+from .workflow import STARTUP_NOTICE, next_output_directory, recommended_backend, recommended_settings, workflow_text
 
 
 class Back(Exception):
@@ -69,6 +70,8 @@ class TerminalApp:
         self.cache = Path(self._temporary.name) / "molecule_cache.json"
         self.slab = self.molecule = None
         self.source = None
+        self._directory_inputs = []
+        self._directory_draft = False
 
     def ask(self, label, default=""):
         value = self.read(f"{label}" + (f" [{default}]" if default != "" else "") + ": ").strip()
@@ -118,13 +121,17 @@ class TerminalApp:
         return molecule, source
 
     def save_draft(self):
-        atomic_json(self.draft_path, {"schema_version": "adsorption-terminal-draft-1", "settings": self.config})
+        atomic_json(self.draft_path, {"schema_version": "adsorption-terminal-draft-2", "settings": self.config,
+                                     "mode": "directory" if self._directory_draft else "detailed",
+                                     "inputs": self._directory_inputs})
 
     def adopt(self, settings):
         """Restore only public generator fields, never old graphical/runtime objects."""
         for key in self.config:
             if key in settings:
                 self.config[key] = deepcopy(settings[key])
+        if "backend" in settings:
+            self.config["backend"] = deepcopy(settings["backend"])
         self.config.update(offline=True, make_plot=False)
         options = SamplingOptions.from_dict(self.config.get("options"))
         options.pipeline = "periodic_contact_v3"
@@ -145,8 +152,8 @@ class TerminalApp:
                 self.write(f"分子 {atom['index']} {atom['element']}：{','.join(atom['roles'])}；"
                            f"普通配位 {'可探索' if atom['sigma_eligible'] else '不适用'}")
 
-    def surface_step(self):
-        raw = self.ask("1/5 基底 POSCAR 路径", self.config["poscar"]).strip("\"'")
+    def surface_step(self, raw=None, *, edit=True):
+        raw = (self.ask("1/5 基底 POSCAR 路径", self.config["poscar"]) if raw is None else raw).strip("\"'")
         path = str(Path(raw).expanduser().resolve())
         slab = read_surface_structure(path)
         if path != self.config["poscar"]:
@@ -164,8 +171,9 @@ class TerminalApp:
         fixed = sum(not any(v) for v in slab.site_properties.get("selective_dynamics", []))
         self.write(f"基底 {slab.composition.reduced_formula}；{len(slab)} 原子；完全固定 {fixed} 个。")
         options["geometry_mode"] = diagnostic["mode"]
-        options["surface_side"] = self.choice("吸附侧", ("top", "bottom", "both"), options["surface_side"])
-        repeat = self.ask("面内扩胞 nx ny", " ".join(map(str, self.config["repeat"][:2])))
+        if edit:
+            options["surface_side"] = self.choice("吸附侧", ("top", "bottom", "both"), options["surface_side"])
+        repeat = self.ask("面内扩胞 nx ny", " ".join(map(str, self.config["repeat"][:2]))) if edit else " ".join(map(str, self.config["repeat"][:2]))
         counts = [int(value) for value in repeat.split()]
         if len(counts) != 2 or min(counts) < 1:
             raise ValueError("面内扩胞需要两个正整数，例如 2 2。")
@@ -173,8 +181,8 @@ class TerminalApp:
         self.slab = slab
         self.write(f"扩胞后 {len(slab) * counts[0] * counts[1]} 原子；选区编号仍对应原始输入。")
 
-    def molecule_step(self):
-        raw = self.ask("2/5 分子（名称/CAS/SMILES/本地文件）", self.config.get("adsorbate", ""))
+    def molecule_step(self, raw=None, *, edit=True):
+        raw = self.ask("2/5 分子（名称/CAS/SMILES/本地文件）", self.config.get("adsorbate", "")) if raw is None else raw
         if raw == "CO":
             answer = self.choice("CO 含义：1 一氧化碳；2 SMILES 甲醇", ("1", "2"), "1")
             raw = "name:CO" if answer == "1" else "smiles:CO"
@@ -206,14 +214,16 @@ class TerminalApp:
         self.write(identity_text(molecule, source, self.formula(molecule)))
         self.write(f"电荷来源 {source['identity']['charge_source']}；"
                    f"多重度来源 {source['identity']['multiplicity_source']}。")
-        options["molecular_charge"] = self.optional_number("分子电荷覆盖", options["molecular_charge"])
-        options["molecular_multiplicity"] = self.optional_number("分子多重度覆盖", options["molecular_multiplicity"])
+        if edit:
+            options["molecular_charge"] = self.optional_number("分子电荷覆盖", options["molecular_charge"])
+            options["molecular_multiplicity"] = self.optional_number("分子多重度覆盖", options["molecular_multiplicity"])
         molecule, source = with_identity(molecule, source, charge=options["molecular_charge"],
                                          multiplicity=options["molecular_multiplicity"])
         prepared, _ = build_conformers(molecule, source.get("smiles"), count=1, seed=self.config["seed"],
                                         optimize=False, preserve_reference=True)
         molecule = prepared[0]
-        self.atom_table(molecule, molecule=True)
+        if edit:
+            self.atom_table(molecule, molecule=True)
         self.write(identity_text(molecule, source, self.formula(molecule)))
         if self.choice("确认使用这个分子", ("y", "n"), "y") != "y":
             raise ValueError("请重新输入分子。")
@@ -278,10 +288,131 @@ class TerminalApp:
         self.write(f"内部构象最多 {options['conformers']}；距离倍率 {options['distance_scales']}；"
                    f"每层最多 {options['budget_per_stratum']}；总起点最多 {options['max_candidates']}。")
         self.write("准确位点/分层数将在枚举后报告；预算不足会明确报错。每轮结果另建目录。")
+        self.write("实际流程：" + workflow_text(self.config))
         self.write("等价 CLI：" + cli_command(self.config, platform="posix"))
         return self.choice("y 开始生成；e 返回修改；s 保存草稿返回", ("y", "e", "s"), "y")
 
+    def workflow_step(self):
+        """Edit actual backend switches, keeping their dependencies explicit."""
+        from .backend_config import BackendOptions, load_backend_config
+        self.write(STARTUP_NOTICE)
+        if self.choice("启用联合位点后端", ("y", "n"), "y" if self.config.get("backend") else "n") == "n":
+            self.config["backend"] = None
+        else:
+            backend = self.config.get("backend") or recommended_backend()
+            path = self.ask("本地后端/模型 JSON 配置路径；- 保留当前", "-")
+            if path != "-":
+                backend = load_backend_config(path.strip("\"'")).as_dict()
+            backend["site_backends"] = self.ask("启用的位点来源 native voronoi catkit（空格分隔）",
+                                                " ".join(backend["site_backends"])).split()
+            backend["postprocess"] = self.choice("启用 SOAP 多样性选样与后处理", ("y", "n"),
+                                                  "y" if backend.get("postprocess", True) else "n") == "y"
+            if not backend["postprocess"]:
+                backend["models"] = []
+            elif backend.get("models"):
+                if self.choice("启用配置中的本地模型预弛豫", ("y", "n"), "y") == "n":
+                    backend["models"] = []
+                elif len(backend["models"]) > 1 and self.choice("启用额外模型复核", ("y", "n"), "y") == "n":
+                    backend["models"] = backend["models"][:1]
+            if backend["postprocess"]:
+                backend["selection_budget"] = self.number("每个中间体最终推荐上限", backend["selection_budget"])
+                backend["descriptor_budget"] = self.number("SOAP 候选池上限", backend["descriptor_budget"])
+            if backend.get("models"):
+                backend["relaxation_budget"] = self.number("模型预弛豫总起点上限", backend["relaxation_budget"])
+                backend["relaxation"]["max_steps"] = self.number("每个起点模型预弛豫最大步数", backend["relaxation"].get("max_steps", 50), minimum=0)
+                backend["adaptive_rounds"] = self.number("反馈补采轮数（0 关闭；计入总预算）", backend["adaptive_rounds"], minimum=0)
+            self.config["backend"] = BackendOptions.from_dict(backend).as_dict()
+        options = self.config["options"]
+        options["joint_torsions"] = self.choice("启用实验柔性扭转联合拟合", ("y", "n"),
+                                                  "y" if options.get("joint_torsions") else "n") == "y"
+        self.config["options"] = asdict(SamplingOptions.from_dict(options))
+        self.write("实际流程：" + workflow_text(self.config))
+
+    def directory_task(self, *, resume=False):
+        """The daily entry: current directory, one/list of molecules, summary."""
+        self.write(f"\n当前目录：{Path.cwd()}")
+        self._directory_draft = True
+        sources = [path for name in ("CONTCAR", "POSCAR") if (path := Path.cwd() / name).is_file()]
+        for index, path in enumerate(sources, 1):
+            try:
+                structure = read_surface_structure(path)
+                detail = f"{len(structure)} 原子；{structure.composition.reduced_formula}；优化收敛：未核实"
+            except (ValueError, OSError) as error:
+                detail = f"读取失败：{error}"
+            self.write(f"{index}. {path.name} — {detail}")
+        raw = self.config["poscar"] if resume else self.ask("选择文件编号，或输入 POSCAR/CONTCAR 路径", "1" if len(sources) == 1 else "")
+        if raw.isdecimal() and 1 <= int(raw) <= len(sources):
+            raw = str(sources[int(raw) - 1])
+        self.surface_step(raw, edit=False)
+        if not resume:
+            self.config = recommended_settings(self.config)
+            self.config["output"] = str(next_output_directory(self.config["poscar"]))
+        inputs = list(self._directory_inputs) if resume else []
+        self._directory_inputs = inputs
+        self.write("中间体一行一个；可输入名称、SMILES、本地库 CAS 或分子文件。空行或 - 结束清单。")
+        while not resume or not inputs:
+            value = self.ask("中间体", self.config.get("adsorbate", "") if not inputs else "")
+            if value in {"", "-"}:
+                break
+            try:
+                self.molecule_step(value, edit=False)
+                inputs.append(self.config["adsorbate"])
+                self.save_draft()
+            except (ValueError, OSError) as error:
+                self.write(f"当前项未加入：{error}；已有清单保留，可以修正重输。")
+        if not inputs:
+            return
+        if len(inputs) > 1:
+            self.config = reuse_settings(self.config, change="molecule", value=inputs[0])
+        while True:
+            options = self.config["options"]
+            self.write(f"\n表面：{self.config['poscar']}\n中间体清单：{inputs}\n"
+                       f"吸附侧：{options['surface_side']}；扩胞：{self.config['repeat']}；"
+                       f"表面区域：{options['surface_region_indices'] or '全表面'}（{options['surface_region_rule']}）\n"
+                       f"构象最多 {options['conformers']}；每层起点 {options['budget_per_stratum']}；"
+                       f"总原始起点上限 {options['max_candidates']} / 中间体\n"
+                       f"实际流程：{workflow_text(self.config)}\n同级输出根目录：{self.config['output']}")
+            action = self.choice("y 生成；1 表面/区域；2 采样参数；3 流程开关/推荐预算；4 输出；s 保存草稿", ("y", "1", "2", "3", "4", "s"), "y")
+            if action == "s":
+                self.save_draft()
+                return
+            if action == "1":
+                self.config["options"]["surface_side"] = self.choice("吸附侧", ("top", "bottom", "both"), options["surface_side"])
+                repeat = self.ask("面内扩胞 nx ny", " ".join(map(str, self.config["repeat"][:2])))
+                counts = [int(value) for value in repeat.split()]
+                if len(counts) != 2 or min(counts) < 1:
+                    raise ValueError("面内扩胞需要两个正整数。")
+                self.config["repeat"] = [*counts, 1]
+                self.region_step()
+                if len(inputs) > 1:
+                    self.write("批量任务的分子专属锚点与电子态覆盖逐项重置；表面选区保留。")
+            elif action == "2":
+                self.sampling_step()
+            elif action == "3":
+                self.workflow_step()
+            elif action == "4":
+                self.config["output"] = str(Path(self.ask("输出根目录", self.config["output"])).expanduser().resolve())
+            else:
+                self.config["options"] = asdict(SamplingOptions.from_dict(self.config["options"]))
+                from .workflow import validate_runtime
+                try:
+                    validate_runtime(self.config)
+                except ValueError as error:
+                    self.write(str(error))
+                    continue
+                self.write("等价 CLI：" + cli_command(self.config, platform="posix"))
+                if len(inputs) > 1:
+                    self.execute(deepcopy(self.config), inputs=inputs)
+                    self.write("各子任务结果目录已列出；可在主页打开继续筛选。")
+                else:
+                    self.config["adsorbate"] = inputs[0]
+                    result = self.execute(deepcopy(self.config))
+                    if result and (Path(result["output"]) / "manifest.csv").is_file():
+                        self.browse(result["output"])
+                return
+
     def wizard(self):
+        self._directory_draft = False
         self.write("\n分步设置；回车保留当前值，/back 返回上一步，/cancel 保存草稿返回主页。")
         steps = [self.surface_step, self.molecule_step, self.region_step, self.sampling_step, self.summary_step]
         position = 0
@@ -352,9 +483,23 @@ class TerminalApp:
         return result
 
     def browse(self, path):
-        browser = ResultBrowser(path, read=self.read, write=self.write)
+        browser = ResultBrowser(path, read=self.read, write=self.write, refine_callback=self.refine)
         self.store.remember_run(path, settings=browser.metadata.get("effective_config", self.config))
         browser.run()
+
+    def refine(self, path, backend):
+        from .refinement import refine_result
+        cancel = threading.Event()
+        handlers = {}
+        if threading.current_thread() is threading.main_thread():
+            for name in (signal.SIGINT, signal.SIGTERM):
+                handlers[name] = signal.signal(name, lambda *_: cancel.set())
+        try:
+            self.write("新一轮后处理中；Ctrl+C 停止并保留已写结果。")
+            return refine_result(path, backend, cancel_event=cancel, log=self.write)
+        finally:
+            for name, handler in handlers.items():
+                signal.signal(name, handler)
 
     def recent(self):
         tasks = self.store.load()["recent_tasks"]
@@ -442,31 +587,40 @@ class TerminalApp:
 
     def run(self):
         self.write("AdsorptionEnumerator · 离线终端版\n无图形显示即可运行；不连接网络。")
+        self.write(STARTUP_NOTICE)
         try:
             while True:
-                self.write("\n1 新建任务   2 批量中间体   3 打开已有结果\n"
-                           "4 最近任务/复用设置   5 继续设置草稿   6 预设/本地物种库\n"
-                           "7 小型离线示例   0 退出")
+                self.write("\n1 用当前目录的表面生成（一个或一批中间体）\n"
+                           "2 打开已有结果 / 继续筛选\n3 最近任务 / 沿用设置\n4 更多设置、草稿与示例\n0 退出")
                 try:
-                    action = self.choice("选择", tuple("01234567"), "1")
+                    action = self.choice("选择", tuple("01234"), "1")
                     if action == "0":
                         return 0
-                    if action in {"1", "2"}:
-                        self.new_task(batch=action == "2")
-                    elif action == "3":
+                    if action == "1":
+                        self.directory_task()
+                    elif action == "2":
                         self.browse(self.ask("结果目录（包含 metadata.json 和 manifest.csv）").strip("\"'"))
-                    elif action == "4":
+                    elif action == "3":
                         self.recent()
-                    elif action == "5":
-                        draft = json.loads(self.draft_path.read_text(encoding="utf-8"))
-                        self.adopt(draft["settings"])
-                        self.new_task()
-                    elif action == "6":
-                        self.settings_menu()
                     else:
-                        self.example()
+                        detail = self.choice("1 详细分步；2 详细批量；3 草稿；4 预设/本地库；5 示例；0 返回", tuple("012345"), "0")
+                        if detail in {"1", "2"}:
+                            self.new_task(batch=detail == "2")
+                        elif detail == "3":
+                            draft = json.loads(self.draft_path.read_text(encoding="utf-8"))
+                            self.adopt(draft["settings"])
+                            if draft.get("mode") == "directory" and draft.get("inputs"):
+                                self._directory_inputs = list(draft["inputs"])
+                                self.directory_task(resume=True)
+                            else:
+                                self.new_task()
+                        elif detail == "4":
+                            self.settings_menu()
+                        elif detail == "5":
+                            self.example()
                 except (Back, Cancel):
-                    self.write("已返回主页。")
+                    self.save_draft()
+                    self.write("设置与已确认的中间体清单已保存，返回主页。")
                 except (ValueError, OSError, KeyError, TypeError) as error:
                     self.write(f"操作未完成：{error}；设置和已有结果保留，可修改后重试。")
         except (EOFError, KeyboardInterrupt):

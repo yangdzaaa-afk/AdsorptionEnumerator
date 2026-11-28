@@ -48,6 +48,7 @@ class SamplingOptions:
     joint_torsions: bool = False
     experimental_multidentate: bool = False
     torsion_max_evaluations: int = 80
+    workflow_preset: str | None = None
 
     @classmethod
     def from_dict(cls, data=None, height=2.0):
@@ -55,6 +56,8 @@ class SamplingOptions:
         if values.get("heights") is None:
             values["heights"] = (height,)
         result = cls(**values)
+        if result.workflow_preset is not None and (not isinstance(result.workflow_preset, str) or not result.workflow_preset.strip()):
+            raise ValueError("workflow_preset 必须为非空版本名称，或留空。")
         for name in ("joint_torsions", "experimental_multidentate"):
             if not isinstance(getattr(result, name), bool):
                 raise ValueError(f"{name} 必须为布尔值。")

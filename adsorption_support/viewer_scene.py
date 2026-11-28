@@ -270,7 +270,7 @@ def _expected_surface_contacts(record, structure, adsorbate_indices, frame):
             "i": i, "j": j,
             "distance": float(np.linalg.norm(structure[i].coords - endpoint)),
             "image": image.tolist(), "j_coords": (endpoint @ frame).tolist(),
-            "source": "expected_contact", "confirmed": False,
+            "source": "geometric_inferred" if record.get("structure_state") == "pre_relaxed" else "expected_contact", "confirmed": False,
             "contact_class": edge.get("contact_class", "unspecified"),
             "contact_type": edge.get("contact_type", "unspecified"),
             "target_distance": edge.get("target_distance"),
@@ -398,7 +398,7 @@ def build_scene(poscar_path: Path, metadata_path: Path | None = None, *, candida
         bonds = [{**bond, "source": bond_source} for bond in bonds]
     if candidate is not None and "expected_contacts" in candidate:
         contacts = _expected_surface_contacts(candidate, structure, adsorbate_indices, frame)
-        contact_source = "expected_contact"
+        contact_source = "geometric_inferred" if candidate.get("structure_state") == "pre_relaxed" else "expected_contact"
     else:
         contacts = _surface_contacts(structure, adsorbate_indices, radii, frame)
         contact_source = "geometric_inferred"

@@ -90,6 +90,14 @@ def test_generation_integrates_joint_sites_and_soap_preserving_original_poscars(
     assert reopened["status"] == "completed", reopened.get("error")
 
 
+def test_disabling_postprocess_preserves_joint_sites_without_soap_or_refinement(program, tmp_path, slab):
+    result = small_run(program, tmp_path, slab, backend={"site_backends": ["native"], "postprocess": False})
+    assert result["files"] and "backend" not in result
+    meta = json.loads(Path(result["metadata"]).read_text())
+    assert "backend_refinement" not in meta
+    assert meta["site_backends"]["requested"] == ["native"]
+
+
 class Harmonic(Calculator):
     implemented_properties = ["energy", "forces"]
     model_info = {"name": "nonphysical-test", "scope": "mechanics", "qualified": False}
@@ -122,6 +130,17 @@ def test_pre_relaxation_records_actual_contacts_trajectory_and_fixed_substrate(p
         np.testing.assert_allclose(trajectory["slab_coords"], slab.cart_coords)
         assert "actual_contacts" in item
         assert item["metrics"]["nearest_pair"]["distance"] > 0
+    from adsorption_support.result_selection import load_run
+    from adsorption_support.result_catalog import view_rows
+    from adsorption_support.viewer_scene import build_scene
+    reopened, rows, _ = load_run(result["output"])
+    endpoints = view_rows(rows, "endpoints")
+    assert endpoints
+    for row in endpoints:
+        scene = build_scene(Path(result["output"]) / row["file"], Path(result["metadata"]), candidate=row)
+        assert scene["contact_source"] == "geometric_inferred"
+        assert len(scene["contacts"]) == len(row["expected_contacts"])
+    assert reopened["active_refinement"] == root.name
 
 
 def test_model_feedback_respects_total_budget_and_keeps_parent_lineage(program, tmp_path, slab):

@@ -187,7 +187,7 @@ def cli_argv(settings, *, script=None, python=None):
     scalar = ("height", "seed", "conformers", "anchors", "conformer_rmsd", "energy_window", "dedup_tol",
               "similarity_tol", "collision_scale", "max_candidates", "pipeline", "free_orientations",
               "off_symmetry", "max_denticity", "budget_per_stratum", "surface_side", "geometry_mode",
-              "molecular_charge", "molecular_multiplicity", "surface_region_rule", "chemistry_policy", "torsion_max_evaluations")
+              "molecular_charge", "molecular_multiplicity", "surface_region_rule", "chemistry_policy", "torsion_max_evaluations", "workflow_preset")
     mappings.update((key, "--" + key.replace("_", "-")) for key in scalar)
     for key, flag in mappings.items():
         value = values.get(key)
@@ -210,8 +210,12 @@ def cli_argv(settings, *, script=None, python=None):
     for key, flag in (("optimize", "--no-opt"), ("make_plot", "--no-plot"), ("reference_geometry", "--resample-reference")):
         if values.get(key, True) is False:
             argv.append(flag)
-    if settings.get("backend") is not None:
-        argv.extend(("--backend-json", json.dumps(settings["backend"], ensure_ascii=False)))
+    backend = settings.get("backend")
+    if "backend_enabled" in values:
+        from .workflow_controls import from_values
+        backend = from_values(values)
+    if backend is not None:
+        argv.extend(("--backend-json", json.dumps(backend, ensure_ascii=False)))
     return argv
 
 

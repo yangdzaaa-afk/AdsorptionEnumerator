@@ -238,6 +238,9 @@ def refine_result(run, options=None, *, cancel_event=None, log=None, calculator_
                         endpoint.update(state="pre_relaxed", numerical_converged=relaxed["numerical_converged"])
                         item["geometry_reason"] = endpoint["endpoint_geometry_reason"]
                         item["actual_contacts"] = endpoint["expected_contacts"]
+                        item["surface_atoms"] = endpoint["surface_atoms"]
+                        item["binding_mode"] = endpoint["binding_mode"]
+                        item["surface_side"] = endpoint.get("surface_side")
                         item["metrics"] = endpoint["endpoint_metrics"]
                         identity_events = {e["event"] for e in relaxed["events"]} & {"internal_dissociation", "hydrogen_transfer", "desorption_trend"}
                         item["identity_events"] = sorted(identity_events)

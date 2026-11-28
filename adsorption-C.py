@@ -602,6 +602,7 @@ def parser() -> argparse.ArgumentParser:
     p.add_argument("--no-opt", action="store_true", help="不优化孤立分子的内部构象")
     p.add_argument("--no-plot", action="store_true")
     p.add_argument("--conformers", type=int, default=12, help="ETKDG 内部构象采样数")
+    p.add_argument("--workflow-preset", help="记录交互方案版本；实际参数仍由本次命令指定")
     p.add_argument("--anchors", default="heavy", help="heavy / all / 分子原子索引，例如 1,3")
     p.add_argument("--chemistry-policy", choices=("chon", "geometry"), default="chon",
                    help="chon：离线分析完整 CHON 分子的常规配位；geometry：保留全部几何假设")
@@ -692,7 +693,7 @@ def cli_settings(args):
                             "off_symmetry", "max_denticity", "budget_per_stratum", "surface_side", "geometry_mode",
                             "energy_prune", "molecular_charge", "molecular_multiplicity", "surface_region_indices",
                             "surface_region_rule", "binding_kinds", "required_anchor_indices", "joint_torsions",
-                            "experimental_multidentate", "torsion_max_evaluations")}}}
+                            "experimental_multidentate", "torsion_max_evaluations", "workflow_preset")}}}
     if args.backend_json:
         settings["backend"] = json.loads(args.backend_json)
     elif args.backend_config:
