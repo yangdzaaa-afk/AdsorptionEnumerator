@@ -1,0 +1,205 @@
+"""Local interface SOAP selection; exact equivalence remains coordinate based."""
+
+from __future__ import annotations
+
+from collections import Counter, defaultdict, deque
+import hashlib
+import heapq
+import json
+
+from ase import Atoms
+import numpy as np
+from scipy.optimize import linear_sum_assignment
+
+
+DESCRIPTOR_VERSION = "interface-soap-1.0"
+
+
+def contact_class(record):
+    """Coarse decision stratum, without noisy distance or arbitrary atom ids."""
+    contacts = record.get("expected_contacts", [])
+    elements = sorted(Counter(str(a.get("element", "unknown")) for a in record.get("surface_atoms", [])).items())
+    return json.dumps([record.get("surface_side", "top"), record.get("binding_mode", "unknown"),
+                       record.get("budget_group", "unrecorded"), elements,
+                       sorted(Counter(edge.get("contact_class", "chemical") for edge in contacts).items())],
+                      sort_keys=True)
+
+
+def interface_features(slab, molecule_symbols, candidates, *, r_cut=5., n_max=6, l_max=4, sigma=.5,
+                       cancel_event=None):
+    """SOAP at each adsorbate and its contacted substrate atoms.
+
+    Adsorbate and surface-center roles are separate, species-resolved sets.
+    Matching whole sets retains flexible shape differences which a global
+    slab average would dilute. Handedness/topology still require exact checks.
+    """
+    try:
+        from dscribe.descriptors import SOAP
+    except ImportError as error:
+        raise ValueError("联合后端需要 DScribe：请离线安装 requirements-backend.txt。") from error
+    substrate = [site.specie.symbol for site in slab]
+    symbols = substrate + list(molecule_symbols)
+    elements = sorted(set(symbols))
+    soap = SOAP(species=elements, periodic=True, average="off", sparse=False,
+                r_cut=r_cut, n_max=n_max, l_max=l_max, sigma=sigma)
+    features = []
+    for candidate in candidates:
+        if cancel_event is not None and cancel_event.is_set():
+            raise InterruptedError("SOAP 结构描述已取消。")
+        substrate_coords = candidate.get("slab_coords", slab.cart_coords)
+        positions = np.vstack((substrate_coords, candidate["coords"]))
+        if positions.shape != (len(symbols), 3) or not np.isfinite(positions).all():
+            raise ValueError("SOAP 输入必须保持原子身份与有限坐标。")
+        # Slab images in a/b only. A too-small vacuum must never inject an
+        # artificial neighbouring slab into an interface descriptor.
+        atoms = Atoms(symbols, positions=positions, cell=slab.lattice.matrix, pbc=(True, True, False))
+        surface = sorted({int(edge["surface_index"]) for edge in candidate.get("expected_contacts", [])})
+        centers = list(range(len(slab), len(symbols))) + surface
+        vectors = np.asarray(soap.create(atoms, centers=centers), dtype=float)
+        if not np.isfinite(vectors).all():
+            raise ValueError("SOAP 返回非有限描述符。")
+        lengths = np.linalg.norm(vectors, axis=1)
+        vectors /= np.maximum(lengths[:, None], 1e-15)
+        labels = [("adsorbate", symbol) for symbol in molecule_symbols] + [("surface", substrate[i]) for i in surface]
+        features.append({"vectors": vectors, "labels": labels})
+    return features, {"version": DESCRIPTOR_VERSION, "implementation": "DScribe.SOAP",
+                      "r_cut": r_cut, "n_max": n_max, "l_max": l_max, "sigma": sigma,
+                      "species": elements, "periodic_axes": [True, True, False],
+                      "centers": "all_adsorbate_atoms_and_contacted_surface_atoms",
+                      "comparison": "species_and_role_constrained_assignment",
+                      "strict_equivalence": False}
+
+
+def soap_distance(first, second):
+    labels = sorted(set(first["labels"]) | set(second["labels"]))
+    total, count = 0., 0
+    for label in labels:
+        left = np.array([i for i, value in enumerate(first["labels"]) if value == label], dtype=int)
+        right = np.array([i for i, value in enumerate(second["labels"]) if value == label], dtype=int)
+        if len(left) != len(right):
+            return 2.
+        if not len(left):
+            continue
+        kernel = np.clip(first["vectors"][left] @ second["vectors"][right].T, -1., 1.)
+        costs = np.maximum(0., 2. - 2. * kernel)
+        rows, cols = linear_sum_assignment(costs)
+        total += float(costs[rows, cols].sum())
+        count += len(rows)
+    return float(np.sqrt(total / max(count, 1)))
+
+
+def select_diverse(candidates, features, budget, *, priorities=None):
+    """Cover contact strata, then greedy farthest point; never delete members."""
+    if len(candidates) != len(features):
+        raise ValueError("SOAP 描述符与候选数不一致。")
+    if isinstance(budget, bool) or int(budget) != budget or budget < 1:
+        raise ValueError("结构选样预算必须为正整数。")
+    if not candidates:
+        return {"indices": [], "uncovered_classes": [], "reasons": {}}
+    classes = [contact_class(row) for row in candidates]
+    priorities = list(priorities) if priorities is not None else [None] * len(candidates)
+    if len(priorities) != len(candidates):
+        raise ValueError("优先级数量与候选不一致。")
+    def rank(i):
+        energy = priorities[i]
+        return (energy is None or not np.isfinite(energy),
+                float(energy) if energy is not None and np.isfinite(energy) else 0.,
+                int(candidates[i].get("candidate_id", i)))
+    groups = defaultdict(list)
+    for i, key in enumerate(classes):
+        groups[key].append(i)
+    representatives = [min(indices, key=rank) for indices in groups.values()]
+    representatives.sort(key=rank)
+    selected = representatives[:int(budget)]
+    reasons = {i: "lowest_available_priority_in_contact_class" for i in selected}
+    minimum = np.full(len(candidates), np.inf)
+    def update(index):
+        for j in range(len(candidates)):
+            minimum[j] = min(minimum[j], soap_distance(features[index], features[j]))
+        minimum[selected] = -1
+    for i in selected:
+        update(i)
+    while len(selected) < min(int(budget), len(candidates)):
+        i = min((j for j in range(len(candidates)) if j not in reasons), key=lambda j: (-minimum[j], rank(j)))
+        selected.append(i)
+        reasons[i] = "SOAP_farthest_point_within_retained_candidates"
+        update(i)
+    covered = {classes[i] for i in selected}
+    return {"indices": selected, "reasons": reasons,
+            "uncovered_classes": sorted(set(classes) - covered),
+            "member_policy": "all_candidates_retained; selection_is_not_strict_deduplication"}
+
+
+def descriptor_shortlist(candidates, budget):
+    """Bound expensive SOAP work by contact/conformer strata and spread order."""
+    groups = defaultdict(list)
+    for i, row in enumerate(candidates):
+        groups[(contact_class(row), row.get("conformer_id"))].append(i)
+    streams = deque()
+    for key, indices in sorted(groups.items(), key=lambda pair: repr(pair[0])):
+        # Breadth-first interval bisection covers the beginning, middle and
+        # end of deterministic pose streams before neighbouring orientations.
+        queue, spread = deque([(0, len(indices))]), []
+        while queue:
+            start, stop = queue.popleft()
+            if start >= stop:
+                continue
+            middle = (start + stop) // 2
+            spread.append(indices[middle])
+            queue.extend(((start, middle), (middle + 1, stop)))
+        streams.append(deque(spread))
+    chosen = []
+    while streams and len(chosen) < budget:
+        stream = streams.popleft()
+        chosen.append(stream.popleft())
+        if stream:
+            streams.append(stream)
+    covered = {(contact_class(candidates[i]), candidates[i].get("conformer_id")) for i in chosen}
+    return chosen, {"method": "contact_conformer_round_robin_and_interval_spread",
+                    "source_count": len(candidates), "descriptor_count": len(chosen),
+                    "uncovered_strata": [repr(key) for key in groups if key not in covered],
+                    "candidate_files_deleted": False}
+
+
+def shortlist_ledger(path, budget, *, seed=61453, cancel_event=None):
+    """Two streaming passes; at most budget full coordinate records in RAM."""
+    counts, total, maximum_id = Counter(), 0, 0
+    def accepted():
+        with path.open(encoding="utf-8") as handle:
+            for line in handle:
+                if cancel_event is not None and cancel_event.is_set():
+                    raise InterruptedError("候选台账读取已取消。")
+                row = json.loads(line)
+                if row.get("file") and row.get("reason") is None:
+                    yield row
+    def group(row):
+        key = json.dumps([contact_class(row), row.get("conformer_id")], sort_keys=True)
+        return hashlib.sha256(key.encode()).hexdigest()
+    for row in accepted():
+        counts[group(row)] += 1
+        total += 1
+        maximum_id = max(maximum_id, int(row["candidate_id"]))
+    capacities = dict.fromkeys(counts, 0)
+    queue = deque(sorted(counts))
+    for _ in range(min(int(budget), total)):
+        key = queue.popleft()
+        capacities[key] += 1
+        if capacities[key] < counts[key]:
+            queue.append(key)
+    heaps = defaultdict(list)
+    for row in accepted():
+        key = group(row)
+        if not capacities[key]:
+            continue
+        priority = int.from_bytes(hashlib.sha256(f"{seed}:{row['candidate_id']}".encode()).digest(), "big")
+        entry = (-priority, int(row["candidate_id"]), row)
+        heap = heaps[key]
+        if len(heap) < capacities[key]:
+            heapq.heappush(heap, entry)
+        elif entry[:2] > heap[0][:2]:
+            heapq.heapreplace(heap, entry)
+    rows = sorted((item[2] for heap in heaps.values() for item in heap), key=lambda row: row["candidate_id"])
+    return rows, {"method": "streaming_contact_conformer_strata_seeded_reservoir",
+                  "source_count": total, "descriptor_count": len(rows), "maximum_candidate_id": maximum_id,
+                  "stratum_count": len(counts), "uncovered_stratum_count": sum(not n for n in capacities.values()),
+                  "coordinate_record_memory_bound": int(budget), "seed": int(seed), "candidate_files_deleted": False}

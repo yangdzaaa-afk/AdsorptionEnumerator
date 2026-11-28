@@ -19,6 +19,7 @@ from ase.data import atomic_numbers, covalent_radii
 from ase.geometry import find_mic
 from ase.optimize import BFGS, FIRE
 import numpy as np
+from scipy.stats import rankdata
 
 
 def _model_info(model_info):
@@ -43,11 +44,15 @@ def _system(slab, coords, symbols, calculator):
         raise ValueError("adsorbate coordinates must be finite N×3 coordinates matching symbols")
     if not len(slab) or not slab.is_ordered:
         raise ValueError("slab must be nonempty and ordered")
-    return Atoms(
+    atoms = Atoms(
         [site.specie.symbol for site in slab] + list(symbols),
         positions=np.vstack((slab.cart_coords, coords)),
         cell=slab.lattice.matrix, pbc=True, calculator=calculator,
     )
+    flags = slab.site_properties.get("selective_dynamics")
+    tags = [0 if flags is not None and flags[i] is not None and not any(flags[i]) else 1 for i in range(len(slab))]
+    atoms.set_tags(tags + [2] * len(symbols))
+    return atoms
 
 
 def _energy_and_force(atoms, require_force=True):
@@ -292,7 +297,7 @@ def detect_trajectory_events(
 def pre_relax(
     slab, adsorbate_coords, symbols, calculator, *, model_info,
     optimizer="FIRE", max_steps=50, fmax=0.1, maxstep=0.1,
-    internal_bonds=None, initial_contacts=None, event_persistence=2,
+    internal_bonds=None, initial_contacts=None, event_persistence=2, cancel_event=None,
 ):
     """Run a bounded ASE rigid-cell pre-relaxation and preserve atom mapping.
 
@@ -324,6 +329,8 @@ def pre_relax(
     trajectory = []
 
     def snapshot():
+        if cancel_event is not None and cancel_event.is_set():
+            raise InterruptedError("预弛豫已取消，保留已有轨迹。")
         step = int(dynamics.get_number_of_steps())
         if trajectory and trajectory[-1]["step"] == step:
             return
@@ -333,10 +340,13 @@ def pre_relax(
 
     error = None
     converged = False
+    cancelled = False
     try:
         snapshot()
         dynamics.attach(snapshot, interval=1)
         converged = bool(dynamics.run(fmax=fmax, steps=max_steps))
+    except InterruptedError:
+        cancelled = True
     except Exception as failure:
         error = f"{type(failure).__name__}: {failure}"
     mapped_bonds = None if internal_bonds is None else [
@@ -351,7 +361,7 @@ def pre_relax(
         cell=atoms.cell.array, pbc=atoms.pbc, persistence=event_persistence,
     )
     return {
-        "method": optimizer, "status": "failed" if error else "converged" if converged else "step_limit",
+        "method": optimizer, "status": "cancelled" if cancelled else "failed" if error else "converged" if converged else "step_limit",
         "error": error, "numerical_converged": converged, "max_steps": max_steps,
         "steps": int(dynamics.get_number_of_steps()), "fmax_target_eV_per_angstrom": float(fmax),
         "final_max_force_eV_per_angstrom": trajectory[-1]["max_force_eV_per_angstrom"] if trajectory else None,
@@ -424,3 +434,52 @@ def stratified_representatives(candidates, budget, *, seed=61453, bypass_fractio
             "uncovered_strata": [key for key in ordered if key not in covered],
             "energy_ranking_used": qualified, "input_candidates_modified": False,
             "scientific_result_qualified": False}
+
+
+def compare_model_rankings(evaluations, *, tie_tolerance_eV=1e-4):
+    """Compare same-geometry candidates using within-model relative ranks.
+
+    Input is a list of model tables with candidate_id / energy_eV / status.
+    Common evaluated ids only; missing/failed cases remain explicit. Model
+    offsets never mix, and rank disagreement is not calibrated uncertainty.
+    """
+    if tie_tolerance_eV < 0 or not math.isfinite(tie_tolerance_eV):
+        raise ValueError("rank tie tolerance must be finite and nonnegative")
+    tables = []
+    for rows in evaluations:
+        table = {}
+        for row in rows:
+            energy = row.get("energy_eV")
+            if row.get("status", "evaluated") != "evaluated" or energy is None or not math.isfinite(energy):
+                continue
+            identifier = row["candidate_id"]
+            if identifier in table:
+                raise ValueError("duplicate candidate id in model ranking table")
+            table[identifier] = float(energy)
+        tables.append(table)
+    common = sorted(set.intersection(*(set(table) for table in tables))) if tables else []
+    union = set.union(*(set(table) for table in tables)) if tables else set()
+    ranks, relative = [], []
+    for table in tables:
+        values = np.array([table[i] for i in common])
+        if not len(values):
+            continue
+        relative.append(values - values.min())
+        order = np.argsort(values, kind="stable")
+        labels = np.zeros(len(values), dtype=int)
+        group, first = 0, values[order[0]]
+        for i in order:
+            if values[i] - first > tie_tolerance_eV:
+                group += 1
+                first = values[i]
+            labels[i] = group
+        ranks.append((rankdata(labels, method="average") - 1) / max(1, len(values) - 1))
+    rows = [{"candidate_id": identifier, "relative_energies_eV": [float(value[i]) for value in relative],
+             "normalized_ranks": [float(value[i]) for value in ranks],
+             "consensus_rank": float(np.mean([value[i] for value in ranks])),
+             "rank_span": float(np.ptp([value[i] for value in ranks]))}
+            for i, identifier in enumerate(common)]
+    return {"candidates": rows, "incomplete_candidate_ids": sorted(union - set(common)),
+            "model_count": len(tables), "status": "complete" if common and union == set(common) else "partial",
+            "comparison": "same_geometry_and_composition; within_model_relative_ranks_only",
+            "calibrated_uncertainty": False, "tie_tolerance_eV": tie_tolerance_eV}

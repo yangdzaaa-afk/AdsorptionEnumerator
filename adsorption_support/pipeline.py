@@ -150,9 +150,11 @@ def _cancelled_preparation(output, source, sampling):
 
 def generate_periodic(poscar, adsorbate, output, *, sampling, site_types, repeat,
                       offline, seed, optimize, make_plot, log, cancel_event,
-                      progress, resolver, formula, plotter):
+                      progress, resolver, formula, plotter, backend=None):
     say = log or print
     stage = "读取结构"
+    scientific_version = ("periodic-contact-joint-3.6.0" if backend is not None or sampling.joint_torsions
+                          or sampling.experimental_multidentate else SCIENTIFIC_DEFAULTS_VERSION)
 
     def report_stage(name, *, done=0, total=None, counts=None):
         nonlocal stage
@@ -219,11 +221,13 @@ def generate_periodic(poscar, adsorbate, output, *, sampling, site_types, repeat
         "make_plot": bool(make_plot),
         "options": asdict(sampling),
     }
+    if backend is not None:
+        effective_config["backend"] = backend.as_dict()
     source = {**source, "surface_preflight": surface_preflight,
               **_generation_provenance(poscar, source, effective_config)}
     if cancel_event is not None and cancel_event.is_set():
         return _cancelled_preparation(output, source, sampling)
-    say(f"算法 {SCIENTIFIC_DEFAULTS_VERSION}：周期几何候选＋按结合方式分层采样。")
+    say(f"算法 {scientific_version}：周期几何候选＋按结合方式分层采样。")
     say(identity_text(molecule, source, formula(molecule)))
     say(f"分子：{formula(molecule)}，{len(molecule)} 个原子；正在准备内部构象和分子图。")
     conformers, conformer_info = build_conformers(
@@ -236,7 +240,16 @@ def generate_periodic(poscar, adsorbate, output, *, sampling, site_types, repeat
     say(f"保留 {len(conformers)} 个内部构象；开始识别周期位点及局部接近方向。")
     report_stage("识别位点")
     try:
-        sites = enumerate_periodic_sites(slab, selected, off_symmetry=sampling.off_symmetry,
+        site_backend_info = None
+        if backend is not None:
+            from .site_backends import enumerate_joint_sites
+            sites, site_backend_info = enumerate_joint_sites(
+                slab, selected, off_symmetry=sampling.off_symmetry, seed=seed,
+                side=sampling.surface_side, cancel_event=cancel_event,
+                backends=backend.site_backends, catkit_python=backend.catkit_python,
+                catkit_path=backend.catkit_path, max_image_extent=backend.max_image_extent)
+        else:
+            sites = enumerate_periodic_sites(slab, selected, off_symmetry=sampling.off_symmetry,
                                          seed=seed, side=sampling.surface_side,
                                          cancel_event=cancel_event)
     except InterruptedError:
@@ -369,6 +382,7 @@ def generate_periodic(poscar, adsorbate, output, *, sampling, site_types, repeat
                 record = {
                     "candidate_id": cid, "sampled_id": sampled_id,
                     "site_type": site["site_type"], "site_index": site["site_index"],
+                    "site_sources": site.get("sources", ["native"]),
                     "surface_side": site.get("side", sampling.surface_side),
                     "binding_mode": binding_mode,
                     "contact_pattern": variant["mode"].get("contact_pattern", variant["mode"]["kind"]),
@@ -381,6 +395,7 @@ def generate_periodic(poscar, adsorbate, output, *, sampling, site_types, repeat
                     "azimuth": variant.get("azimuth"), "tilt": variant.get("tilt"),
                     "roll": variant.get("roll"),
                     "orientation": variant.get("orientation"),
+                    "torsion_fit": variant.get("torsion_fit"),
                     "height": float(np.dot(np.asarray(coords)[list(anchors) if anchors else np.arange(len(coords))].mean(axis=0)
                                              - np.asarray(site["coordinate"]), variant["normal"])),
                     "distance_scale": variant.get("distance_scale"),
@@ -476,7 +491,7 @@ def generate_periodic(poscar, adsorbate, output, *, sampling, site_types, repeat
         plotter(slab, sites, plot_path, f"{label}: {len(sites)} sites; {len(files)} initial poses")
     metadata = {
         **source, "schema_version": "adsorption-enumerator-3.2",
-        "scientific_defaults_version": SCIENTIFIC_DEFAULTS_VERSION,
+        "scientific_defaults_version": scientific_version,
         "formula": formula(molecule), "poscar": str(poscar), "seed": seed,
         "molecular_charge": source["identity"]["molecular_charge"],
         "molecular_spin_multiplicity": source["identity"]["spin_multiplicity"],
@@ -492,6 +507,7 @@ def generate_periodic(poscar, adsorbate, output, *, sampling, site_types, repeat
                            "free_mode_basis": "reference_site_endpoints_when_no_expected_contacts"},
         "input_cell_basis_transform": input_basis_transform.tolist(),
         "site_counts": counts,
+        "site_backends": site_backend_info,
         "sites": [{key: value for key, value in site.items() if key != "exposed_surface_indices"} for site in sites],
         "exposed_surface_indices": {side: sorted({index for site in sites if site.get("side") == side
                                                   for index in site.get("exposed_surface_indices", [])})
@@ -504,7 +520,9 @@ def generate_periodic(poscar, adsorbate, output, *, sampling, site_types, repeat
                            "surface_state_basis": "geometric_candidates_not_electronic_states",
                            "energy_prediction": False},
         "sampling_coverage": coverage,
-        "sampling_scope": "Finite geometry proposals; local exposed slab patches; atomic/pair/pi/ring/whole-molecule modes; rigid contact placement; no exhaustive continuous search.",
+        "sampling_scope": ("Finite geometry proposals; local exposed slab patches; atomic/pair/pi/ring/whole-molecule modes; no exhaustive continuous search. "
+                           + ("Experimental three-anchor mappings enabled, including 2+1. " if sampling.experimental_multidentate else "")
+                           + ("Bounded rigid/torsion joint contact fitting. " if sampling.joint_torsions else "Rigid contact placement. ")),
         "coverage_note": "Per-stratum budget limits sampled poses; observed site counts and generator exhaustion are recorded. No claim that all orientations or conformations were enumerated.",
         "screening_policy": "Expected empirical contact deviations flagged; extreme interface overlap rejected even for intended contacts; no global z-plane rejection; bounded rigid repair; numerical coincidence rejected.",
         "extreme_overlap_radius_fraction": EXTREME_OVERLAP_RADIUS_FRACTION,
@@ -535,5 +553,10 @@ def generate_periodic(poscar, adsorbate, output, *, sampling, site_types, repeat
     say(f"输出：{run}")
     if progress:
         progress(stats["sampled"], planned, {**stats, "stage": stage})
-    return {**report, "files": files, "plot": str(plot_path) if plot_path else None,
-            "output": str(run), "stats": stats, "membership": str(membership_path)}
+    result = {**report, "files": files, "plot": str(plot_path) if plot_path else None,
+              "output": str(run), "stats": stats, "membership": str(membership_path)}
+    if backend is not None and stats["status"] not in {"cancelled", "no_valid_candidates"}:
+        from .refinement import refine_result
+        report_stage("SOAP与模型选样", counts=stats)
+        result["backend"] = refine_result(run, backend, cancel_event=cancel_event, log=say)
+    return result

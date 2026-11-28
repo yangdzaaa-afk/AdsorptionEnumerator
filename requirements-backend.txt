@@ -1,0 +1,8 @@
+# Add to requirements-core.txt for local interface SOAP selection.
+# Model engines run in their own environments; see requirements-model-mace.txt.
+dscribe==2.1.2
+
+# CatKit is installed separately without its historical workflow dependencies:
+# python -m pip install --no-deps --target .backends/catkit CatKit==0.5.4
+# The isolated adapter validates and patches only five compatibility expressions
+# in memory; it does not alter the installed package or global NumPy.

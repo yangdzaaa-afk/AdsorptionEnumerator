@@ -187,7 +187,7 @@ def cli_argv(settings, *, script=None, python=None):
     scalar = ("height", "seed", "conformers", "anchors", "conformer_rmsd", "energy_window", "dedup_tol",
               "similarity_tol", "collision_scale", "max_candidates", "pipeline", "free_orientations",
               "off_symmetry", "max_denticity", "budget_per_stratum", "surface_side", "geometry_mode",
-              "molecular_charge", "molecular_multiplicity", "surface_region_rule", "chemistry_policy")
+              "molecular_charge", "molecular_multiplicity", "surface_region_rule", "chemistry_policy", "torsion_max_evaluations")
     mappings.update((key, "--" + key.replace("_", "-")) for key in scalar)
     for key, flag in mappings.items():
         value = values.get(key)
@@ -200,7 +200,9 @@ def cli_argv(settings, *, script=None, python=None):
             argv.append("--" + key.replace("_", "-"))
             argv.extend(str(item) for item in _list(value))
     for key, flag, default in (("offline", "--offline", False), ("site_symmetry", "--site-symmetry", False),
-                               ("energy_prune", "--energy-prune", False)):
+                               ("energy_prune", "--energy-prune", False),
+                               ("joint_torsions", "--joint-torsions", False),
+                               ("experimental_multidentate", "--experimental-multidentate", False)):
         if values.get(key, default):
             argv.append(flag)
     if values.get("offline") is False:
@@ -208,6 +210,8 @@ def cli_argv(settings, *, script=None, python=None):
     for key, flag in (("optimize", "--no-opt"), ("make_plot", "--no-plot"), ("reference_geometry", "--resample-reference")):
         if values.get(key, True) is False:
             argv.append(flag)
+    if settings.get("backend") is not None:
+        argv.extend(("--backend-json", json.dumps(settings["backend"], ensure_ascii=False)))
     return argv
 
 

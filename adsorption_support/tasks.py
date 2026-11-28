@@ -69,13 +69,20 @@ def run_queue(inputs, settings, generate_callback, *, cancel_event=None, on_upda
         try:
             result = generate_callback(**config, cancel_event=cancel_event)
             status = result.get("stats", {}).get("status", "completed")
+            backend_status = result.get("backend", {}).get("status")
+            if backend_status in {"failed", "completed_with_errors", "completed_with_model_skips"}:
+                status = "backend_incomplete"
+            elif backend_status == "cancelled":
+                status = "cancelled"
             item.update(status=status, output=result.get("output"), result=result)
+            if backend_status is not None:
+                item["backend_status"] = backend_status
         except Exception as error:
             item.update(status="failed", error=f"{type(error).__name__}: {error}")
         publish(item)
     if cancel_event.is_set():
         record["status"] = "cancelled"
-    elif any(item["status"] in {"failed", "no_valid_candidates"} for item in record["items"]):
+    elif any(item["status"] in {"failed", "no_valid_candidates", "backend_incomplete"} for item in record["items"]):
         record["status"] = "completed_with_errors"
     else:
         record["status"] = "completed"

@@ -1,0 +1,4 @@
+# Dedicated Python 3.12 environment. Never upgrade a shared scientific stack.
+mace-torch==0.3.16
+# 0.3.16 checkpoint loader uses torch.load without a weights_only argument.
+torch==2.5.1

@@ -1,0 +1,2 @@
+# Optional explicit PBE D3(BJ), install in the dedicated model environment.
+dftd3==1.7.0

@@ -65,7 +65,10 @@ def _retained_contact_motifs(result):
     return motifs, matching
 
 
-def test_top_only_ni_ag_cross_boundary_motif_survives_half_cell_translation(program, tmp_path):
+@pytest.mark.parametrize("joint_backend", [False, True])
+def test_top_only_ni_ag_cross_boundary_motif_survives_half_cell_translation(program, tmp_path, joint_backend):
+    if joint_backend:
+        pytest.importorskip("dscribe")
     options = {
         "conformers": 1, "anchors": "1,3", "azimuths": [0], "tilts": [0], "rolls": [0],
         "distance_scales": [1.0], "free_orientations": 0, "off_symmetry": 0,
@@ -79,6 +82,7 @@ def test_top_only_ni_ag_cross_boundary_motif_survives_half_cell_translation(prog
         results.append(program.generate(
             poscar, "CO2", tmp_path / label, site_types=["ontop"], offline=True,
             make_plot=False, options=options, log=lambda message: None,
+            backend={"site_backends": ["native", "voronoi"], "selection_budget": 1} if joint_backend else None,
         ))
     for result in results:
         metadata = json.loads(Path(result["metadata"]).read_text(encoding="utf-8"))

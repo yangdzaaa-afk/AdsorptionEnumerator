@@ -108,7 +108,7 @@ class ContactEquivalence:
         rows, columns = linear_sum_assignment((costs > tolerance).astype(int))
         return bool(np.all(costs[rows, columns] <= tolerance))
 
-    def match_or_add(self, coords, contacts=(), *, side="top", file=None):
+    def match_or_add(self, coords, contacts=(), *, side="top", file=None, add=True):
         coords = np.asarray(coords, dtype=float)
         fingerprint = self.base._fingerprint(coords)
         self.last_match = None
@@ -142,6 +142,8 @@ class ContactEquivalence:
                             "coherent_image_shift": image_shift.tolist(),
                         }
                         return self.last_match
+        if not add:
+            return None
         self.entries.append({"coords": coords.copy(), "contacts": list(contacts),
                              "side": side, "file": file})
         self.fingerprints.append(fingerprint)

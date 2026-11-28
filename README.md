@@ -2,7 +2,9 @@
 
 独立的吸附初始构型生成桌面程序。导入表面 POSCAR，输入分子名称、SMILES、CAS 或本地分子文件，枚举周期位点、结合方式、取向和内部构象，筛除严重碰撞并严格去重，最后浏览、勾选和导出 POSCAR。
 
-**当前版本：3.5。** 几何生成在本地运行，不依赖大语言模型、API token、Chem Compute 或集群服务。CLI 与新任务默认离线；Linux 终端向导始终离线，支持导入本地名称/CAS—SMILES 库。参数 CLI 可在有网络环境显式启用 `--online` 查询 PubChem。
+**当前版本：3.6。** 几何生成在本地运行，不依赖大语言模型、API token、Chem Compute 或集群服务。CLI 与新任务默认离线；Linux 终端向导始终离线，支持导入本地名称/CAS—SMILES 库。参数 CLI 可在有网络环境显式启用 `--online` 查询 PubChem。
+
+3.6 新增显式启用的联合科学后端：周期 Delaunay＋Voronoi＋CatKit、局部 SOAP 选样、本地 MACE 预弛豫、可选 D3、模型反馈补采与推荐 POSCAR。柔性接触拟合和实验三锚点分别启用，原几何流程仍可重放。安装、配置、结果与验证范围见[后端说明](docs/BACKEND.zh-CN.md)。集群交互改版在后端之后设计。
 
 ## 启动
 
@@ -52,7 +54,7 @@ python adsorption-C.py --cli name:CO2 \
 
 ## 科学能力与验证边界
 
-默认方法为周期几何候选加结合方式分层采样，支持单齿、刚体双齿、π/环面接触和自由取向，保留跨晶胞端点及分子内部参考几何。默认只合并严格等价结构；近似关系用于归组。GUI/CLI 输出几何起点，未进行表面与吸附物的联合弛豫，也未计算吸附能。
+默认方法为周期几何候选加结合方式分层采样，支持单齿、刚体双齿、π/环面接触和自由取向，保留跨晶胞端点及分子内部参考几何。默认只合并严格等价结构；近似关系用于归组。默认 GUI/CLI 输出几何起点；显式联合后端可进行带约束的模型预弛豫，输出仍不宣称 DFT 盆地或吸附能。
 
 当前针对有真空方向的周期 slab；完整柔性多齿联合扭转、任意孔道可达体积搜索和独立 DFT 盆地召回基准仍未完成。macOS 已有实际桌面验收；Windows 启动器和通用代码提供支持，真机拖放和高 DPI 验收尚待执行。
 
@@ -91,5 +93,6 @@ start_windows.bat            Windows 启动入口
 - [40 项交互验收状态](docs/INTERACTION_ACCEPTANCE.zh-CN.md)
 - [CHON 离线化学规则、调研依据与测试范围](docs/CHON_CHEMISTRY.zh-CN.md)
 - [多源位点、模型预弛豫与 SOAP 联合方案调研](docs/INTEGRATED_DESIGN_RESEARCH.zh-CN.md)
+- [联合科学后端安装、API 与验证范围](docs/BACKEND.zh-CN.md)
 
-本仓库只维护当前版本。科学参数版本 `periodic-contact-3.4.0`、化学规则 `chon-intact-1.1`、吸附物—表面匹配规则 `chon-surface-match-1.0` 与向后兼容的输出 schema `adsorption-enumerator-3.2` 保持显式记录，后续修改通过 Git 历史追踪。
+本仓库只维护当前版本。兼容几何参数 `periodic-contact-3.4.0`、显式联合后端 `periodic-contact-joint-3.6.0`、化学规则 `chon-intact-1.1`、吸附物—表面匹配规则 `chon-surface-match-1.0` 与向后兼容的输出 schema `adsorption-enumerator-3.2` 保持显式记录，后续修改通过 Git 历史追踪。

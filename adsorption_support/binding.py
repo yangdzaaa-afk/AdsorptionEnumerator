@@ -103,10 +103,10 @@ def enumerate_binding_modes(molecule, anchors="heavy", *, max_denticity=2,
         raise ValueError("max_denticity must be 1, 2, or 3")
     selected = select_anchors(molecule, anchors)
     required = tuple(int(index) - 1 for index in required_anchor_indices)
-    if required and (len(required) > max_denticity or len(required) > 2 or
+    if required and (len(required) > max_denticity or len(required) > 3 or
                      min(required) < 0 or max(required) >= len(molecule) or
                      len(required) != len(set(required))):
-        raise ValueError(f"必需同时结合的锚点应为 1–{min(2, max_denticity)} 个不重复编号，介于 1 和 {len(molecule)}。")
+        raise ValueError(f"必需同时结合的锚点应为 1–{min(3, max_denticity)} 个不重复编号，介于 1 和 {len(molecule)}。")
     selected = list(dict.fromkeys([*selected, *required]))
     allowed = set(selected)
     graph = _graph(molecule)
@@ -160,7 +160,7 @@ def enumerate_binding_modes(molecule, anchors="heavy", *, max_denticity=2,
     filtered = []
     for mode in modes:
         if required and (set(mode["anchors"]) != set(required)
-                         or mode["kind"] != ("single" if len(required) == 1 else "pair")):
+                         or mode["kind"] != {1: "single", 2: "pair", 3: "triple"}[len(required)]):
             continue
         if mode["kind"] == "pair":
             patterns = kinds & {"chelate_same_center", "cross_center"}
@@ -545,6 +545,9 @@ def _pair_poses(conformer, site, mode, options, normal, surface_atoms, tree, per
         return
     anchors = mode["anchors"]
     span = float(np.linalg.norm(conformer[anchors[1]].coords - conformer[anchors[0]].coords))
+    if _option(options, "joint_torsions", False):
+        from .flexible import anchor_span_bound
+        span = anchor_span_bound(conformer.cart_coords, _graph(conformer), *anchors)
     scale = max(_option(options, "distance_scales", (0.85, 1, 1.15)))
     surface_radius = periodic.largest_radius(site) if periodic is not None else max(_radius(atom["element"]) for atom in surface_atoms)
     maximum_contact = scale * (max(_radius(conformer[i].specie.symbol) for i in anchors) + surface_radius)
@@ -664,21 +667,56 @@ def _face_poses(conformer, site, mode, options, normal, rng):
                               score=residual)
 
 
-def _triple_poses(conformer, site, mode, options, normal):
+def _triple_poses(conformer, site, mode, options, normal, periodic=None):
     atoms = site.get("surface_atoms", [])
     if not atoms:
         return
     anchors = list(mode["anchors"])
     source = conformer.cart_coords[anchors]
-    if np.linalg.matrix_rank(source - source.mean(axis=0), tol=1e-6) < 2:
+    if np.linalg.matrix_rank(source - source.mean(axis=0), tol=1e-6) < 1:
         return
-    assignments = [(atom, atom, atom) for atom in atoms]
-    if len(atoms) >= 3:
-        assignments.extend(combinations(atoms, 3))
-    for centers, scale in product(assignments, _option(options, "distance_scales", (0.85, 1, 1.15))):
+    span = float(np.max(np.linalg.norm(source[:, None] - source[None, :], axis=2)))
+    pair_bounds = np.linalg.norm(source[:, None] - source[None, :], axis=2)
+    if _option(options, "joint_torsions", False):
+        from .flexible import anchor_span_bound
+        graph = _graph(conformer)
+        for i, j in combinations(range(3), 2):
+            pair_bounds[i, j] = pair_bounds[j, i] = anchor_span_bound(conformer.cart_coords, graph, anchors[i], anchors[j])
+        span = float(pair_bounds.max())
+    maximum_scale = max(_option(options, "distance_scales", (.85, 1., 1.15)))
+    largest_surface_radius = periodic.largest_radius(site) if periodic is not None else max(_radius(a["element"]) for a in atoms)
+    reach = span + 2 * maximum_scale * (max(_radius(conformer[i].specie.symbol) for i in anchors) + largest_surface_radius)
+    pattern = mode.get("requested_contact_pattern")
+    def assignments():
+        for first in atoms:
+            if pattern in (None, "three_same_center"):
+                yield first, first, first
+            if pattern == "three_same_center":
+                continue
+            neighbors = periodic.neighbors(first, reach, site) if periodic is not None else atoms
+            neighbors = sorted(neighbors, key=lambda a: (float(np.linalg.norm(np.asarray(a["coordinate"]) - first["coordinate"])),
+                                                          a["element"], *_atom_key(a)))
+            for second in neighbors:
+                if _atom_key(first) == _atom_key(second):
+                    continue
+                if pattern in (None, "three_two_plus_one"):
+                    yield first, first, second
+                    yield first, second, first
+                    yield first, second, second
+                if pattern == "three_two_plus_one":
+                    continue
+                for third in neighbors:
+                    if _atom_key(third) not in {_atom_key(first), _atom_key(second)}:
+                        yield first, second, third
+    for centers, scale in ((centers, scale) for centers in assignments()
+                           for scale in _option(options, "distance_scales", (0.85, 1, 1.15))):
         distances = np.array([_distance(conformer[i].specie.symbol, atom, site, scale)
                               for i, atom in zip(anchors, centers, strict=True)])
         target = np.array([atom["coordinate"] for atom in centers]) + distances[:, None] * normal
+        centers_xyz = np.array([atom["coordinate"] for atom in centers])
+        if any(np.linalg.norm(centers_xyz[i] - centers_xyz[j]) > pair_bounds[i, j] + distances[i] + distances[j] + 1e-8
+               for i, j in combinations(range(3), 2)):
+            continue
         source_center = source.mean(axis=0)
         u, _, vt = np.linalg.svd((source - source_center).T @ (target - target.mean(axis=0)))
         rotation = vt.T @ np.diag([1, 1, np.linalg.det(vt.T @ u.T)]) @ u.T
@@ -713,10 +751,33 @@ def _site_poses(conformer, site, mode, options, rng, surface_atoms, tree, period
         elif mode["kind"] == "pair":
             streams.append(_pair_poses(conformer, site, mode, options, normal, surface_atoms, tree, periodic))
         elif mode["kind"] == "triple":
-            streams.append(_triple_poses(conformer, site, mode, options, normal))
+            streams.append(_triple_poses(conformer, site, mode, options, normal, periodic))
         else:
             streams.append(_face_poses(conformer, site, mode, options, normal, rng))
-    yield from _round_robin(streams)
+    for pose in _round_robin(streams):
+        if pose.get("orientation") is None:
+            source_center = conformer.cart_coords.mean(axis=0)
+            target_center = pose["coords"].mean(axis=0)
+            u, _, vt = np.linalg.svd((conformer.cart_coords - source_center).T @ (pose["coords"] - target_center))
+            matrix = vt.T @ np.diag([1, 1, np.linalg.det(vt.T @ u.T)]) @ u.T
+            pose["orientation"] = rigid_orientation(matrix, source_center, target_center, _frame(pose["normal"]),
+                                                      sampling={"method": "actual_rigid_contact_transform"})
+        if _option(options, "joint_torsions", False) and mode["kind"] in {"pair", "triple"} and periodic is not None:
+            from .flexible import fit_contact_torsions
+            placed, fitting = fit_contact_torsions(pose["coords"], _graph(conformer), pose["contacts"], periodic.slab,
+                                                   pose["normal"], max_evaluations=_option(options, "torsion_max_evaluations", 80))
+            pose = {**pose, "coords": placed, "torsion_fit": fitting}
+            if fitting["status"] == "improved":
+                fitting["input_rigid_orientation"] = pose.get("orientation")
+                fitting["input_sampling_angles"] = {key: pose.get(key) for key in ("azimuth", "tilt", "roll")}
+                pose["orientation"] = None
+                for key in ("azimuth", "tilt", "roll"):
+                    pose[key] = None
+                pose["placement_score"] = fitting["max_contact_residual_after_A"]
+                if pose["placement_score"] <= .05:
+                    pose["flags"] = [flag for flag in pose.get("flags", []) if flag != "contact_prior_residual"]
+                pose["flags"] = [*pose.get("flags", []), "joint_torsion_contact_fit"]
+        yield pose
 
 
 def pose_matches_region(pose, selected_surface_indices, rule="any"):
@@ -811,6 +872,8 @@ def pose_streams(conformer, sites, modes, options, seed=61453, *, max_streams=No
         patterns = (mode.get("requested_contact_pattern"),)
         if mode["kind"] == "pair" and patterns == (None,):
             patterns = ("chelate_same_center", "cross_center")
+        if mode["kind"] == "triple" and patterns == (None,):
+            patterns = ("three_same_center", "three_two_plus_one", "three_distinct_centers")
         for (environment, approach), local_sites in sorted(grouped.items()):
             if mode.get("interaction_type") == "surface_hydrogen_bond":
                 surface_records = surface_analysis.get("atoms", [])

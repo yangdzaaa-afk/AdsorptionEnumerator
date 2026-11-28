@@ -1,0 +1,11 @@
+{
+  "site_backends": ["native", "voronoi", "catkit"],
+  "selection_budget": 20,
+  "relaxation_budget": 40,
+  "descriptor_budget": 2000,
+  "adaptive_rounds": 1,
+  "bypass_fraction": 0.1,
+  "soap": {"r_cut": 5.0, "n_max": 6, "l_max": 4, "sigma": 0.5},
+  "models": [],
+  "relaxation": {"optimizer": "FIRE", "max_steps": 50, "fmax": 0.1, "maxstep": 0.1}
+}

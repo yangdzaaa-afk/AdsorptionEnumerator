@@ -34,3 +34,19 @@ jobs:
           cache: pip
       - run: python -m pip install -r requirements-core.txt -r requirements-dev.txt
       - run: python tools/verify.py headless
+
+  scientific-backends:
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: pip
+      - run: python -m pip install -r requirements-core.txt -r requirements-backend.txt -r requirements-dev.txt
+      - run: python -m pip install --no-deps --target .backends/catkit CatKit==0.5.4
+      - run: python -m pytest -q adsorption_support/tests/test_site_backends.py adsorption_support/tests/test_backend_refinement.py adsorption_support/tests/test_flexible_contacts.py

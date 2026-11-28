@@ -556,8 +556,13 @@ def generate(poscar: Path, adsorbate: str, output: Path, height: float = DEFAULT
              site_types: Iterable[str] = SITE_TYPES, repeat: Iterable[int] = DEFAULT_REPEAT,
              offline: bool = False, seed: int = DEFAULT_SEED, optimize: bool = True,
              make_plot: bool = True, log: Callable[[str], None] | None = None, *,
-             options=None, cancel_event=None, progress=None, resolver_callback=None) -> dict[str, Any]:
+             options=None, cancel_event=None, progress=None, resolver_callback=None, backend=None) -> dict[str, Any]:
     sampling = SamplingOptions.from_dict(options, height=height)
+    if backend is not None:
+        from adsorption_support.backend_config import BackendOptions
+        backend = BackendOptions.from_dict(backend)
+        if sampling.pipeline != "periodic_contact_v3":
+            raise ValueError("联合科学后端仅适用于周期接触生成流程。")
     if sampling.pipeline == "legacy_grid_v2":
         return _generate_legacy(poscar, adsorbate, output, height, site_types, repeat,
                                 offline, seed, optimize, make_plot, log,
@@ -568,7 +573,7 @@ def generate(poscar: Path, adsorbate: str, output: Path, height: float = DEFAULT
         poscar, adsorbate, output, sampling=sampling, site_types=site_types,
         repeat=repeat, offline=offline, seed=seed, optimize=optimize,
         make_plot=make_plot, log=log, cancel_event=cancel_event, progress=progress,
-        resolver=resolver_callback or resolve, formula=formula, plotter=plot_sites,
+        resolver=resolver_callback or resolve, formula=formula, plotter=plot_sites, backend=backend,
     )
 
 
@@ -580,6 +585,9 @@ def parser() -> argparse.ArgumentParser:
     interface.add_argument("--gui", action="store_true", help="GUI 模式")
     interface.add_argument("--tui", action="store_true", help="离线终端向导（Linux/SSH，无需图形显示）")
     p.add_argument("--task-store", type=Path, help="终端任务记录路径（默认使用用户配置目录）")
+    backend_config = p.add_mutually_exclusive_group()
+    backend_config.add_argument("--backend-json", help="联合科学后端的 JSON 配置（离线位点、SOAP与本地模型）")
+    backend_config.add_argument("--backend-config", type=Path, help="联合科学后端的 JSON 配置文件")
     p.add_argument("--poscar", default="POSCAR")
     p.add_argument("--adsorbate", dest="adsorbate_option")
     p.add_argument("--output-dir", default="adsorption_output")
@@ -599,7 +607,7 @@ def parser() -> argparse.ArgumentParser:
                    help="chon：离线分析完整 CHON 分子的常规配位；geometry：保留全部几何假设")
     p.add_argument("--required-anchor-indices", nargs="*", type=int, default=[],
                    help="必须同时结合的分子原子编号（1–2 个，独立于允许锚点集合）")
-    p.add_argument("--binding-kinds", nargs="+", choices=("single", "chelate_same_center", "cross_center", "pi", "ring", "free"),
+    p.add_argument("--binding-kinds", nargs="+", choices=("single", "chelate_same_center", "cross_center", "pi", "ring", "free", "triple"),
                    default=["single", "chelate_same_center", "cross_center", "pi", "ring", "free"],
                    help="选择单齿、同中心双齿、跨中心双齿、π、环面或自由取向")
     p.add_argument("--surface-region-indices", nargs="*", type=int, default=[],
@@ -621,7 +629,10 @@ def parser() -> argparse.ArgumentParser:
     p.add_argument("--distance-scales", nargs="+", type=float, default=[.85, 1., 1.15], help="元素对接触距离先验的短/中/长倍率")
     p.add_argument("--free-orientations", type=int, default=4, help="每局部位点的Haar均匀自由取向数")
     p.add_argument("--off-symmetry", type=int, default=2, help="面片内偏心位置采样预算")
-    p.add_argument("--max-denticity", type=int, choices=(1, 2), default=2)
+    p.add_argument("--max-denticity", type=int, choices=(1, 2, 3), default=2)
+    p.add_argument("--joint-torsions", action="store_true", help="联合拟合可转单键与多锚点接触距离")
+    p.add_argument("--experimental-multidentate", action="store_true", help="显式启用三锚点实验通道，含2+1分配")
+    p.add_argument("--torsion-max-evaluations", type=int, default=80)
     p.add_argument("--budget-per-stratum", type=int, default=24, help="每环境×结合模式×内部构象的有限起点预算")
     p.add_argument("--surface-side", choices=("top", "bottom", "both"), default="top")
     p.add_argument("--geometry-mode", choices=("slab", "manual"), default="slab",
@@ -657,12 +668,17 @@ def cli(argv: list[str] | None = None) -> int:
         return 3
     if result["stats"].get("status") == "cancelled":
         return 130
+    if result.get("backend", {}).get("status") == "cancelled":
+        return 130
+    if result.get("backend", {}).get("status") in {"failed", "completed_with_errors", "completed_with_model_skips"}:
+        print(f"联合后端未完整完成：{result['backend']['manifest']}", file=sys.stderr)
+        return 4
     return 0
 
 
 def cli_settings(args):
     """One configuration mapping for batch CLI and the terminal editor."""
-    return {"poscar": str(Path(args.poscar).expanduser().resolve()),
+    settings = {"poscar": str(Path(args.poscar).expanduser().resolve()),
             "adsorbate": args.adsorbate_option or args.adsorbate or "",
             "output": str(Path(args.output_dir).expanduser().resolve()),
             "height": args.height, "site_types": args.site_types, "repeat": args.repeat,
@@ -675,7 +691,14 @@ def cli_settings(args):
                             "max_candidates", "site_symmetry", "pipeline", "distance_scales", "free_orientations",
                             "off_symmetry", "max_denticity", "budget_per_stratum", "surface_side", "geometry_mode",
                             "energy_prune", "molecular_charge", "molecular_multiplicity", "surface_region_indices",
-                            "surface_region_rule", "binding_kinds", "required_anchor_indices")}}}
+                            "surface_region_rule", "binding_kinds", "required_anchor_indices", "joint_torsions",
+                            "experimental_multidentate", "torsion_max_evaluations")}}}
+    if args.backend_json:
+        settings["backend"] = json.loads(args.backend_json)
+    elif args.backend_config:
+        from adsorption_support.backend_config import load_backend_config
+        settings["backend"] = load_backend_config(args.backend_config).as_dict()
+    return settings
 
 
 def gui() -> None:

@@ -1,0 +1,4462 @@
+{
+  "software_version": "3.6",
+  "date": "2026-11-28",
+  "validation_scope": "software_and_geometric_integration_not_DFT_basin_validation",
+  "headless": {
+    "passed": 530,
+    "skipped": 4
+  },
+  "desktop_adapters": {
+    "passed": 43
+  },
+  "gui": {
+    "passed": 145
+  },
+  "real_checkpoint_probes": {
+    "passed_per_configuration": 3,
+    "configurations": [
+      "MACE-MH-1 omat_pbe",
+      "MACE-MH-1 omat_pbe plus PBE-D3BJ"
+    ]
+  },
+  "matrix": {
+    "kind": "synthetic_backend_integration_not_DFT_validation",
+    "cases": [
+      {
+        "surface": "Cu111",
+        "molecule": "name:CO",
+        "atom_count": 12,
+        "status": "completed",
+        "stats": {
+          "attempted": 114,
+          "sampled": 84,
+          "accepted": 57,
+          "duplicate": 30,
+          "similarity": 0,
+          "flagged": 48,
+          "repaired": 9,
+          "repair_attempted": 30,
+          "repair_failed": 21,
+          "collision": 27,
+          "periodic_collision": 0,
+          "invalid": 0,
+          "nuclear_coincidence": 0,
+          "below_surface": 0,
+          "outside_cell": 0,
+          "estimated_total": 84,
+          "status": "completed"
+        },
+        "site_counts": {
+          "ontop": 4,
+          "hollow": 8,
+          "bridge": 12,
+          "off_symmetry": 8
+        },
+        "site_backends": {
+          "version": "periodic-site-union-1.0",
+          "requested": [
+            "native",
+            "voronoi",
+            "catkit"
+          ],
+          "backends": {
+            "native": {
+              "status": "completed",
+              "proposals": 32
+            },
+            "voronoi": {
+              "top": {
+                "status": "completed",
+                "proposals": 20,
+                "image_extent": 2,
+                "stability": "coherent_topology_and_coordinates"
+              }
+            },
+            "catkit": {
+              "top": {
+                "ok": true,
+                "version": "0.5.4",
+                "compatibility": "catkit054-python312-numpy2-v1",
+                "status": "completed",
+                "proposals": 24
+              }
+            }
+          },
+          "tessellation_artifacts_removed": 0,
+          "proposals": 76,
+          "union_sites": 32,
+          "merged": 44
+        },
+        "recommended": 3,
+        "pre_relaxation_statuses": {
+          "step_limit": 2
+        },
+        "models": [
+          {
+            "name": "mace-mh-1.model",
+            "kind": "mace",
+            "checkpoint": "mace-mh-1.model",
+            "checkpoint_sha256": "a522eb7f59c7879963d41586528f4980baf33e086c94aa92e3eafdeccad3be47",
+            "package": "mace-torch",
+            "package_version": "0.3.16",
+            "head_or_task": "omat_pbe",
+            "device": "cpu",
+            "dtype": "float64",
+            "atomic_numbers": [
+              1,
+              2,
+              3,
+              4,
+              5,
+              6,
+              7,
+              8,
+              9,
+              10,
+              11,
+              12,
+              13,
+              14,
+              15,
+              16,
+              17,
+              18,
+              19,
+              20,
+              21,
+              22,
+              23,
+              24,
+              25,
+              26,
+              27,
+              28,
+              29,
+              30,
+              31,
+              32,
+              33,
+              34,
+              35,
+              36,
+              37,
+              38,
+              39,
+              40,
+              41,
+              42,
+              43,
+              44,
+              45,
+              46,
+              47,
+              48,
+              49,
+              50,
+              51,
+              52,
+              53,
+              54,
+              55,
+              56,
+              57,
+              58,
+              59,
+              60,
+              61,
+              62,
+              63,
+              64,
+              65,
+              66,
+              67,
+              68,
+              69,
+              70,
+              71,
+              72,
+              73,
+              74,
+              75,
+              76,
+              77,
+              78,
+              79,
+              80,
+              81,
+              82,
+              83,
+              89,
+              90,
+              91,
+              92,
+              93,
+              94
+            ],
+            "energy_units": "eV",
+            "force_units": "eV/angstrom",
+            "energy_quantity": "model_energy_with_model_specific_reference",
+            "dispersion": {
+              "method": "pbe",
+              "package_version": "1.7.0",
+              "damping": "d3bj",
+              "params_tweaks": {
+                "method": "pbe",
+                "atm": false
+              },
+              "additional_correction_explicitly_requested": true
+            },
+            "charge_spin_conditioned": false,
+            "offline": true,
+            "scope": "unqualified interface prescreening",
+            "qualified": false,
+            "validation_evidence": []
+          }
+        ],
+        "error": null,
+        "poscar_readback": "passed",
+        "seconds": 6.052
+      },
+      {
+        "surface": "Cu111",
+        "molecule": "name:CO2",
+        "atom_count": 12,
+        "status": "completed",
+        "stats": {
+          "attempted": 302,
+          "sampled": 192,
+          "accepted": 72,
+          "duplicate": 119,
+          "similarity": 0,
+          "flagged": 63,
+          "repaired": 11,
+          "repair_attempted": 110,
+          "repair_failed": 90,
+          "collision": 88,
+          "periodic_collision": 0,
+          "invalid": 0,
+          "nuclear_coincidence": 0,
+          "below_surface": 0,
+          "outside_cell": 0,
+          "estimated_total": 192,
+          "status": "completed",
+          "extreme_interface_overlap": 23
+        },
+        "site_counts": {
+          "ontop": 4,
+          "hollow": 8,
+          "bridge": 12,
+          "off_symmetry": 8
+        },
+        "site_backends": {
+          "version": "periodic-site-union-1.0",
+          "requested": [
+            "native",
+            "voronoi",
+            "catkit"
+          ],
+          "backends": {
+            "native": {
+              "status": "completed",
+              "proposals": 32
+            },
+            "voronoi": {
+              "top": {
+                "status": "completed",
+                "proposals": 20,
+                "image_extent": 2,
+                "stability": "coherent_topology_and_coordinates"
+              }
+            },
+            "catkit": {
+              "top": {
+                "ok": true,
+                "version": "0.5.4",
+                "compatibility": "catkit054-python312-numpy2-v1",
+                "status": "completed",
+                "proposals": 24
+              }
+            }
+          },
+          "tessellation_artifacts_removed": 0,
+          "proposals": 76,
+          "union_sites": 32,
+          "merged": 44
+        },
+        "recommended": 3,
+        "pre_relaxation_statuses": {
+          "step_limit": 2
+        },
+        "models": [
+          {
+            "name": "mace-mh-1.model",
+            "kind": "mace",
+            "checkpoint": "mace-mh-1.model",
+            "checkpoint_sha256": "a522eb7f59c7879963d41586528f4980baf33e086c94aa92e3eafdeccad3be47",
+            "package": "mace-torch",
+            "package_version": "0.3.16",
+            "head_or_task": "omat_pbe",
+            "device": "cpu",
+            "dtype": "float64",
+            "atomic_numbers": [
+              1,
+              2,
+              3,
+              4,
+              5,
+              6,
+              7,
+              8,
+              9,
+              10,
+              11,
+              12,
+              13,
+              14,
+              15,
+              16,
+              17,
+              18,
+              19,
+              20,
+              21,
+              22,
+              23,
+              24,
+              25,
+              26,
+              27,
+              28,
+              29,
+              30,
+              31,
+              32,
+              33,
+              34,
+              35,
+              36,
+              37,
+              38,
+              39,
+              40,
+              41,
+              42,
+              43,
+              44,
+              45,
+              46,
+              47,
+              48,
+              49,
+              50,
+              51,
+              52,
+              53,
+              54,
+              55,
+              56,
+              57,
+              58,
+              59,
+              60,
+              61,
+              62,
+              63,
+              64,
+              65,
+              66,
+              67,
+              68,
+              69,
+              70,
+              71,
+              72,
+              73,
+              74,
+              75,
+              76,
+              77,
+              78,
+              79,
+              80,
+              81,
+              82,
+              83,
+              89,
+              90,
+              91,
+              92,
+              93,
+              94
+            ],
+            "energy_units": "eV",
+            "force_units": "eV/angstrom",
+            "energy_quantity": "model_energy_with_model_specific_reference",
+            "dispersion": {
+              "method": "pbe",
+              "package_version": "1.7.0",
+              "damping": "d3bj",
+              "params_tweaks": {
+                "method": "pbe",
+                "atm": false
+              },
+              "additional_correction_explicitly_requested": true
+            },
+            "charge_spin_conditioned": false,
+            "offline": true,
+            "scope": "unqualified interface prescreening",
+            "qualified": false,
+            "validation_evidence": []
+          }
+        ],
+        "error": null,
+        "poscar_readback": "passed",
+        "seconds": 3.974
+      },
+      {
+        "surface": "Cu111",
+        "molecule": "smiles:CO",
+        "atom_count": 12,
+        "status": "completed",
+        "stats": {
+          "attempted": 88,
+          "sampled": 36,
+          "accepted": 35,
+          "duplicate": 0,
+          "similarity": 0,
+          "flagged": 29,
+          "repaired": 7,
+          "repair_attempted": 52,
+          "repair_failed": 45,
+          "collision": 36,
+          "periodic_collision": 0,
+          "invalid": 0,
+          "nuclear_coincidence": 0,
+          "below_surface": 0,
+          "outside_cell": 0,
+          "estimated_total": 36,
+          "status": "completed",
+          "extreme_interface_overlap": 17
+        },
+        "site_counts": {
+          "ontop": 4,
+          "hollow": 8,
+          "bridge": 12,
+          "off_symmetry": 8
+        },
+        "site_backends": {
+          "version": "periodic-site-union-1.0",
+          "requested": [
+            "native",
+            "voronoi",
+            "catkit"
+          ],
+          "backends": {
+            "native": {
+              "status": "completed",
+              "proposals": 32
+            },
+            "voronoi": {
+              "top": {
+                "status": "completed",
+                "proposals": 20,
+                "image_extent": 2,
+                "stability": "coherent_topology_and_coordinates"
+              }
+            },
+            "catkit": {
+              "top": {
+                "ok": true,
+                "version": "0.5.4",
+                "compatibility": "catkit054-python312-numpy2-v1",
+                "status": "completed",
+                "proposals": 24
+              }
+            }
+          },
+          "tessellation_artifacts_removed": 0,
+          "proposals": 76,
+          "union_sites": 32,
+          "merged": 44
+        },
+        "recommended": 3,
+        "pre_relaxation_statuses": {
+          "step_limit": 2
+        },
+        "models": [
+          {
+            "name": "mace-mh-1.model",
+            "kind": "mace",
+            "checkpoint": "mace-mh-1.model",
+            "checkpoint_sha256": "a522eb7f59c7879963d41586528f4980baf33e086c94aa92e3eafdeccad3be47",
+            "package": "mace-torch",
+            "package_version": "0.3.16",
+            "head_or_task": "omat_pbe",
+            "device": "cpu",
+            "dtype": "float64",
+            "atomic_numbers": [
+              1,
+              2,
+              3,
+              4,
+              5,
+              6,
+              7,
+              8,
+              9,
+              10,
+              11,
+              12,
+              13,
+              14,
+              15,
+              16,
+              17,
+              18,
+              19,
+              20,
+              21,
+              22,
+              23,
+              24,
+              25,
+              26,
+              27,
+              28,
+              29,
+              30,
+              31,
+              32,
+              33,
+              34,
+              35,
+              36,
+              37,
+              38,
+              39,
+              40,
+              41,
+              42,
+              43,
+              44,
+              45,
+              46,
+              47,
+              48,
+              49,
+              50,
+              51,
+              52,
+              53,
+              54,
+              55,
+              56,
+              57,
+              58,
+              59,
+              60,
+              61,
+              62,
+              63,
+              64,
+              65,
+              66,
+              67,
+              68,
+              69,
+              70,
+              71,
+              72,
+              73,
+              74,
+              75,
+              76,
+              77,
+              78,
+              79,
+              80,
+              81,
+              82,
+              83,
+              89,
+              90,
+              91,
+              92,
+              93,
+              94
+            ],
+            "energy_units": "eV",
+            "force_units": "eV/angstrom",
+            "energy_quantity": "model_energy_with_model_specific_reference",
+            "dispersion": {
+              "method": "pbe",
+              "package_version": "1.7.0",
+              "damping": "d3bj",
+              "params_tweaks": {
+                "method": "pbe",
+                "atm": false
+              },
+              "additional_correction_explicitly_requested": true
+            },
+            "charge_spin_conditioned": false,
+            "offline": true,
+            "scope": "unqualified interface prescreening",
+            "qualified": false,
+            "validation_evidence": []
+          }
+        ],
+        "error": null,
+        "poscar_readback": "passed",
+        "seconds": 4.024
+      },
+      {
+        "surface": "Cu111",
+        "molecule": "smiles:N",
+        "atom_count": 12,
+        "status": "completed",
+        "stats": {
+          "attempted": 38,
+          "sampled": 36,
+          "accepted": 38,
+          "duplicate": 0,
+          "similarity": 0,
+          "flagged": 25,
+          "repaired": 2,
+          "repair_attempted": 2,
+          "repair_failed": 0,
+          "collision": 0,
+          "periodic_collision": 0,
+          "invalid": 0,
+          "nuclear_coincidence": 0,
+          "below_surface": 0,
+          "outside_cell": 0,
+          "estimated_total": 36,
+          "status": "completed"
+        },
+        "site_counts": {
+          "ontop": 4,
+          "hollow": 8,
+          "bridge": 12,
+          "off_symmetry": 8
+        },
+        "site_backends": {
+          "version": "periodic-site-union-1.0",
+          "requested": [
+            "native",
+            "voronoi",
+            "catkit"
+          ],
+          "backends": {
+            "native": {
+              "status": "completed",
+              "proposals": 32
+            },
+            "voronoi": {
+              "top": {
+                "status": "completed",
+                "proposals": 20,
+                "image_extent": 2,
+                "stability": "coherent_topology_and_coordinates"
+              }
+            },
+            "catkit": {
+              "top": {
+                "ok": true,
+                "version": "0.5.4",
+                "compatibility": "catkit054-python312-numpy2-v1",
+                "status": "completed",
+                "proposals": 24
+              }
+            }
+          },
+          "tessellation_artifacts_removed": 0,
+          "proposals": 76,
+          "union_sites": 32,
+          "merged": 44
+        },
+        "recommended": 3,
+        "pre_relaxation_statuses": {},
+        "models": [],
+        "error": null,
+        "poscar_readback": "passed",
+        "seconds": 0.576
+      },
+      {
+        "surface": "Cu111",
+        "molecule": "smiles:c1ccccc1",
+        "atom_count": 12,
+        "status": "completed",
+        "stats": {
+          "attempted": 1320,
+          "sampled": 492,
+          "accepted": 105,
+          "duplicate": 351,
+          "similarity": 0,
+          "flagged": 101,
+          "repaired": 42,
+          "repair_attempted": 828,
+          "repair_failed": 594,
+          "collision": 126,
+          "periodic_collision": 432,
+          "invalid": 0,
+          "nuclear_coincidence": 0,
+          "below_surface": 0,
+          "outside_cell": 0,
+          "estimated_total": 492,
+          "status": "completed",
+          "extreme_interface_overlap": 306
+        },
+        "site_counts": {
+          "ontop": 4,
+          "hollow": 8,
+          "bridge": 12,
+          "off_symmetry": 8
+        },
+        "site_backends": {
+          "version": "periodic-site-union-1.0",
+          "requested": [
+            "native",
+            "voronoi",
+            "catkit"
+          ],
+          "backends": {
+            "native": {
+              "status": "completed",
+              "proposals": 32
+            },
+            "voronoi": {
+              "top": {
+                "status": "completed",
+                "proposals": 20,
+                "image_extent": 2,
+                "stability": "coherent_topology_and_coordinates"
+              }
+            },
+            "catkit": {
+              "top": {
+                "ok": true,
+                "version": "0.5.4",
+                "compatibility": "catkit054-python312-numpy2-v1",
+                "status": "completed",
+                "proposals": 24
+              }
+            }
+          },
+          "tessellation_artifacts_removed": 0,
+          "proposals": 76,
+          "union_sites": 32,
+          "merged": 44
+        },
+        "recommended": 3,
+        "pre_relaxation_statuses": {},
+        "models": [],
+        "error": null,
+        "poscar_readback": "passed",
+        "seconds": 2.275
+      },
+      {
+        "surface": "Cu111",
+        "molecule": "smiles:OCCO",
+        "atom_count": 12,
+        "status": "completed",
+        "stats": {
+          "attempted": 412,
+          "sampled": 84,
+          "accepted": 43,
+          "duplicate": 11,
+          "similarity": 0,
+          "flagged": 34,
+          "repaired": 7,
+          "repair_attempted": 328,
+          "repair_failed": 321,
+          "collision": 139,
+          "periodic_collision": 0,
+          "invalid": 0,
+          "nuclear_coincidence": 0,
+          "below_surface": 0,
+          "outside_cell": 0,
+          "estimated_total": 84,
+          "status": "completed",
+          "extreme_interface_overlap": 219
+        },
+        "site_counts": {
+          "ontop": 4,
+          "hollow": 8,
+          "bridge": 12,
+          "off_symmetry": 8
+        },
+        "site_backends": {
+          "version": "periodic-site-union-1.0",
+          "requested": [
+            "native",
+            "voronoi",
+            "catkit"
+          ],
+          "backends": {
+            "native": {
+              "status": "completed",
+              "proposals": 32
+            },
+            "voronoi": {
+              "top": {
+                "status": "completed",
+                "proposals": 20,
+                "image_extent": 2,
+                "stability": "coherent_topology_and_coordinates"
+              }
+            },
+            "catkit": {
+              "top": {
+                "ok": true,
+                "version": "0.5.4",
+                "compatibility": "catkit054-python312-numpy2-v1",
+                "status": "completed",
+                "proposals": 24
+              }
+            }
+          },
+          "tessellation_artifacts_removed": 0,
+          "proposals": 76,
+          "union_sites": 32,
+          "merged": 44
+        },
+        "recommended": 3,
+        "pre_relaxation_statuses": {},
+        "models": [],
+        "error": null,
+        "poscar_readback": "passed",
+        "seconds": 0.852
+      },
+      {
+        "surface": "Cu100",
+        "molecule": "name:CO",
+        "atom_count": 12,
+        "status": "completed",
+        "stats": {
+          "attempted": 70,
+          "sampled": 56,
+          "accepted": 38,
+          "duplicate": 20,
+          "similarity": 0,
+          "flagged": 31,
+          "repaired": 5,
+          "repair_attempted": 14,
+          "repair_failed": 9,
+          "collision": 12,
+          "periodic_collision": 0,
+          "invalid": 0,
+          "nuclear_coincidence": 0,
+          "below_surface": 0,
+          "outside_cell": 0,
+          "estimated_total": 56,
+          "status": "completed"
+        },
+        "site_counts": {
+          "ontop": 4,
+          "hollow": 4,
+          "bridge": 8,
+          "off_symmetry": 4
+        },
+        "site_backends": {
+          "version": "periodic-site-union-1.0",
+          "requested": [
+            "native",
+            "voronoi",
+            "catkit"
+          ],
+          "backends": {
+            "native": {
+              "status": "completed",
+              "proposals": 20
+            },
+            "voronoi": {
+              "top": {
+                "status": "completed",
+                "proposals": 12,
+                "image_extent": 2,
+                "stability": "coherent_topology_and_coordinates"
+              }
+            },
+            "catkit": {
+              "top": {
+                "ok": true,
+                "version": "0.5.4",
+                "compatibility": "catkit054-python312-numpy2-v1",
+                "status": "completed",
+                "proposals": 16
+              }
+            }
+          },
+          "tessellation_artifacts_removed": 0,
+          "proposals": 48,
+          "union_sites": 20,
+          "merged": 28
+        },
+        "recommended": 3,
+        "pre_relaxation_statuses": {},
+        "models": [],
+        "error": null,
+        "poscar_readback": "passed",
+        "seconds": 0.584
+      },
+      {
+        "surface": "Cu100",
+        "molecule": "name:CO2",
+        "atom_count": 12,
+        "status": "completed",
+        "stats": {
+          "attempted": 217,
+          "sampled": 128,
+          "accepted": 44,
+          "duplicate": 79,
+          "similarity": 0,
+          "flagged": 37,
+          "repaired": 4,
+          "repair_attempted": 89,
+          "repair_failed": 81,
+          "collision": 56,
+          "periodic_collision": 0,
+          "invalid": 0,
+          "nuclear_coincidence": 0,
+          "below_surface": 0,
+          "outside_cell": 0,
+          "estimated_total": 128,
+          "status": "completed",
+          "extreme_interface_overlap": 38
+        },
+        "site_counts": {
+          "ontop": 4,
+          "hollow": 4,
+          "bridge": 8,
+          "off_symmetry": 4
+        },
+        "site_backends": {
+          "version": "periodic-site-union-1.0",
+          "requested": [
+            "native",
+            "voronoi",
+            "catkit"
+          ],
+          "backends": {
+            "native": {
+              "status": "completed",
+              "proposals": 20
+            },
+            "voronoi": {
+              "top": {
+                "status": "completed",
+                "proposals": 12,
+                "image_extent": 2,
+                "stability": "coherent_topology_and_coordinates"
+              }
+            },
+            "catkit": {
+              "top": {
+                "ok": true,
+                "version": "0.5.4",
+                "compatibility": "catkit054-python312-numpy2-v1",
+                "status": "completed",
+                "proposals": 16
+              }
+            }
+          },
+          "tessellation_artifacts_removed": 0,
+          "proposals": 48,
+          "union_sites": 20,
+          "merged": 28
+        },
+        "recommended": 3,
+        "pre_relaxation_statuses": {},
+        "models": [],
+        "error": null,
+        "poscar_readback": "passed",
+        "seconds": 0.752
+      },
+      {
+        "surface": "Cu100",
+        "molecule": "smiles:CO",
+        "atom_count": 12,
+        "status": "completed",
+        "stats": {
+          "attempted": 47,
+          "sampled": 24,
+          "accepted": 23,
+          "duplicate": 0,
+          "similarity": 0,
+          "flagged": 18,
+          "repaired": 6,
+          "repair_attempted": 23,
+          "repair_failed": 17,
+          "collision": 18,
+          "periodic_collision": 0,
+          "invalid": 0,
+          "nuclear_coincidence": 0,
+          "below_surface": 0,
+          "outside_cell": 0,
+          "estimated_total": 24,
+          "status": "completed",
+          "extreme_interface_overlap": 6
+        },
+        "site_counts": {
+          "ontop": 4,
+          "hollow": 4,
+          "bridge": 8,
+          "off_symmetry": 4
+        },
+        "site_backends": {
+          "version": "periodic-site-union-1.0",
+          "requested": [
+            "native",
+            "voronoi",
+            "catkit"
+          ],
+          "backends": {
+            "native": {
+              "status": "completed",
+              "proposals": 20
+            },
+            "voronoi": {
+              "top": {
+                "status": "completed",
+                "proposals": 12,
+                "image_extent": 2,
+                "stability": "coherent_topology_and_coordinates"
+              }
+            },
+            "catkit": {
+              "top": {
+                "ok": true,
+                "version": "0.5.4",
+                "compatibility": "catkit054-python312-numpy2-v1",
+                "status": "completed",
+                "proposals": 16
+              }
+            }
+          },
+          "tessellation_artifacts_removed": 0,
+          "proposals": 48,
+          "union_sites": 20,
+          "merged": 28
+        },
+        "recommended": 3,
+        "pre_relaxation_statuses": {},
+        "models": [],
+        "error": null,
+        "poscar_readback": "passed",
+        "seconds": 0.837
+      },
+      {
+        "surface": "Cu100",
+        "molecule": "smiles:N",
+        "atom_count": 12,
+        "status": "completed",
+        "stats": {
+          "attempted": 27,
+          "sampled": 24,
+          "accepted": 25,
+          "duplicate": 0,
+          "similarity": 0,
+          "flagged": 16,
+          "repaired": 3,
+          "repair_attempted": 3,
+          "repair_failed": 0,
+          "collision": 2,
+          "periodic_collision": 0,
+          "invalid": 0,
+          "nuclear_coincidence": 0,
+          "below_surface": 0,
+          "outside_cell": 0,
+          "estimated_total": 24,
+          "status": "completed"
+        },
+        "site_counts": {
+          "ontop": 4,
+          "hollow": 4,
+          "bridge": 8,
+          "off_symmetry": 4
+        },
+        "site_backends": {
+          "version": "periodic-site-union-1.0",
+          "requested": [
+            "native",
+            "voronoi",
+            "catkit"
+          ],
+          "backends": {
+            "native": {
+              "status": "completed",
+              "proposals": 20
+            },
+            "voronoi": {
+              "top": {
+                "status": "completed",
+                "proposals": 12,
+                "image_extent": 2,
+                "stability": "coherent_topology_and_coordinates"
+              }
+            },
+            "catkit": {
+              "top": {
+                "ok": true,
+                "version": "0.5.4",
+                "compatibility": "catkit054-python312-numpy2-v1",
+                "status": "completed",
+                "proposals": 16
+              }
+            }
+          },
+          "tessellation_artifacts_removed": 0,
+          "proposals": 48,
+          "union_sites": 20,
+          "merged": 28
+        },
+        "recommended": 3,
+        "pre_relaxation_statuses": {},
+        "models": [],
+        "error": null,
+        "poscar_readback": "passed",
+        "seconds": 0.567
+      },
+      {
+        "surface": "Cu100",
+        "molecule": "smiles:c1ccccc1",
+        "atom_count": 12,
+        "status": "completed",
+        "stats": {
+          "attempted": 970,
+          "sampled": 328,
+          "accepted": 85,
+          "duplicate": 225,
+          "similarity": 0,
+          "flagged": 80,
+          "repaired": 50,
+          "repair_attempted": 642,
+          "repair_failed": 414,
+          "collision": 48,
+          "periodic_collision": 432,
+          "invalid": 0,
+          "nuclear_coincidence": 0,
+          "below_surface": 0,
+          "outside_cell": 0,
+          "estimated_total": 328,
+          "status": "completed",
+          "extreme_interface_overlap": 180
+        },
+        "site_counts": {
+          "ontop": 4,
+          "hollow": 4,
+          "bridge": 8,
+          "off_symmetry": 4
+        },
+        "site_backends": {
+          "version": "periodic-site-union-1.0",
+          "requested": [
+            "native",
+            "voronoi",
+            "catkit"
+          ],
+          "backends": {
+            "native": {
+              "status": "completed",
+              "proposals": 20
+            },
+            "voronoi": {
+              "top": {
+                "status": "completed",
+                "proposals": 12,
+                "image_extent": 2,
+                "stability": "coherent_topology_and_coordinates"
+              }
+            },
+            "catkit": {
+              "top": {
+                "ok": true,
+                "version": "0.5.4",
+                "compatibility": "catkit054-python312-numpy2-v1",
+                "status": "completed",
+                "proposals": 16
+              }
+            }
+          },
+          "tessellation_artifacts_removed": 0,
+          "proposals": 48,
+          "union_sites": 20,
+          "merged": 28
+        },
+        "recommended": 3,
+        "pre_relaxation_statuses": {},
+        "models": [],
+        "error": null,
+        "poscar_readback": "passed",
+        "seconds": 1.476
+      },
+      {
+        "surface": "Cu100",
+        "molecule": "smiles:OCCO",
+        "atom_count": 12,
+        "status": "completed",
+        "stats": {
+          "attempted": 273,
+          "sampled": 56,
+          "accepted": 28,
+          "duplicate": 7,
+          "similarity": 0,
+          "flagged": 21,
+          "repaired": 3,
+          "repair_attempted": 217,
+          "repair_failed": 214,
+          "collision": 103,
+          "periodic_collision": 0,
+          "invalid": 0,
+          "nuclear_coincidence": 0,
+          "below_surface": 0,
+          "outside_cell": 0,
+          "estimated_total": 56,
+          "status": "completed",
+          "extreme_interface_overlap": 135
+        },
+        "site_counts": {
+          "ontop": 4,
+          "hollow": 4,
+          "bridge": 8,
+          "off_symmetry": 4
+        },
+        "site_backends": {
+          "version": "periodic-site-union-1.0",
+          "requested": [
+            "native",
+            "voronoi",
+            "catkit"
+          ],
+          "backends": {
+            "native": {
+              "status": "completed",
+              "proposals": 20
+            },
+            "voronoi": {
+              "top": {
+                "status": "completed",
+                "proposals": 12,
+                "image_extent": 2,
+                "stability": "coherent_topology_and_coordinates"
+              }
+            },
+            "catkit": {
+              "top": {
+                "ok": true,
+                "version": "0.5.4",
+                "compatibility": "catkit054-python312-numpy2-v1",
+                "status": "completed",
+                "proposals": 16
+              }
+            }
+          },
+          "tessellation_artifacts_removed": 0,
+          "proposals": 48,
+          "union_sites": 20,
+          "merged": 28
+        },
+        "recommended": 3,
+        "pre_relaxation_statuses": {},
+        "models": [],
+        "error": null,
+        "poscar_readback": "passed",
+        "seconds": 1.055
+      },
+      {
+        "surface": "graphene",
+        "molecule": "name:CO",
+        "atom_count": 8,
+        "status": "completed",
+        "stats": {
+          "attempted": 2426,
+          "sampled": 350,
+          "accepted": 98,
+          "duplicate": 56,
+          "similarity": 0,
+          "flagged": 91,
+          "repaired": 48,
+          "repair_attempted": 2076,
+          "repair_failed": 2014,
+          "collision": 1561,
+          "periodic_collision": 0,
+          "invalid": 0,
+          "nuclear_coincidence": 0,
+          "below_surface": 0,
+          "outside_cell": 0,
+          "estimated_total": 350,
+          "status": "completed",
+          "extreme_interface_overlap": 711
+        },
+        "site_counts": {
+          "ontop": 8,
+          "hollow": 4,
+          "bridge": 12,
+          "off_symmetry": 4
+        },
+        "site_backends": {
+          "version": "periodic-site-union-1.0",
+          "requested": [
+            "native",
+            "voronoi",
+            "catkit"
+          ],
+          "backends": {
+            "native": {
+              "status": "completed",
+              "proposals": 28
+            },
+            "voronoi": {
+              "top": {
+                "status": "completed",
+                "proposals": 16,
+                "image_extent": 2,
+                "stability": "coherent_topology_and_coordinates"
+              }
+            },
+            "catkit": {
+              "top": {
+                "ok": true,
+                "version": "0.5.4",
+                "compatibility": "catkit054-python312-numpy2-v1",
+                "status": "completed",
+                "proposals": 31
+              }
+            }
+          },
+          "tessellation_artifacts_removed": 11,
+          "proposals": 64,
+          "union_sites": 28,
+          "merged": 36
+        },
+        "recommended": 3,
+        "pre_relaxation_statuses": {},
+        "models": [],
+        "error": null,
+        "poscar_readback": "passed",
+        "seconds": 1.88
+      },
+      {
+        "surface": "graphene",
+        "molecule": "name:CO2",
+        "atom_count": 8,
+        "status": "completed",
+        "stats": {
+          "attempted": 5759,
+          "sampled": 800,
+          "accepted": 108,
+          "duplicate": 171,
+          "similarity": 0,
+          "flagged": 102,
+          "repaired": 35,
+          "repair_attempted": 4959,
+          "repair_failed": 4891,
+          "collision": 2551,
+          "periodic_collision": 0,
+          "invalid": 0,
+          "nuclear_coincidence": 0,
+          "below_surface": 0,
+          "outside_cell": 0,
+          "estimated_total": 800,
+          "status": "completed",
+          "extreme_interface_overlap": 2929
+        },
+        "site_counts": {
+          "ontop": 8,
+          "hollow": 4,
+          "bridge": 12,
+          "off_symmetry": 4
+        },
+        "site_backends": {
+          "version": "periodic-site-union-1.0",
+          "requested": [
+            "native",
+            "voronoi",
+            "catkit"
+          ],
+          "backends": {
+            "native": {
+              "status": "completed",
+              "proposals": 28
+            },
+            "voronoi": {
+              "top": {
+                "status": "completed",
+                "proposals": 16,
+                "image_extent": 2,
+                "stability": "coherent_topology_and_coordinates"
+              }
+            },
+            "catkit": {
+              "top": {
+                "ok": true,
+                "version": "0.5.4",
+                "compatibility": "catkit054-python312-numpy2-v1",
+                "status": "completed",
+                "proposals": 31
+              }
+            }
+          },
+          "tessellation_artifacts_removed": 11,
+          "proposals": 64,
+          "union_sites": 28,
+          "merged": 36
+        },
+        "recommended": 3,
+        "pre_relaxation_statuses": {},
+        "models": [],
+        "error": null,
+        "poscar_readback": "passed",
+        "seconds": 4.496
+      },
+      {
+        "surface": "graphene",
+        "molecule": "smiles:CO",
+        "atom_count": 8,
+        "status": "completed",
+        "stats": {
+          "attempted": 1184,
+          "sampled": 150,
+          "accepted": 31,
+          "duplicate": 11,
+          "similarity": 0,
+          "flagged": 28,
+          "repaired": 11,
+          "repair_attempted": 1034,
+          "repair_failed": 1022,
+          "collision": 439,
+          "periodic_collision": 0,
+          "invalid": 0,
+          "nuclear_coincidence": 0,
+          "below_surface": 0,
+          "outside_cell": 0,
+          "estimated_total": 150,
+          "status": "completed",
+          "extreme_interface_overlap": 703
+        },
+        "site_counts": {
+          "ontop": 8,
+          "hollow": 4,
+          "bridge": 12,
+          "off_symmetry": 4
+        },
+        "site_backends": {
+          "version": "periodic-site-union-1.0",
+          "requested": [
+            "native",
+            "voronoi",
+            "catkit"
+          ],
+          "backends": {
+            "native": {
+              "status": "completed",
+              "proposals": 28
+            },
+            "voronoi": {
+              "top": {
+                "status": "completed",
+                "proposals": 16,
+                "image_extent": 2,
+                "stability": "coherent_topology_and_coordinates"
+              }
+            },
+            "catkit": {
+              "top": {
+                "ok": true,
+                "version": "0.5.4",
+                "compatibility": "catkit054-python312-numpy2-v1",
+                "status": "completed",
+                "proposals": 31
+              }
+            }
+          },
+          "tessellation_artifacts_removed": 11,
+          "proposals": 64,
+          "union_sites": 28,
+          "merged": 36
+        },
+        "recommended": 3,
+        "pre_relaxation_statuses": {},
+        "models": [],
+        "error": null,
+        "poscar_readback": "passed",
+        "seconds": 1.858
+      },
+      {
+        "surface": "graphene",
+        "molecule": "smiles:N",
+        "atom_count": 8,
+        "status": "completed",
+        "stats": {
+          "attempted": 877,
+          "sampled": 150,
+          "accepted": 66,
+          "duplicate": 23,
+          "similarity": 0,
+          "flagged": 56,
+          "repaired": 35,
+          "repair_attempted": 727,
+          "repair_failed": 687,
+          "collision": 457,
+          "periodic_collision": 0,
+          "invalid": 0,
+          "nuclear_coincidence": 0,
+          "below_surface": 0,
+          "outside_cell": 0,
+          "estimated_total": 150,
+          "status": "completed",
+          "extreme_interface_overlap": 331
+        },
+        "site_counts": {
+          "ontop": 8,
+          "hollow": 4,
+          "bridge": 12,
+          "off_symmetry": 4
+        },
+        "site_backends": {
+          "version": "periodic-site-union-1.0",
+          "requested": [
+            "native",
+            "voronoi",
+            "catkit"
+          ],
+          "backends": {
+            "native": {
+              "status": "completed",
+              "proposals": 28
+            },
+            "voronoi": {
+              "top": {
+                "status": "completed",
+                "proposals": 16,
+                "image_extent": 2,
+                "stability": "coherent_topology_and_coordinates"
+              }
+            },
+            "catkit": {
+              "top": {
+                "ok": true,
+                "version": "0.5.4",
+                "compatibility": "catkit054-python312-numpy2-v1",
+                "status": "completed",
+                "proposals": 31
+              }
+            }
+          },
+          "tessellation_artifacts_removed": 11,
+          "proposals": 64,
+          "union_sites": 28,
+          "merged": 36
+        },
+        "recommended": 3,
+        "pre_relaxation_statuses": {},
+        "models": [],
+        "error": null,
+        "poscar_readback": "passed",
+        "seconds": 2.07
+      },
+      {
+        "surface": "graphene",
+        "molecule": "smiles:c1ccccc1",
+        "atom_count": 8,
+        "status": "completed",
+        "stats": {
+          "attempted": 15974,
+          "sampled": 2050,
+          "accepted": 286,
+          "duplicate": 400,
+          "similarity": 0,
+          "flagged": 281,
+          "repaired": 125,
+          "repair_attempted": 13924,
+          "repair_failed": 13568,
+          "collision": 7183,
+          "periodic_collision": 2487,
+          "invalid": 0,
+          "nuclear_coincidence": 0,
+          "below_surface": 0,
+          "outside_cell": 0,
+          "estimated_total": 2050,
+          "status": "completed",
+          "extreme_interface_overlap": 5618
+        },
+        "site_counts": {
+          "ontop": 8,
+          "hollow": 4,
+          "bridge": 12,
+          "off_symmetry": 4
+        },
+        "site_backends": {
+          "version": "periodic-site-union-1.0",
+          "requested": [
+            "native",
+            "voronoi",
+            "catkit"
+          ],
+          "backends": {
+            "native": {
+              "status": "completed",
+              "proposals": 28
+            },
+            "voronoi": {
+              "top": {
+                "status": "completed",
+                "proposals": 16,
+                "image_extent": 2,
+                "stability": "coherent_topology_and_coordinates"
+              }
+            },
+            "catkit": {
+              "top": {
+                "ok": true,
+                "version": "0.5.4",
+                "compatibility": "catkit054-python312-numpy2-v1",
+                "status": "completed",
+                "proposals": 31
+              }
+            }
+          },
+          "tessellation_artifacts_removed": 11,
+          "proposals": 64,
+          "union_sites": 28,
+          "merged": 36
+        },
+        "recommended": 3,
+        "pre_relaxation_statuses": {},
+        "models": [],
+        "error": null,
+        "poscar_readback": "passed",
+        "seconds": 20.546
+      },
+      {
+        "surface": "graphene",
+        "molecule": "smiles:OCCO",
+        "atom_count": 8,
+        "status": "completed",
+        "stats": {
+          "attempted": 2966,
+          "sampled": 350,
+          "accepted": 45,
+          "duplicate": 25,
+          "similarity": 0,
+          "flagged": 39,
+          "repaired": 8,
+          "repair_attempted": 2616,
+          "repair_failed": 2600,
+          "collision": 1383,
+          "periodic_collision": 6,
+          "invalid": 0,
+          "nuclear_coincidence": 0,
+          "below_surface": 0,
+          "outside_cell": 0,
+          "estimated_total": 350,
+          "status": "completed",
+          "extreme_interface_overlap": 1507
+        },
+        "site_counts": {
+          "ontop": 8,
+          "hollow": 4,
+          "bridge": 12,
+          "off_symmetry": 4
+        },
+        "site_backends": {
+          "version": "periodic-site-union-1.0",
+          "requested": [
+            "native",
+            "voronoi",
+            "catkit"
+          ],
+          "backends": {
+            "native": {
+              "status": "completed",
+              "proposals": 28
+            },
+            "voronoi": {
+              "top": {
+                "status": "completed",
+                "proposals": 16,
+                "image_extent": 2,
+                "stability": "coherent_topology_and_coordinates"
+              }
+            },
+            "catkit": {
+              "top": {
+                "ok": true,
+                "version": "0.5.4",
+                "compatibility": "catkit054-python312-numpy2-v1",
+                "status": "completed",
+                "proposals": 31
+              }
+            }
+          },
+          "tessellation_artifacts_removed": 11,
+          "proposals": 64,
+          "union_sites": 28,
+          "merged": 36
+        },
+        "recommended": 3,
+        "pre_relaxation_statuses": {},
+        "models": [],
+        "error": null,
+        "poscar_readback": "passed",
+        "seconds": 3.779
+      },
+      {
+        "surface": "CuNiAg111",
+        "molecule": "name:CO",
+        "atom_count": 12,
+        "status": "completed",
+        "stats": {
+          "attempted": 382,
+          "sampled": 256,
+          "accepted": 171,
+          "duplicate": 87,
+          "similarity": 0,
+          "flagged": 140,
+          "repaired": 24,
+          "repair_attempted": 126,
+          "repair_failed": 102,
+          "collision": 114,
+          "periodic_collision": 0,
+          "invalid": 0,
+          "nuclear_coincidence": 0,
+          "below_surface": 0,
+          "outside_cell": 0,
+          "estimated_total": 266,
+          "status": "completed",
+          "extreme_interface_overlap": 10
+        },
+        "site_counts": {
+          "ontop": 4,
+          "hollow": 8,
+          "bridge": 12,
+          "off_symmetry": 8
+        },
+        "site_backends": {
+          "version": "periodic-site-union-1.0",
+          "requested": [
+            "native",
+            "voronoi",
+            "catkit"
+          ],
+          "backends": {
+            "native": {
+              "status": "completed",
+              "proposals": 32
+            },
+            "voronoi": {
+              "top": {
+                "status": "completed",
+                "proposals": 20,
+                "image_extent": 2,
+                "stability": "coherent_topology_and_coordinates"
+              }
+            },
+            "catkit": {
+              "top": {
+                "ok": true,
+                "version": "0.5.4",
+                "compatibility": "catkit054-python312-numpy2-v1",
+                "status": "completed",
+                "proposals": 24
+              }
+            }
+          },
+          "tessellation_artifacts_removed": 0,
+          "proposals": 76,
+          "union_sites": 32,
+          "merged": 44
+        },
+        "recommended": 3,
+        "pre_relaxation_statuses": {},
+        "models": [],
+        "error": null,
+        "poscar_readback": "passed",
+        "seconds": 1.077
+      },
+      {
+        "surface": "CuNiAg111",
+        "molecule": "name:CO2",
+        "atom_count": 12,
+        "status": "completed",
+        "stats": {
+          "attempted": 1086,
+          "sampled": 598,
+          "accepted": 213,
+          "duplicate": 357,
+          "similarity": 0,
+          "flagged": 184,
+          "repaired": 26,
+          "repair_attempted": 488,
+          "repair_failed": 438,
+          "collision": 388,
+          "periodic_collision": 0,
+          "invalid": 0,
+          "nuclear_coincidence": 0,
+          "below_surface": 0,
+          "outside_cell": 0,
+          "estimated_total": 608,
+          "status": "completed",
+          "extreme_interface_overlap": 128
+        },
+        "site_counts": {
+          "ontop": 4,
+          "hollow": 8,
+          "bridge": 12,
+          "off_symmetry": 8
+        },
+        "site_backends": {
+          "version": "periodic-site-union-1.0",
+          "requested": [
+            "native",
+            "voronoi",
+            "catkit"
+          ],
+          "backends": {
+            "native": {
+              "status": "completed",
+              "proposals": 32
+            },
+            "voronoi": {
+              "top": {
+                "status": "completed",
+                "proposals": 20,
+                "image_extent": 2,
+                "stability": "coherent_topology_and_coordinates"
+              }
+            },
+            "catkit": {
+              "top": {
+                "ok": true,
+                "version": "0.5.4",
+                "compatibility": "catkit054-python312-numpy2-v1",
+                "status": "completed",
+                "proposals": 24
+              }
+            }
+          },
+          "tessellation_artifacts_removed": 0,
+          "proposals": 76,
+          "union_sites": 32,
+          "merged": 44
+        },
+        "recommended": 3,
+        "pre_relaxation_statuses": {},
+        "models": [],
+        "error": null,
+        "poscar_readback": "passed",
+        "seconds": 1.554
+      },
+      {
+        "surface": "CuNiAg111",
+        "molecule": "smiles:CO",
+        "atom_count": 12,
+        "status": "completed",
+        "stats": {
+          "attempted": 272,
+          "sampled": 104,
+          "accepted": 95,
+          "duplicate": 0,
+          "similarity": 0,
+          "flagged": 77,
+          "repaired": 19,
+          "repair_attempted": 168,
+          "repair_failed": 149,
+          "collision": 104,
+          "periodic_collision": 0,
+          "invalid": 0,
+          "nuclear_coincidence": 0,
+          "below_surface": 0,
+          "outside_cell": 0,
+          "estimated_total": 114,
+          "status": "completed",
+          "extreme_interface_overlap": 73
+        },
+        "site_counts": {
+          "ontop": 4,
+          "hollow": 8,
+          "bridge": 12,
+          "off_symmetry": 8
+        },
+        "site_backends": {
+          "version": "periodic-site-union-1.0",
+          "requested": [
+            "native",
+            "voronoi",
+            "catkit"
+          ],
+          "backends": {
+            "native": {
+              "status": "completed",
+              "proposals": 32
+            },
+            "voronoi": {
+              "top": {
+                "status": "completed",
+                "proposals": 20,
+                "image_extent": 2,
+                "stability": "coherent_topology_and_coordinates"
+              }
+            },
+            "catkit": {
+              "top": {
+                "ok": true,
+                "version": "0.5.4",
+                "compatibility": "catkit054-python312-numpy2-v1",
+                "status": "completed",
+                "proposals": 24
+              }
+            }
+          },
+          "tessellation_artifacts_removed": 0,
+          "proposals": 76,
+          "union_sites": 32,
+          "merged": 44
+        },
+        "recommended": 3,
+        "pre_relaxation_statuses": {},
+        "models": [],
+        "error": null,
+        "poscar_readback": "passed",
+        "seconds": 1.201
+      },
+      {
+        "surface": "CuNiAg111",
+        "molecule": "smiles:N",
+        "atom_count": 12,
+        "status": "completed",
+        "stats": {
+          "attempted": 111,
+          "sampled": 104,
+          "accepted": 111,
+          "duplicate": 0,
+          "similarity": 0,
+          "flagged": 69,
+          "repaired": 7,
+          "repair_attempted": 7,
+          "repair_failed": 0,
+          "collision": 0,
+          "periodic_collision": 0,
+          "invalid": 0,
+          "nuclear_coincidence": 0,
+          "below_surface": 0,
+          "outside_cell": 0,
+          "estimated_total": 114,
+          "status": "completed"
+        },
+        "site_counts": {
+          "ontop": 4,
+          "hollow": 8,
+          "bridge": 12,
+          "off_symmetry": 8
+        },
+        "site_backends": {
+          "version": "periodic-site-union-1.0",
+          "requested": [
+            "native",
+            "voronoi",
+            "catkit"
+          ],
+          "backends": {
+            "native": {
+              "status": "completed",
+              "proposals": 32
+            },
+            "voronoi": {
+              "top": {
+                "status": "completed",
+                "proposals": 20,
+                "image_extent": 2,
+                "stability": "coherent_topology_and_coordinates"
+              }
+            },
+            "catkit": {
+              "top": {
+                "ok": true,
+                "version": "0.5.4",
+                "compatibility": "catkit054-python312-numpy2-v1",
+                "status": "completed",
+                "proposals": 24
+              }
+            }
+          },
+          "tessellation_artifacts_removed": 0,
+          "proposals": 76,
+          "union_sites": 32,
+          "merged": 44
+        },
+        "recommended": 3,
+        "pre_relaxation_statuses": {},
+        "models": [],
+        "error": null,
+        "poscar_readback": "passed",
+        "seconds": 0.899
+      },
+      {
+        "surface": "CuNiAg111",
+        "molecule": "smiles:c1ccccc1",
+        "atom_count": 12,
+        "status": "completed",
+        "stats": {
+          "attempted": 5613,
+          "sampled": 1548,
+          "accepted": 428,
+          "duplicate": 1006,
+          "similarity": 0,
+          "flagged": 422,
+          "repaired": 216,
+          "repair_attempted": 4065,
+          "repair_failed": 3122,
+          "collision": 1927,
+          "periodic_collision": 1368,
+          "invalid": 0,
+          "nuclear_coincidence": 0,
+          "below_surface": 0,
+          "outside_cell": 0,
+          "estimated_total": 1558,
+          "status": "completed",
+          "extreme_interface_overlap": 884
+        },
+        "site_counts": {
+          "ontop": 4,
+          "hollow": 8,
+          "bridge": 12,
+          "off_symmetry": 8
+        },
+        "site_backends": {
+          "version": "periodic-site-union-1.0",
+          "requested": [
+            "native",
+            "voronoi",
+            "catkit"
+          ],
+          "backends": {
+            "native": {
+              "status": "completed",
+              "proposals": 32
+            },
+            "voronoi": {
+              "top": {
+                "status": "completed",
+                "proposals": 20,
+                "image_extent": 2,
+                "stability": "coherent_topology_and_coordinates"
+              }
+            },
+            "catkit": {
+              "top": {
+                "ok": true,
+                "version": "0.5.4",
+                "compatibility": "catkit054-python312-numpy2-v1",
+                "status": "completed",
+                "proposals": 24
+              }
+            }
+          },
+          "tessellation_artifacts_removed": 0,
+          "proposals": 76,
+          "union_sites": 32,
+          "merged": 44
+        },
+        "recommended": 3,
+        "pre_relaxation_statuses": {},
+        "models": [],
+        "error": null,
+        "poscar_readback": "passed",
+        "seconds": 8.205
+      },
+      {
+        "surface": "CuNiAg111",
+        "molecule": "smiles:OCCO",
+        "atom_count": 12,
+        "status": "completed",
+        "stats": {
+          "attempted": 1332,
+          "sampled": 256,
+          "accepted": 126,
+          "duplicate": 30,
+          "similarity": 0,
+          "flagged": 95,
+          "repaired": 24,
+          "repair_attempted": 1076,
+          "repair_failed": 1047,
+          "collision": 524,
+          "periodic_collision": 0,
+          "invalid": 0,
+          "nuclear_coincidence": 0,
+          "below_surface": 0,
+          "outside_cell": 0,
+          "estimated_total": 266,
+          "status": "completed",
+          "extreme_interface_overlap": 652
+        },
+        "site_counts": {
+          "ontop": 4,
+          "hollow": 8,
+          "bridge": 12,
+          "off_symmetry": 8
+        },
+        "site_backends": {
+          "version": "periodic-site-union-1.0",
+          "requested": [
+            "native",
+            "voronoi",
+            "catkit"
+          ],
+          "backends": {
+            "native": {
+              "status": "completed",
+              "proposals": 32
+            },
+            "voronoi": {
+              "top": {
+                "status": "completed",
+                "proposals": 20,
+                "image_extent": 2,
+                "stability": "coherent_topology_and_coordinates"
+              }
+            },
+            "catkit": {
+              "top": {
+                "ok": true,
+                "version": "0.5.4",
+                "compatibility": "catkit054-python312-numpy2-v1",
+                "status": "completed",
+                "proposals": 24
+              }
+            }
+          },
+          "tessellation_artifacts_removed": 0,
+          "proposals": 76,
+          "union_sites": 32,
+          "merged": 44
+        },
+        "recommended": 3,
+        "pre_relaxation_statuses": {},
+        "models": [],
+        "error": null,
+        "poscar_readback": "passed",
+        "seconds": 3.135
+      },
+      {
+        "surface": "synthetic_step",
+        "molecule": "name:CO",
+        "atom_count": 24,
+        "status": "completed",
+        "stats": {
+          "attempted": 2361,
+          "sampled": 583,
+          "accepted": 352,
+          "duplicate": 77,
+          "similarity": 0,
+          "flagged": 335,
+          "repaired": 66,
+          "repair_attempted": 1778,
+          "repair_failed": 1708,
+          "collision": 1055,
+          "periodic_collision": 0,
+          "invalid": 0,
+          "nuclear_coincidence": 0,
+          "below_surface": 0,
+          "outside_cell": 0,
+          "estimated_total": 588,
+          "status": "completed",
+          "extreme_interface_overlap": 877
+        },
+        "site_counts": {
+          "ontop": 15,
+          "hollow": 34,
+          "bridge": 38,
+          "off_symmetry": 54
+        },
+        "site_backends": {
+          "version": "periodic-site-union-1.0",
+          "requested": [
+            "native",
+            "voronoi",
+            "catkit"
+          ],
+          "backends": {
+            "native": {
+              "status": "completed",
+              "proposals": 114
+            },
+            "voronoi": {
+              "top": {
+                "status": "completed",
+                "proposals": 27,
+                "image_extent": 2,
+                "stability": "coherent_topology_and_coordinates"
+              }
+            },
+            "catkit": {
+              "top": {
+                "ok": true,
+                "version": "0.5.4",
+                "compatibility": "catkit054-python312-numpy2-v1",
+                "status": "completed",
+                "proposals": 46
+              }
+            }
+          },
+          "tessellation_artifacts_removed": 4,
+          "proposals": 183,
+          "union_sites": 141,
+          "merged": 42
+        },
+        "recommended": 3,
+        "pre_relaxation_statuses": {},
+        "models": [],
+        "error": null,
+        "poscar_readback": "passed",
+        "seconds": 2.714
+      },
+      {
+        "surface": "synthetic_step",
+        "molecule": "name:CO2",
+        "atom_count": 24,
+        "status": "completed",
+        "stats": {
+          "attempted": 6652,
+          "sampled": 1339,
+          "accepted": 438,
+          "duplicate": 406,
+          "similarity": 0,
+          "flagged": 419,
+          "repaired": 90,
+          "repair_attempted": 5313,
+          "repair_failed": 5156,
+          "collision": 2682,
+          "periodic_collision": 0,
+          "invalid": 0,
+          "nuclear_coincidence": 0,
+          "below_surface": 0,
+          "outside_cell": 0,
+          "estimated_total": 1344,
+          "status": "completed",
+          "extreme_interface_overlap": 3126
+        },
+        "site_counts": {
+          "ontop": 15,
+          "hollow": 34,
+          "bridge": 38,
+          "off_symmetry": 54
+        },
+        "site_backends": {
+          "version": "periodic-site-union-1.0",
+          "requested": [
+            "native",
+            "voronoi",
+            "catkit"
+          ],
+          "backends": {
+            "native": {
+              "status": "completed",
+              "proposals": 114
+            },
+            "voronoi": {
+              "top": {
+                "status": "completed",
+                "proposals": 27,
+                "image_extent": 2,
+                "stability": "coherent_topology_and_coordinates"
+              }
+            },
+            "catkit": {
+              "top": {
+                "ok": true,
+                "version": "0.5.4",
+                "compatibility": "catkit054-python312-numpy2-v1",
+                "status": "completed",
+                "proposals": 46
+              }
+            }
+          },
+          "tessellation_artifacts_removed": 4,
+          "proposals": 183,
+          "union_sites": 141,
+          "merged": 42
+        },
+        "recommended": 3,
+        "pre_relaxation_statuses": {},
+        "models": [],
+        "error": null,
+        "poscar_readback": "passed",
+        "seconds": 5.403
+      },
+      {
+        "surface": "synthetic_step",
+        "molecule": "smiles:CO",
+        "atom_count": 24,
+        "status": "completed",
+        "stats": {
+          "attempted": 1221,
+          "sampled": 247,
+          "accepted": 157,
+          "duplicate": 6,
+          "similarity": 0,
+          "flagged": 145,
+          "repaired": 46,
+          "repair_attempted": 974,
+          "repair_failed": 926,
+          "collision": 631,
+          "periodic_collision": 0,
+          "invalid": 0,
+          "nuclear_coincidence": 0,
+          "below_surface": 0,
+          "outside_cell": 0,
+          "estimated_total": 252,
+          "status": "completed",
+          "extreme_interface_overlap": 427
+        },
+        "site_counts": {
+          "ontop": 15,
+          "hollow": 34,
+          "bridge": 38,
+          "off_symmetry": 54
+        },
+        "site_backends": {
+          "version": "periodic-site-union-1.0",
+          "requested": [
+            "native",
+            "voronoi",
+            "catkit"
+          ],
+          "backends": {
+            "native": {
+              "status": "completed",
+              "proposals": 114
+            },
+            "voronoi": {
+              "top": {
+                "status": "completed",
+                "proposals": 27,
+                "image_extent": 2,
+                "stability": "coherent_topology_and_coordinates"
+              }
+            },
+            "catkit": {
+              "top": {
+                "ok": true,
+                "version": "0.5.4",
+                "compatibility": "catkit054-python312-numpy2-v1",
+                "status": "completed",
+                "proposals": 46
+              }
+            }
+          },
+          "tessellation_artifacts_removed": 4,
+          "proposals": 183,
+          "union_sites": 141,
+          "merged": 42
+        },
+        "recommended": 3,
+        "pre_relaxation_statuses": {},
+        "models": [],
+        "error": null,
+        "poscar_readback": "passed",
+        "seconds": 1.736
+      },
+      {
+        "surface": "synthetic_step",
+        "molecule": "smiles:N",
+        "atom_count": 24,
+        "status": "completed",
+        "stats": {
+          "attempted": 745,
+          "sampled": 247,
+          "accepted": 208,
+          "duplicate": 5,
+          "similarity": 0,
+          "flagged": 182,
+          "repaired": 42,
+          "repair_attempted": 498,
+          "repair_failed": 456,
+          "collision": 348,
+          "periodic_collision": 0,
+          "invalid": 0,
+          "nuclear_coincidence": 0,
+          "below_surface": 0,
+          "outside_cell": 0,
+          "estimated_total": 252,
+          "status": "completed",
+          "extreme_interface_overlap": 184
+        },
+        "site_counts": {
+          "ontop": 15,
+          "hollow": 34,
+          "bridge": 38,
+          "off_symmetry": 54
+        },
+        "site_backends": {
+          "version": "periodic-site-union-1.0",
+          "requested": [
+            "native",
+            "voronoi",
+            "catkit"
+          ],
+          "backends": {
+            "native": {
+              "status": "completed",
+              "proposals": 114
+            },
+            "voronoi": {
+              "top": {
+                "status": "completed",
+                "proposals": 27,
+                "image_extent": 2,
+                "stability": "coherent_topology_and_coordinates"
+              }
+            },
+            "catkit": {
+              "top": {
+                "ok": true,
+                "version": "0.5.4",
+                "compatibility": "catkit054-python312-numpy2-v1",
+                "status": "completed",
+                "proposals": 46
+              }
+            }
+          },
+          "tessellation_artifacts_removed": 4,
+          "proposals": 183,
+          "union_sites": 141,
+          "merged": 42
+        },
+        "recommended": 3,
+        "pre_relaxation_statuses": {},
+        "models": [],
+        "error": null,
+        "poscar_readback": "passed",
+        "seconds": 1.809
+      },
+      {
+        "surface": "synthetic_step",
+        "molecule": "smiles:c1ccccc1",
+        "atom_count": 24,
+        "status": "completed",
+        "stats": {
+          "attempted": 24307,
+          "sampled": 3000,
+          "accepted": 442,
+          "duplicate": 294,
+          "similarity": 0,
+          "flagged": 426,
+          "repaired": 141,
+          "repair_attempted": 21307,
+          "repair_failed": 21124,
+          "collision": 7557,
+          "periodic_collision": 0,
+          "invalid": 0,
+          "nuclear_coincidence": 0,
+          "below_surface": 0,
+          "outside_cell": 0,
+          "estimated_total": 3000,
+          "status": "completed",
+          "extreme_interface_overlap": 16014
+        },
+        "site_counts": {
+          "ontop": 15,
+          "hollow": 34,
+          "bridge": 38,
+          "off_symmetry": 54
+        },
+        "site_backends": {
+          "version": "periodic-site-union-1.0",
+          "requested": [
+            "native",
+            "voronoi",
+            "catkit"
+          ],
+          "backends": {
+            "native": {
+              "status": "completed",
+              "proposals": 114
+            },
+            "voronoi": {
+              "top": {
+                "status": "completed",
+                "proposals": 27,
+                "image_extent": 2,
+                "stability": "coherent_topology_and_coordinates"
+              }
+            },
+            "catkit": {
+              "top": {
+                "ok": true,
+                "version": "0.5.4",
+                "compatibility": "catkit054-python312-numpy2-v1",
+                "status": "completed",
+                "proposals": 46
+              }
+            }
+          },
+          "tessellation_artifacts_removed": 4,
+          "proposals": 183,
+          "union_sites": 141,
+          "merged": 42
+        },
+        "recommended": 3,
+        "pre_relaxation_statuses": {},
+        "models": [],
+        "error": null,
+        "poscar_readback": "passed",
+        "seconds": 22.131
+      },
+      {
+        "surface": "synthetic_step",
+        "molecule": "smiles:OCCO",
+        "atom_count": 24,
+        "status": "completed",
+        "stats": {
+          "attempted": 4511,
+          "sampled": 583,
+          "accepted": 163,
+          "duplicate": 12,
+          "similarity": 0,
+          "flagged": 145,
+          "repaired": 56,
+          "repair_attempted": 3928,
+          "repair_failed": 3866,
+          "collision": 1836,
+          "periodic_collision": 0,
+          "invalid": 0,
+          "nuclear_coincidence": 0,
+          "below_surface": 0,
+          "outside_cell": 0,
+          "estimated_total": 588,
+          "status": "completed",
+          "extreme_interface_overlap": 2500
+        },
+        "site_counts": {
+          "ontop": 15,
+          "hollow": 34,
+          "bridge": 38,
+          "off_symmetry": 54
+        },
+        "site_backends": {
+          "version": "periodic-site-union-1.0",
+          "requested": [
+            "native",
+            "voronoi",
+            "catkit"
+          ],
+          "backends": {
+            "native": {
+              "status": "completed",
+              "proposals": 114
+            },
+            "voronoi": {
+              "top": {
+                "status": "completed",
+                "proposals": 27,
+                "image_extent": 2,
+                "stability": "coherent_topology_and_coordinates"
+              }
+            },
+            "catkit": {
+              "top": {
+                "ok": true,
+                "version": "0.5.4",
+                "compatibility": "catkit054-python312-numpy2-v1",
+                "status": "completed",
+                "proposals": 46
+              }
+            }
+          },
+          "tessellation_artifacts_removed": 4,
+          "proposals": 183,
+          "union_sites": 141,
+          "merged": 42
+        },
+        "recommended": 3,
+        "pre_relaxation_statuses": {},
+        "models": [],
+        "error": null,
+        "poscar_readback": "passed",
+        "seconds": 4.684
+      },
+      {
+        "surface": "synthetic_MgO",
+        "molecule": "name:CO",
+        "atom_count": 16,
+        "status": "completed",
+        "stats": {
+          "attempted": 1577,
+          "sampled": 434,
+          "accepted": 175,
+          "duplicate": 178,
+          "similarity": 0,
+          "flagged": 167,
+          "repaired": 58,
+          "repair_attempted": 1143,
+          "repair_failed": 1071,
+          "collision": 731,
+          "periodic_collision": 0,
+          "invalid": 0,
+          "nuclear_coincidence": 0,
+          "below_surface": 0,
+          "outside_cell": 0,
+          "estimated_total": 434,
+          "status": "completed",
+          "extreme_interface_overlap": 493
+        },
+        "site_counts": {
+          "ontop": 8,
+          "hollow": 24,
+          "bridge": 24,
+          "off_symmetry": 16
+        },
+        "site_backends": {
+          "version": "periodic-site-union-1.0",
+          "requested": [
+            "native",
+            "voronoi",
+            "catkit"
+          ],
+          "backends": {
+            "native": {
+              "status": "completed",
+              "proposals": 64
+            },
+            "voronoi": {
+              "top": {
+                "status": "completed",
+                "proposals": 24,
+                "image_extent": 2,
+                "stability": "coherent_topology_and_coordinates"
+              }
+            },
+            "catkit": {
+              "top": {
+                "ok": true,
+                "version": "0.5.4",
+                "compatibility": "catkit054-python312-numpy2-v1",
+                "status": "completed",
+                "proposals": 32
+              }
+            }
+          },
+          "tessellation_artifacts_removed": 0,
+          "proposals": 120,
+          "union_sites": 72,
+          "merged": 48
+        },
+        "recommended": 3,
+        "pre_relaxation_statuses": {},
+        "models": [],
+        "error": null,
+        "poscar_readback": "passed",
+        "seconds": 1.535
+      },
+      {
+        "surface": "synthetic_MgO",
+        "molecule": "name:CO2",
+        "atom_count": 16,
+        "status": "completed",
+        "stats": {
+          "attempted": 3529,
+          "sampled": 992,
+          "accepted": 207,
+          "duplicate": 584,
+          "similarity": 0,
+          "flagged": 198,
+          "repaired": 56,
+          "repair_attempted": 2537,
+          "repair_failed": 2413,
+          "collision": 1389,
+          "periodic_collision": 0,
+          "invalid": 0,
+          "nuclear_coincidence": 0,
+          "below_surface": 0,
+          "outside_cell": 0,
+          "estimated_total": 992,
+          "status": "completed",
+          "extreme_interface_overlap": 1349
+        },
+        "site_counts": {
+          "ontop": 8,
+          "hollow": 24,
+          "bridge": 24,
+          "off_symmetry": 16
+        },
+        "site_backends": {
+          "version": "periodic-site-union-1.0",
+          "requested": [
+            "native",
+            "voronoi",
+            "catkit"
+          ],
+          "backends": {
+            "native": {
+              "status": "completed",
+              "proposals": 64
+            },
+            "voronoi": {
+              "top": {
+                "status": "completed",
+                "proposals": 24,
+                "image_extent": 2,
+                "stability": "coherent_topology_and_coordinates"
+              }
+            },
+            "catkit": {
+              "top": {
+                "ok": true,
+                "version": "0.5.4",
+                "compatibility": "catkit054-python312-numpy2-v1",
+                "status": "completed",
+                "proposals": 32
+              }
+            }
+          },
+          "tessellation_artifacts_removed": 0,
+          "proposals": 120,
+          "union_sites": 72,
+          "merged": 48
+        },
+        "recommended": 3,
+        "pre_relaxation_statuses": {},
+        "models": [],
+        "error": null,
+        "poscar_readback": "passed",
+        "seconds": 3.222
+      },
+      {
+        "surface": "synthetic_MgO",
+        "molecule": "smiles:CO",
+        "atom_count": 16,
+        "status": "completed",
+        "stats": {
+          "attempted": 1611,
+          "sampled": 236,
+          "accepted": 90,
+          "duplicate": 17,
+          "similarity": 0,
+          "flagged": 83,
+          "repaired": 38,
+          "repair_attempted": 1375,
+          "repair_failed": 1330,
+          "collision": 608,
+          "periodic_collision": 0,
+          "invalid": 0,
+          "nuclear_coincidence": 0,
+          "below_surface": 0,
+          "outside_cell": 0,
+          "estimated_total": 236,
+          "status": "completed",
+          "extreme_interface_overlap": 896
+        },
+        "site_counts": {
+          "ontop": 8,
+          "hollow": 24,
+          "bridge": 24,
+          "off_symmetry": 16
+        },
+        "site_backends": {
+          "version": "periodic-site-union-1.0",
+          "requested": [
+            "native",
+            "voronoi",
+            "catkit"
+          ],
+          "backends": {
+            "native": {
+              "status": "completed",
+              "proposals": 64
+            },
+            "voronoi": {
+              "top": {
+                "status": "completed",
+                "proposals": 24,
+                "image_extent": 2,
+                "stability": "coherent_topology_and_coordinates"
+              }
+            },
+            "catkit": {
+              "top": {
+                "ok": true,
+                "version": "0.5.4",
+                "compatibility": "catkit054-python312-numpy2-v1",
+                "status": "completed",
+                "proposals": 32
+              }
+            }
+          },
+          "tessellation_artifacts_removed": 0,
+          "proposals": 120,
+          "union_sites": 72,
+          "merged": 48
+        },
+        "recommended": 3,
+        "pre_relaxation_statuses": {},
+        "models": [],
+        "error": null,
+        "poscar_readback": "passed",
+        "seconds": 1.983
+      },
+      {
+        "surface": "synthetic_MgO",
+        "molecule": "smiles:N",
+        "atom_count": 16,
+        "status": "completed",
+        "stats": {
+          "attempted": 1796,
+          "sampled": 336,
+          "accepted": 147,
+          "duplicate": 55,
+          "similarity": 0,
+          "flagged": 130,
+          "repaired": 37,
+          "repair_attempted": 1460,
+          "repair_failed": 1412,
+          "collision": 622,
+          "periodic_collision": 0,
+          "invalid": 0,
+          "nuclear_coincidence": 0,
+          "below_surface": 0,
+          "outside_cell": 0,
+          "estimated_total": 336,
+          "status": "completed",
+          "extreme_interface_overlap": 972
+        },
+        "site_counts": {
+          "ontop": 8,
+          "hollow": 24,
+          "bridge": 24,
+          "off_symmetry": 16
+        },
+        "site_backends": {
+          "version": "periodic-site-union-1.0",
+          "requested": [
+            "native",
+            "voronoi",
+            "catkit"
+          ],
+          "backends": {
+            "native": {
+              "status": "completed",
+              "proposals": 64
+            },
+            "voronoi": {
+              "top": {
+                "status": "completed",
+                "proposals": 24,
+                "image_extent": 2,
+                "stability": "coherent_topology_and_coordinates"
+              }
+            },
+            "catkit": {
+              "top": {
+                "ok": true,
+                "version": "0.5.4",
+                "compatibility": "catkit054-python312-numpy2-v1",
+                "status": "completed",
+                "proposals": 32
+              }
+            }
+          },
+          "tessellation_artifacts_removed": 0,
+          "proposals": 120,
+          "union_sites": 72,
+          "merged": 48
+        },
+        "recommended": 3,
+        "pre_relaxation_statuses": {},
+        "models": [],
+        "error": null,
+        "poscar_readback": "passed",
+        "seconds": 1.599
+      },
+      {
+        "surface": "synthetic_MgO",
+        "molecule": "smiles:c1ccccc1",
+        "atom_count": 16,
+        "status": "completed",
+        "stats": {
+          "attempted": 15959,
+          "sampled": 2542,
+          "accepted": 316,
+          "duplicate": 917,
+          "similarity": 0,
+          "flagged": 289,
+          "repaired": 111,
+          "repair_attempted": 13417,
+          "repair_failed": 13144,
+          "collision": 6797,
+          "periodic_collision": 0,
+          "invalid": 0,
+          "nuclear_coincidence": 0,
+          "below_surface": 0,
+          "outside_cell": 0,
+          "estimated_total": 2542,
+          "status": "completed",
+          "extreme_interface_overlap": 7929
+        },
+        "site_counts": {
+          "ontop": 8,
+          "hollow": 24,
+          "bridge": 24,
+          "off_symmetry": 16
+        },
+        "site_backends": {
+          "version": "periodic-site-union-1.0",
+          "requested": [
+            "native",
+            "voronoi",
+            "catkit"
+          ],
+          "backends": {
+            "native": {
+              "status": "completed",
+              "proposals": 64
+            },
+            "voronoi": {
+              "top": {
+                "status": "completed",
+                "proposals": 24,
+                "image_extent": 2,
+                "stability": "coherent_topology_and_coordinates"
+              }
+            },
+            "catkit": {
+              "top": {
+                "ok": true,
+                "version": "0.5.4",
+                "compatibility": "catkit054-python312-numpy2-v1",
+                "status": "completed",
+                "proposals": 32
+              }
+            }
+          },
+          "tessellation_artifacts_removed": 0,
+          "proposals": 120,
+          "union_sites": 72,
+          "merged": 48
+        },
+        "recommended": 3,
+        "pre_relaxation_statuses": {},
+        "models": [],
+        "error": null,
+        "poscar_readback": "passed",
+        "seconds": 15.179
+      },
+      {
+        "surface": "synthetic_MgO",
+        "molecule": "smiles:OCCO",
+        "atom_count": 16,
+        "status": "completed",
+        "stats": {
+          "attempted": 4163,
+          "sampled": 534,
+          "accepted": 99,
+          "duplicate": 62,
+          "similarity": 0,
+          "flagged": 90,
+          "repaired": 31,
+          "repair_attempted": 3629,
+          "repair_failed": 3555,
+          "collision": 1634,
+          "periodic_collision": 0,
+          "invalid": 0,
+          "nuclear_coincidence": 0,
+          "below_surface": 0,
+          "outside_cell": 0,
+          "estimated_total": 534,
+          "status": "completed",
+          "extreme_interface_overlap": 2368
+        },
+        "site_counts": {
+          "ontop": 8,
+          "hollow": 24,
+          "bridge": 24,
+          "off_symmetry": 16
+        },
+        "site_backends": {
+          "version": "periodic-site-union-1.0",
+          "requested": [
+            "native",
+            "voronoi",
+            "catkit"
+          ],
+          "backends": {
+            "native": {
+              "status": "completed",
+              "proposals": 64
+            },
+            "voronoi": {
+              "top": {
+                "status": "completed",
+                "proposals": 24,
+                "image_extent": 2,
+                "stability": "coherent_topology_and_coordinates"
+              }
+            },
+            "catkit": {
+              "top": {
+                "ok": true,
+                "version": "0.5.4",
+                "compatibility": "catkit054-python312-numpy2-v1",
+                "status": "completed",
+                "proposals": 32
+              }
+            }
+          },
+          "tessellation_artifacts_removed": 0,
+          "proposals": 120,
+          "union_sites": 72,
+          "merged": 48
+        },
+        "recommended": 3,
+        "pre_relaxation_statuses": {},
+        "models": [],
+        "error": null,
+        "poscar_readback": "passed",
+        "seconds": 4.415
+      }
+    ],
+    "DFT_basin_recall_measured": false,
+    "temporary_structures_removed": true,
+    "source_sha256": {
+      "adsorption-C.py": "5f54c1b23b3162bd54c5b20327780ee5ef6360aebae8e4a0a95be93f16f5dd9d",
+      "adsorption_support/__init__.py": "f867c83c9a772683a047c1547e9a03924faf23548a2be26b4f283dcab9a0d347",
+      "adsorption_support/backend_config.py": "37c79d5a246489e1a3ad921eedad51ffc065411da3085e90635e520b011d425a",
+      "adsorption_support/binding.py": "8292457c74d7c4b99116c2431cd39352e1bb0f65da8164ea1db8283823f3565e",
+      "adsorption_support/chemistry.py": "a0c994d6a2dae2a81c73c96e2cda2c8fb37841339661c55dbb653b711f0ee02e",
+      "adsorption_support/conformers.py": "e70cf0510c8ac6de1e05360784505ed471430016ee4bff2fa41e424769041835",
+      "adsorption_support/curation.py": "3145360d65060408bee95ab9c930de11a0208e4632ff1b55bce8772cd203354e",
+      "adsorption_support/descriptors.py": "1144b5b489d71997231206be87809e353f0098e6b639564212b87d277c4493da",
+      "adsorption_support/embedded_viewer.py": "43dcd8951bf3ff40ea8e5ee49a0f242b28fa6b2859a7d2085ede179eaebd8aaa",
+      "adsorption_support/energy.py": "62daa9b0538a78e7da61ceb02e67601b84db4469222afea91b755da802b985f4",
+      "adsorption_support/equivalence.py": "00c44d4cabe8ea3562015080bd6f8d9ee4b7f0071e91858c5acb1cdf45dded14",
+      "adsorption_support/file_drop.py": "ae80589c20df4452bef3a8c2dc42f08f2f8b385cd599cc92fe80f424379db017",
+      "adsorption_support/flexible.py": "292739f0e1780bd3922a4f19d7dcfbd657bd5a95c0f81cdf167c9927764884ef",
+      "adsorption_support/geometry.py": "58061344f3e828e696485dfe0b9ee3fb42cf7f2bb03f0813d9382dc9660a7da3",
+      "adsorption_support/gui.py": "62370a4041c37c2d5dd44d6c0d81b969ec1ab7abff086db448655f6f7a5a0c3b",
+      "adsorption_support/guided_setup.py": "d1f23d2e9aa37d75617245d84ef54eda7f00567cd5d5bc0065d3cf9a172b0fb4",
+      "adsorption_support/identity.py": "597357101a4cb50306cca1a3a142515adacf54433f1d5e2467cca64064c6cf58",
+      "adsorption_support/input_preflight.py": "780e0e236d4f9274f2143e092d0017dcfa62bf035f053191d8e52ffd7f557c09",
+      "adsorption_support/input_selection.py": "10f29433f7e8c6aa6efde0946a152628a628a8069557252c82e97b5ddfc9bd97",
+      "adsorption_support/launcher.py": "e31a559bf236e8c1e36968f14fcfc238a7da0aa30a992ad96d6bacc3495dff62",
+      "adsorption_support/matching.py": "3ae97ef480ff044ff621aa5d47fc4c0a570d477a060bd4c48965ac5997533964",
+      "adsorption_support/model_worker.py": "4c2a28b5754233d57e909717bf069cf320868766ad2da4fef615531fca8ee7d4",
+      "adsorption_support/models.py": "7113f832986d71042a073332ec7a8ec850b47874ff65b9d4a8cfacec701fffe9",
+      "adsorption_support/molecule_io.py": "428f9dbc4fe7e908d9285112e98169a138122e18f87bb53e68b02d340d58f10a",
+      "adsorption_support/orientation.py": "5fa487a049230a57d8b51da5d5a886e79aa327765003d6704f2ca0fc94bb053a",
+      "adsorption_support/pipeline.py": "0224f20b8fa7cdb328de3421e65046178082a73b90ac7dab2c5df34d17e8caf0",
+      "adsorption_support/poscar_writer.py": "8997b94ec9641390d19c2769c85b8b91e0f9e19253a71d74f52f53a5a8e246f3",
+      "adsorption_support/preview_worker.py": "b85e3102acd061a4b4de580546d6e7486bbefa860c8572c333b46662e648048f",
+      "adsorption_support/provenance.py": "440adaf49ad1f382eb2bd7d8d2d82790f193ffb14f519ff44398cf861cab27bc",
+      "adsorption_support/queue_panel.py": "6ca8b2919e7662afc2bad7d2b4e2f9a4df8a1623a5c208d0233c8daaf0c41701",
+      "adsorption_support/reference_validation.py": "6446c0702ebc74ed97369fef8a7799b9d351042490f3ae0a1bded5386ca374df",
+      "adsorption_support/refinement.py": "32a0e322563f645dce0ff3d826c3e3d7da2fed1e7e8f377cda714c7eee5b9359",
+      "adsorption_support/reporting.py": "a70bff77761efec7865b28bcc0b92ed747e45985c409d7da3e3b7707d81ec5b6",
+      "adsorption_support/result_selection.py": "8e30a2d0aeb952010f1fd559b34c49cf97e86c8065e51e8876a73c3bd8181c91",
+      "adsorption_support/screening.py": "2d4391790ad28377dd06b0231e3a31cb799145149b946f192a7907d6b9f34450",
+      "adsorption_support/search.py": "923f0e649c5a40ce35942cd5a4de0ca44e43fd83da3f7a554cff43c0203c4f0f",
+      "adsorption_support/site_backends.py": "e12fd148f44db71ade47e8af14eec126293963a08589f876352cf4912e57893e",
+      "adsorption_support/site_worker.py": "c39d8533566e97bd3083e38a9c469f681ccf5a6f22bcc1c7d50aee00fc71b456",
+      "adsorption_support/sites.py": "7ce67594dae8ceb65fd2844817bf4c098ebd057bf93d94da1967bda76353de5f",
+      "adsorption_support/surface_input.py": "0b85fd74330ad495218eb5c316b0fcfbbfd83ab06cd445ad39cbe475bcab1baa",
+      "adsorption_support/task_store.py": "d72379c976752b27868a87193b61e93816b27e727df1b1baeaf5518b2ed52fa1",
+      "adsorption_support/tasks.py": "a6cb275555737b596b856096f2f26fd31cca78f99082775340de3f0d100a0892",
+      "adsorption_support/terminal_results.py": "9ce79da2fc8b8d919452ee342c53e69ef8ebbf81a18a682da875a6cf3901bce2",
+      "adsorption_support/terminal_ui.py": "7666554a01bb8c61cbf8084bf2168c5cb30c5fc74aa11baf5ab85cb3bc9a4cfd",
+      "adsorption_support/tk_lifecycle.py": "9bc2e62fe62b947435eaae89706b0e98e1cfb7e7b0a5b5081c75a67bf6fd77b1",
+      "adsorption_support/viewer.py": "9b411aa8693c256418b33363eb3c90856c22c5d132c46c18b7992df81a3b459d",
+      "adsorption_support/viewer_scene.py": "dc31232c98a751f381003b5563a9a83f85bccb2d0f6973025595351fd5cf832f"
+    },
+    "summary": {
+      "completed": 36
+    }
+  },
+  "two_model_matrix": {
+    "kind": "synthetic_backend_integration_not_DFT_validation",
+    "cases": [
+      {
+        "surface": "Cu111",
+        "molecule": "name:CO",
+        "atom_count": 12,
+        "status": "completed",
+        "stats": {
+          "attempted": 114,
+          "sampled": 84,
+          "accepted": 57,
+          "duplicate": 30,
+          "similarity": 0,
+          "flagged": 48,
+          "repaired": 9,
+          "repair_attempted": 30,
+          "repair_failed": 21,
+          "collision": 27,
+          "periodic_collision": 0,
+          "invalid": 0,
+          "nuclear_coincidence": 0,
+          "below_surface": 0,
+          "outside_cell": 0,
+          "estimated_total": 84,
+          "status": "completed"
+        },
+        "site_counts": {
+          "ontop": 4,
+          "hollow": 8,
+          "bridge": 12,
+          "off_symmetry": 8
+        },
+        "site_backends": {
+          "version": "periodic-site-union-1.0",
+          "requested": [
+            "native",
+            "voronoi",
+            "catkit"
+          ],
+          "backends": {
+            "native": {
+              "status": "completed",
+              "proposals": 32
+            },
+            "voronoi": {
+              "top": {
+                "status": "completed",
+                "proposals": 20,
+                "image_extent": 2,
+                "stability": "coherent_topology_and_coordinates"
+              }
+            },
+            "catkit": {
+              "top": {
+                "ok": true,
+                "version": "0.5.4",
+                "compatibility": "catkit054-python312-numpy2-v1",
+                "status": "completed",
+                "proposals": 24
+              }
+            }
+          },
+          "tessellation_artifacts_removed": 0,
+          "proposals": 76,
+          "union_sites": 32,
+          "merged": 44
+        },
+        "recommended": 3,
+        "pre_relaxation_statuses": {
+          "step_limit": 2
+        },
+        "counts": {
+          "original_candidates": 57,
+          "descriptor_candidates": 57,
+          "model_relaxation_attempts": 2,
+          "numerical_converged": 0,
+          "eligible_endpoint_groups": 2,
+          "recommended": 3
+        },
+        "adaptive_rounds": null,
+        "model_agreement": {
+          "candidates": [
+            {
+              "candidate_id": 1,
+              "relative_energies_eV": [
+                0.012744876490607737,
+                0.014087872585420769
+              ],
+              "normalized_ranks": [
+                1.0,
+                1.0
+              ],
+              "consensus_rank": 1.0,
+              "rank_span": 0.0
+            },
+            {
+              "candidate_id": 2,
+              "relative_energies_eV": [
+                0.0,
+                0.0
+              ],
+              "normalized_ranks": [
+                0.0,
+                0.0
+              ],
+              "consensus_rank": 0.0,
+              "rank_span": 0.0
+            }
+          ],
+          "incomplete_candidate_ids": [],
+          "model_count": 2,
+          "status": "complete",
+          "comparison": "same_geometry_and_composition; within_model_relative_ranks_only",
+          "calibrated_uncertainty": false,
+          "tie_tolerance_eV": 0.0001
+        },
+        "models": [
+          {
+            "name": "mace-mh-1.model",
+            "kind": "mace",
+            "checkpoint": "mace-mh-1.model",
+            "checkpoint_sha256": "a522eb7f59c7879963d41586528f4980baf33e086c94aa92e3eafdeccad3be47",
+            "package": "mace-torch",
+            "package_version": "0.3.16",
+            "head_or_task": "omat_pbe",
+            "device": "cpu",
+            "dtype": "float64",
+            "atomic_numbers": [
+              1,
+              2,
+              3,
+              4,
+              5,
+              6,
+              7,
+              8,
+              9,
+              10,
+              11,
+              12,
+              13,
+              14,
+              15,
+              16,
+              17,
+              18,
+              19,
+              20,
+              21,
+              22,
+              23,
+              24,
+              25,
+              26,
+              27,
+              28,
+              29,
+              30,
+              31,
+              32,
+              33,
+              34,
+              35,
+              36,
+              37,
+              38,
+              39,
+              40,
+              41,
+              42,
+              43,
+              44,
+              45,
+              46,
+              47,
+              48,
+              49,
+              50,
+              51,
+              52,
+              53,
+              54,
+              55,
+              56,
+              57,
+              58,
+              59,
+              60,
+              61,
+              62,
+              63,
+              64,
+              65,
+              66,
+              67,
+              68,
+              69,
+              70,
+              71,
+              72,
+              73,
+              74,
+              75,
+              76,
+              77,
+              78,
+              79,
+              80,
+              81,
+              82,
+              83,
+              89,
+              90,
+              91,
+              92,
+              93,
+              94
+            ],
+            "energy_units": "eV",
+            "force_units": "eV/angstrom",
+            "energy_quantity": "model_energy_with_model_specific_reference",
+            "dispersion": {
+              "method": "pbe",
+              "package_version": "1.7.0",
+              "damping": "d3bj",
+              "params_tweaks": {
+                "method": "pbe",
+                "atm": false
+              },
+              "additional_correction_explicitly_requested": true
+            },
+            "charge_spin_conditioned": false,
+            "offline": true,
+            "scope": "unqualified interface prescreening",
+            "qualified": false,
+            "validation_evidence": []
+          },
+          {
+            "name": "mace-mpa-0-medium.model",
+            "kind": "mace",
+            "checkpoint": "mace-mpa-0-medium.model",
+            "checkpoint_sha256": "75428afe3a1d7d8062e19bcaabd5c433623cabf308242ec9fb493e38604fb638",
+            "package": "mace-torch",
+            "package_version": "0.3.16",
+            "head_or_task": "default",
+            "device": "cpu",
+            "dtype": "float64",
+            "atomic_numbers": [
+              1,
+              2,
+              3,
+              4,
+              5,
+              6,
+              7,
+              8,
+              9,
+              10,
+              11,
+              12,
+              13,
+              14,
+              15,
+              16,
+              17,
+              18,
+              19,
+              20,
+              21,
+              22,
+              23,
+              24,
+              25,
+              26,
+              27,
+              28,
+              29,
+              30,
+              31,
+              32,
+              33,
+              34,
+              35,
+              36,
+              37,
+              38,
+              39,
+              40,
+              41,
+              42,
+              43,
+              44,
+              45,
+              46,
+              47,
+              48,
+              49,
+              50,
+              51,
+              52,
+              53,
+              54,
+              55,
+              56,
+              57,
+              58,
+              59,
+              60,
+              61,
+              62,
+              63,
+              64,
+              65,
+              66,
+              67,
+              68,
+              69,
+              70,
+              71,
+              72,
+              73,
+              74,
+              75,
+              76,
+              77,
+              78,
+              79,
+              80,
+              81,
+              82,
+              83,
+              89,
+              90,
+              91,
+              92,
+              93,
+              94
+            ],
+            "energy_units": "eV",
+            "force_units": "eV/angstrom",
+            "energy_quantity": "model_energy_with_model_specific_reference",
+            "dispersion": {
+              "method": "pbe",
+              "package_version": "1.7.0",
+              "damping": "d3bj",
+              "params_tweaks": {
+                "method": "pbe",
+                "atm": false
+              },
+              "additional_correction_explicitly_requested": true
+            },
+            "charge_spin_conditioned": false,
+            "offline": true,
+            "scope": "unqualified interface prescreening",
+            "qualified": false,
+            "validation_evidence": []
+          }
+        ],
+        "error": null,
+        "poscar_readback": "passed",
+        "seconds": 7.542
+      },
+      {
+        "surface": "Cu111",
+        "molecule": "name:CO2",
+        "atom_count": 12,
+        "status": "completed",
+        "stats": {
+          "attempted": 302,
+          "sampled": 192,
+          "accepted": 72,
+          "duplicate": 119,
+          "similarity": 0,
+          "flagged": 63,
+          "repaired": 11,
+          "repair_attempted": 110,
+          "repair_failed": 90,
+          "collision": 88,
+          "periodic_collision": 0,
+          "invalid": 0,
+          "nuclear_coincidence": 0,
+          "below_surface": 0,
+          "outside_cell": 0,
+          "estimated_total": 192,
+          "status": "completed",
+          "extreme_interface_overlap": 23
+        },
+        "site_counts": {
+          "ontop": 4,
+          "hollow": 8,
+          "bridge": 12,
+          "off_symmetry": 8
+        },
+        "site_backends": {
+          "version": "periodic-site-union-1.0",
+          "requested": [
+            "native",
+            "voronoi",
+            "catkit"
+          ],
+          "backends": {
+            "native": {
+              "status": "completed",
+              "proposals": 32
+            },
+            "voronoi": {
+              "top": {
+                "status": "completed",
+                "proposals": 20,
+                "image_extent": 2,
+                "stability": "coherent_topology_and_coordinates"
+              }
+            },
+            "catkit": {
+              "top": {
+                "ok": true,
+                "version": "0.5.4",
+                "compatibility": "catkit054-python312-numpy2-v1",
+                "status": "completed",
+                "proposals": 24
+              }
+            }
+          },
+          "tessellation_artifacts_removed": 0,
+          "proposals": 76,
+          "union_sites": 32,
+          "merged": 44
+        },
+        "recommended": 3,
+        "pre_relaxation_statuses": {
+          "step_limit": 2
+        },
+        "counts": {
+          "original_candidates": 72,
+          "descriptor_candidates": 72,
+          "model_relaxation_attempts": 2,
+          "numerical_converged": 0,
+          "eligible_endpoint_groups": 2,
+          "recommended": 3
+        },
+        "adaptive_rounds": null,
+        "model_agreement": {
+          "candidates": [
+            {
+              "candidate_id": 1,
+              "relative_energies_eV": [
+                2.469443388856888,
+                1.8607190322072142
+              ],
+              "normalized_ranks": [
+                1.0,
+                1.0
+              ],
+              "consensus_rank": 1.0,
+              "rank_span": 0.0
+            },
+            {
+              "candidate_id": 2,
+              "relative_energies_eV": [
+                0.0,
+                0.0
+              ],
+              "normalized_ranks": [
+                0.0,
+                0.0
+              ],
+              "consensus_rank": 0.0,
+              "rank_span": 0.0
+            }
+          ],
+          "incomplete_candidate_ids": [],
+          "model_count": 2,
+          "status": "complete",
+          "comparison": "same_geometry_and_composition; within_model_relative_ranks_only",
+          "calibrated_uncertainty": false,
+          "tie_tolerance_eV": 0.0001
+        },
+        "models": [
+          {
+            "name": "mace-mh-1.model",
+            "kind": "mace",
+            "checkpoint": "mace-mh-1.model",
+            "checkpoint_sha256": "a522eb7f59c7879963d41586528f4980baf33e086c94aa92e3eafdeccad3be47",
+            "package": "mace-torch",
+            "package_version": "0.3.16",
+            "head_or_task": "omat_pbe",
+            "device": "cpu",
+            "dtype": "float64",
+            "atomic_numbers": [
+              1,
+              2,
+              3,
+              4,
+              5,
+              6,
+              7,
+              8,
+              9,
+              10,
+              11,
+              12,
+              13,
+              14,
+              15,
+              16,
+              17,
+              18,
+              19,
+              20,
+              21,
+              22,
+              23,
+              24,
+              25,
+              26,
+              27,
+              28,
+              29,
+              30,
+              31,
+              32,
+              33,
+              34,
+              35,
+              36,
+              37,
+              38,
+              39,
+              40,
+              41,
+              42,
+              43,
+              44,
+              45,
+              46,
+              47,
+              48,
+              49,
+              50,
+              51,
+              52,
+              53,
+              54,
+              55,
+              56,
+              57,
+              58,
+              59,
+              60,
+              61,
+              62,
+              63,
+              64,
+              65,
+              66,
+              67,
+              68,
+              69,
+              70,
+              71,
+              72,
+              73,
+              74,
+              75,
+              76,
+              77,
+              78,
+              79,
+              80,
+              81,
+              82,
+              83,
+              89,
+              90,
+              91,
+              92,
+              93,
+              94
+            ],
+            "energy_units": "eV",
+            "force_units": "eV/angstrom",
+            "energy_quantity": "model_energy_with_model_specific_reference",
+            "dispersion": {
+              "method": "pbe",
+              "package_version": "1.7.0",
+              "damping": "d3bj",
+              "params_tweaks": {
+                "method": "pbe",
+                "atm": false
+              },
+              "additional_correction_explicitly_requested": true
+            },
+            "charge_spin_conditioned": false,
+            "offline": true,
+            "scope": "unqualified interface prescreening",
+            "qualified": false,
+            "validation_evidence": []
+          },
+          {
+            "name": "mace-mpa-0-medium.model",
+            "kind": "mace",
+            "checkpoint": "mace-mpa-0-medium.model",
+            "checkpoint_sha256": "75428afe3a1d7d8062e19bcaabd5c433623cabf308242ec9fb493e38604fb638",
+            "package": "mace-torch",
+            "package_version": "0.3.16",
+            "head_or_task": "default",
+            "device": "cpu",
+            "dtype": "float64",
+            "atomic_numbers": [
+              1,
+              2,
+              3,
+              4,
+              5,
+              6,
+              7,
+              8,
+              9,
+              10,
+              11,
+              12,
+              13,
+              14,
+              15,
+              16,
+              17,
+              18,
+              19,
+              20,
+              21,
+              22,
+              23,
+              24,
+              25,
+              26,
+              27,
+              28,
+              29,
+              30,
+              31,
+              32,
+              33,
+              34,
+              35,
+              36,
+              37,
+              38,
+              39,
+              40,
+              41,
+              42,
+              43,
+              44,
+              45,
+              46,
+              47,
+              48,
+              49,
+              50,
+              51,
+              52,
+              53,
+              54,
+              55,
+              56,
+              57,
+              58,
+              59,
+              60,
+              61,
+              62,
+              63,
+              64,
+              65,
+              66,
+              67,
+              68,
+              69,
+              70,
+              71,
+              72,
+              73,
+              74,
+              75,
+              76,
+              77,
+              78,
+              79,
+              80,
+              81,
+              82,
+              83,
+              89,
+              90,
+              91,
+              92,
+              93,
+              94
+            ],
+            "energy_units": "eV",
+            "force_units": "eV/angstrom",
+            "energy_quantity": "model_energy_with_model_specific_reference",
+            "dispersion": {
+              "method": "pbe",
+              "package_version": "1.7.0",
+              "damping": "d3bj",
+              "params_tweaks": {
+                "method": "pbe",
+                "atm": false
+              },
+              "additional_correction_explicitly_requested": true
+            },
+            "charge_spin_conditioned": false,
+            "offline": true,
+            "scope": "unqualified interface prescreening",
+            "qualified": false,
+            "validation_evidence": []
+          }
+        ],
+        "error": null,
+        "poscar_readback": "passed",
+        "seconds": 6.666
+      },
+      {
+        "surface": "Cu111",
+        "molecule": "smiles:CO",
+        "atom_count": 12,
+        "status": "completed",
+        "stats": {
+          "attempted": 88,
+          "sampled": 36,
+          "accepted": 35,
+          "duplicate": 0,
+          "similarity": 0,
+          "flagged": 29,
+          "repaired": 7,
+          "repair_attempted": 52,
+          "repair_failed": 45,
+          "collision": 36,
+          "periodic_collision": 0,
+          "invalid": 0,
+          "nuclear_coincidence": 0,
+          "below_surface": 0,
+          "outside_cell": 0,
+          "estimated_total": 36,
+          "status": "completed",
+          "extreme_interface_overlap": 17
+        },
+        "site_counts": {
+          "ontop": 4,
+          "hollow": 8,
+          "bridge": 12,
+          "off_symmetry": 8
+        },
+        "site_backends": {
+          "version": "periodic-site-union-1.0",
+          "requested": [
+            "native",
+            "voronoi",
+            "catkit"
+          ],
+          "backends": {
+            "native": {
+              "status": "completed",
+              "proposals": 32
+            },
+            "voronoi": {
+              "top": {
+                "status": "completed",
+                "proposals": 20,
+                "image_extent": 2,
+                "stability": "coherent_topology_and_coordinates"
+              }
+            },
+            "catkit": {
+              "top": {
+                "ok": true,
+                "version": "0.5.4",
+                "compatibility": "catkit054-python312-numpy2-v1",
+                "status": "completed",
+                "proposals": 24
+              }
+            }
+          },
+          "tessellation_artifacts_removed": 0,
+          "proposals": 76,
+          "union_sites": 32,
+          "merged": 44
+        },
+        "recommended": 3,
+        "pre_relaxation_statuses": {
+          "step_limit": 2
+        },
+        "counts": {
+          "original_candidates": 35,
+          "descriptor_candidates": 35,
+          "model_relaxation_attempts": 2,
+          "numerical_converged": 0,
+          "eligible_endpoint_groups": 2,
+          "recommended": 3
+        },
+        "adaptive_rounds": null,
+        "model_agreement": {
+          "candidates": [
+            {
+              "candidate_id": 1,
+              "relative_energies_eV": [
+                0.0,
+                0.0
+              ],
+              "normalized_ranks": [
+                0.0,
+                0.0
+              ],
+              "consensus_rank": 0.0,
+              "rank_span": 0.0
+            },
+            {
+              "candidate_id": 2,
+              "relative_energies_eV": [
+                0.4926203336892456,
+                0.21352602040408897
+              ],
+              "normalized_ranks": [
+                1.0,
+                1.0
+              ],
+              "consensus_rank": 1.0,
+              "rank_span": 0.0
+            }
+          ],
+          "incomplete_candidate_ids": [],
+          "model_count": 2,
+          "status": "complete",
+          "comparison": "same_geometry_and_composition; within_model_relative_ranks_only",
+          "calibrated_uncertainty": false,
+          "tie_tolerance_eV": 0.0001
+        },
+        "models": [
+          {
+            "name": "mace-mh-1.model",
+            "kind": "mace",
+            "checkpoint": "mace-mh-1.model",
+            "checkpoint_sha256": "a522eb7f59c7879963d41586528f4980baf33e086c94aa92e3eafdeccad3be47",
+            "package": "mace-torch",
+            "package_version": "0.3.16",
+            "head_or_task": "omat_pbe",
+            "device": "cpu",
+            "dtype": "float64",
+            "atomic_numbers": [
+              1,
+              2,
+              3,
+              4,
+              5,
+              6,
+              7,
+              8,
+              9,
+              10,
+              11,
+              12,
+              13,
+              14,
+              15,
+              16,
+              17,
+              18,
+              19,
+              20,
+              21,
+              22,
+              23,
+              24,
+              25,
+              26,
+              27,
+              28,
+              29,
+              30,
+              31,
+              32,
+              33,
+              34,
+              35,
+              36,
+              37,
+              38,
+              39,
+              40,
+              41,
+              42,
+              43,
+              44,
+              45,
+              46,
+              47,
+              48,
+              49,
+              50,
+              51,
+              52,
+              53,
+              54,
+              55,
+              56,
+              57,
+              58,
+              59,
+              60,
+              61,
+              62,
+              63,
+              64,
+              65,
+              66,
+              67,
+              68,
+              69,
+              70,
+              71,
+              72,
+              73,
+              74,
+              75,
+              76,
+              77,
+              78,
+              79,
+              80,
+              81,
+              82,
+              83,
+              89,
+              90,
+              91,
+              92,
+              93,
+              94
+            ],
+            "energy_units": "eV",
+            "force_units": "eV/angstrom",
+            "energy_quantity": "model_energy_with_model_specific_reference",
+            "dispersion": {
+              "method": "pbe",
+              "package_version": "1.7.0",
+              "damping": "d3bj",
+              "params_tweaks": {
+                "method": "pbe",
+                "atm": false
+              },
+              "additional_correction_explicitly_requested": true
+            },
+            "charge_spin_conditioned": false,
+            "offline": true,
+            "scope": "unqualified interface prescreening",
+            "qualified": false,
+            "validation_evidence": []
+          },
+          {
+            "name": "mace-mpa-0-medium.model",
+            "kind": "mace",
+            "checkpoint": "mace-mpa-0-medium.model",
+            "checkpoint_sha256": "75428afe3a1d7d8062e19bcaabd5c433623cabf308242ec9fb493e38604fb638",
+            "package": "mace-torch",
+            "package_version": "0.3.16",
+            "head_or_task": "default",
+            "device": "cpu",
+            "dtype": "float64",
+            "atomic_numbers": [
+              1,
+              2,
+              3,
+              4,
+              5,
+              6,
+              7,
+              8,
+              9,
+              10,
+              11,
+              12,
+              13,
+              14,
+              15,
+              16,
+              17,
+              18,
+              19,
+              20,
+              21,
+              22,
+              23,
+              24,
+              25,
+              26,
+              27,
+              28,
+              29,
+              30,
+              31,
+              32,
+              33,
+              34,
+              35,
+              36,
+              37,
+              38,
+              39,
+              40,
+              41,
+              42,
+              43,
+              44,
+              45,
+              46,
+              47,
+              48,
+              49,
+              50,
+              51,
+              52,
+              53,
+              54,
+              55,
+              56,
+              57,
+              58,
+              59,
+              60,
+              61,
+              62,
+              63,
+              64,
+              65,
+              66,
+              67,
+              68,
+              69,
+              70,
+              71,
+              72,
+              73,
+              74,
+              75,
+              76,
+              77,
+              78,
+              79,
+              80,
+              81,
+              82,
+              83,
+              89,
+              90,
+              91,
+              92,
+              93,
+              94
+            ],
+            "energy_units": "eV",
+            "force_units": "eV/angstrom",
+            "energy_quantity": "model_energy_with_model_specific_reference",
+            "dispersion": {
+              "method": "pbe",
+              "package_version": "1.7.0",
+              "damping": "d3bj",
+              "params_tweaks": {
+                "method": "pbe",
+                "atm": false
+              },
+              "additional_correction_explicitly_requested": true
+            },
+            "charge_spin_conditioned": false,
+            "offline": true,
+            "scope": "unqualified interface prescreening",
+            "qualified": false,
+            "validation_evidence": []
+          }
+        ],
+        "error": null,
+        "poscar_readback": "passed",
+        "seconds": 6.165
+      },
+      {
+        "surface": "Cu111",
+        "molecule": "smiles:N",
+        "atom_count": 12,
+        "status": "completed",
+        "stats": {
+          "attempted": 38,
+          "sampled": 36,
+          "accepted": 38,
+          "duplicate": 0,
+          "similarity": 0,
+          "flagged": 25,
+          "repaired": 2,
+          "repair_attempted": 2,
+          "repair_failed": 0,
+          "collision": 0,
+          "periodic_collision": 0,
+          "invalid": 0,
+          "nuclear_coincidence": 0,
+          "below_surface": 0,
+          "outside_cell": 0,
+          "estimated_total": 36,
+          "status": "completed"
+        },
+        "site_counts": {
+          "ontop": 4,
+          "hollow": 8,
+          "bridge": 12,
+          "off_symmetry": 8
+        },
+        "site_backends": {
+          "version": "periodic-site-union-1.0",
+          "requested": [
+            "native",
+            "voronoi",
+            "catkit"
+          ],
+          "backends": {
+            "native": {
+              "status": "completed",
+              "proposals": 32
+            },
+            "voronoi": {
+              "top": {
+                "status": "completed",
+                "proposals": 20,
+                "image_extent": 2,
+                "stability": "coherent_topology_and_coordinates"
+              }
+            },
+            "catkit": {
+              "top": {
+                "ok": true,
+                "version": "0.5.4",
+                "compatibility": "catkit054-python312-numpy2-v1",
+                "status": "completed",
+                "proposals": 24
+              }
+            }
+          },
+          "tessellation_artifacts_removed": 0,
+          "proposals": 76,
+          "union_sites": 32,
+          "merged": 44
+        },
+        "recommended": 3,
+        "pre_relaxation_statuses": {},
+        "counts": {
+          "original_candidates": 38,
+          "descriptor_candidates": 38,
+          "model_relaxation_attempts": 0,
+          "numerical_converged": 0,
+          "eligible_endpoint_groups": 0,
+          "recommended": 3
+        },
+        "adaptive_rounds": null,
+        "model_agreement": null,
+        "models": [],
+        "error": null,
+        "poscar_readback": "passed",
+        "seconds": 0.841
+      },
+      {
+        "surface": "Cu111",
+        "molecule": "smiles:c1ccccc1",
+        "atom_count": 12,
+        "status": "completed",
+        "stats": {
+          "attempted": 1320,
+          "sampled": 492,
+          "accepted": 105,
+          "duplicate": 351,
+          "similarity": 0,
+          "flagged": 101,
+          "repaired": 42,
+          "repair_attempted": 828,
+          "repair_failed": 594,
+          "collision": 126,
+          "periodic_collision": 432,
+          "invalid": 0,
+          "nuclear_coincidence": 0,
+          "below_surface": 0,
+          "outside_cell": 0,
+          "estimated_total": 492,
+          "status": "completed",
+          "extreme_interface_overlap": 306
+        },
+        "site_counts": {
+          "ontop": 4,
+          "hollow": 8,
+          "bridge": 12,
+          "off_symmetry": 8
+        },
+        "site_backends": {
+          "version": "periodic-site-union-1.0",
+          "requested": [
+            "native",
+            "voronoi",
+            "catkit"
+          ],
+          "backends": {
+            "native": {
+              "status": "completed",
+              "proposals": 32
+            },
+            "voronoi": {
+              "top": {
+                "status": "completed",
+                "proposals": 20,
+                "image_extent": 2,
+                "stability": "coherent_topology_and_coordinates"
+              }
+            },
+            "catkit": {
+              "top": {
+                "ok": true,
+                "version": "0.5.4",
+                "compatibility": "catkit054-python312-numpy2-v1",
+                "status": "completed",
+                "proposals": 24
+              }
+            }
+          },
+          "tessellation_artifacts_removed": 0,
+          "proposals": 76,
+          "union_sites": 32,
+          "merged": 44
+        },
+        "recommended": 3,
+        "pre_relaxation_statuses": {},
+        "counts": {
+          "original_candidates": 105,
+          "descriptor_candidates": 105,
+          "model_relaxation_attempts": 0,
+          "numerical_converged": 0,
+          "eligible_endpoint_groups": 0,
+          "recommended": 3
+        },
+        "adaptive_rounds": null,
+        "model_agreement": null,
+        "models": [],
+        "error": null,
+        "poscar_readback": "passed",
+        "seconds": 2.035
+      },
+      {
+        "surface": "Cu111",
+        "molecule": "smiles:OCCO",
+        "atom_count": 12,
+        "status": "completed",
+        "stats": {
+          "attempted": 412,
+          "sampled": 84,
+          "accepted": 43,
+          "duplicate": 11,
+          "similarity": 0,
+          "flagged": 34,
+          "repaired": 7,
+          "repair_attempted": 328,
+          "repair_failed": 321,
+          "collision": 139,
+          "periodic_collision": 0,
+          "invalid": 0,
+          "nuclear_coincidence": 0,
+          "below_surface": 0,
+          "outside_cell": 0,
+          "estimated_total": 84,
+          "status": "completed",
+          "extreme_interface_overlap": 219
+        },
+        "site_counts": {
+          "ontop": 4,
+          "hollow": 8,
+          "bridge": 12,
+          "off_symmetry": 8
+        },
+        "site_backends": {
+          "version": "periodic-site-union-1.0",
+          "requested": [
+            "native",
+            "voronoi",
+            "catkit"
+          ],
+          "backends": {
+            "native": {
+              "status": "completed",
+              "proposals": 32
+            },
+            "voronoi": {
+              "top": {
+                "status": "completed",
+                "proposals": 20,
+                "image_extent": 2,
+                "stability": "coherent_topology_and_coordinates"
+              }
+            },
+            "catkit": {
+              "top": {
+                "ok": true,
+                "version": "0.5.4",
+                "compatibility": "catkit054-python312-numpy2-v1",
+                "status": "completed",
+                "proposals": 24
+              }
+            }
+          },
+          "tessellation_artifacts_removed": 0,
+          "proposals": 76,
+          "union_sites": 32,
+          "merged": 44
+        },
+        "recommended": 3,
+        "pre_relaxation_statuses": {},
+        "counts": {
+          "original_candidates": 43,
+          "descriptor_candidates": 43,
+          "model_relaxation_attempts": 0,
+          "numerical_converged": 0,
+          "eligible_endpoint_groups": 0,
+          "recommended": 3
+        },
+        "adaptive_rounds": null,
+        "model_agreement": null,
+        "models": [],
+        "error": null,
+        "poscar_readback": "passed",
+        "seconds": 1.207
+      }
+    ],
+    "DFT_basin_recall_measured": false,
+    "temporary_structures_removed": true,
+    "source_sha256": {
+      "adsorption-C.py": "5f54c1b23b3162bd54c5b20327780ee5ef6360aebae8e4a0a95be93f16f5dd9d",
+      "adsorption_support/__init__.py": "f867c83c9a772683a047c1547e9a03924faf23548a2be26b4f283dcab9a0d347",
+      "adsorption_support/backend_config.py": "37c79d5a246489e1a3ad921eedad51ffc065411da3085e90635e520b011d425a",
+      "adsorption_support/binding.py": "8292457c74d7c4b99116c2431cd39352e1bb0f65da8164ea1db8283823f3565e",
+      "adsorption_support/chemistry.py": "a0c994d6a2dae2a81c73c96e2cda2c8fb37841339661c55dbb653b711f0ee02e",
+      "adsorption_support/conformers.py": "e70cf0510c8ac6de1e05360784505ed471430016ee4bff2fa41e424769041835",
+      "adsorption_support/curation.py": "3145360d65060408bee95ab9c930de11a0208e4632ff1b55bce8772cd203354e",
+      "adsorption_support/descriptors.py": "1144b5b489d71997231206be87809e353f0098e6b639564212b87d277c4493da",
+      "adsorption_support/embedded_viewer.py": "43dcd8951bf3ff40ea8e5ee49a0f242b28fa6b2859a7d2085ede179eaebd8aaa",
+      "adsorption_support/energy.py": "62daa9b0538a78e7da61ceb02e67601b84db4469222afea91b755da802b985f4",
+      "adsorption_support/equivalence.py": "00c44d4cabe8ea3562015080bd6f8d9ee4b7f0071e91858c5acb1cdf45dded14",
+      "adsorption_support/file_drop.py": "ae80589c20df4452bef3a8c2dc42f08f2f8b385cd599cc92fe80f424379db017",
+      "adsorption_support/flexible.py": "292739f0e1780bd3922a4f19d7dcfbd657bd5a95c0f81cdf167c9927764884ef",
+      "adsorption_support/geometry.py": "58061344f3e828e696485dfe0b9ee3fb42cf7f2bb03f0813d9382dc9660a7da3",
+      "adsorption_support/gui.py": "62370a4041c37c2d5dd44d6c0d81b969ec1ab7abff086db448655f6f7a5a0c3b",
+      "adsorption_support/guided_setup.py": "d1f23d2e9aa37d75617245d84ef54eda7f00567cd5d5bc0065d3cf9a172b0fb4",
+      "adsorption_support/identity.py": "597357101a4cb50306cca1a3a142515adacf54433f1d5e2467cca64064c6cf58",
+      "adsorption_support/input_preflight.py": "780e0e236d4f9274f2143e092d0017dcfa62bf035f053191d8e52ffd7f557c09",
+      "adsorption_support/input_selection.py": "10f29433f7e8c6aa6efde0946a152628a628a8069557252c82e97b5ddfc9bd97",
+      "adsorption_support/launcher.py": "e31a559bf236e8c1e36968f14fcfc238a7da0aa30a992ad96d6bacc3495dff62",
+      "adsorption_support/matching.py": "3ae97ef480ff044ff621aa5d47fc4c0a570d477a060bd4c48965ac5997533964",
+      "adsorption_support/model_worker.py": "4c2a28b5754233d57e909717bf069cf320868766ad2da4fef615531fca8ee7d4",
+      "adsorption_support/models.py": "7113f832986d71042a073332ec7a8ec850b47874ff65b9d4a8cfacec701fffe9",
+      "adsorption_support/molecule_io.py": "428f9dbc4fe7e908d9285112e98169a138122e18f87bb53e68b02d340d58f10a",
+      "adsorption_support/orientation.py": "5fa487a049230a57d8b51da5d5a886e79aa327765003d6704f2ca0fc94bb053a",
+      "adsorption_support/pipeline.py": "0224f20b8fa7cdb328de3421e65046178082a73b90ac7dab2c5df34d17e8caf0",
+      "adsorption_support/poscar_writer.py": "8997b94ec9641390d19c2769c85b8b91e0f9e19253a71d74f52f53a5a8e246f3",
+      "adsorption_support/preview_worker.py": "b85e3102acd061a4b4de580546d6e7486bbefa860c8572c333b46662e648048f",
+      "adsorption_support/provenance.py": "440adaf49ad1f382eb2bd7d8d2d82790f193ffb14f519ff44398cf861cab27bc",
+      "adsorption_support/queue_panel.py": "6ca8b2919e7662afc2bad7d2b4e2f9a4df8a1623a5c208d0233c8daaf0c41701",
+      "adsorption_support/reference_validation.py": "6446c0702ebc74ed97369fef8a7799b9d351042490f3ae0a1bded5386ca374df",
+      "adsorption_support/refinement.py": "32a0e322563f645dce0ff3d826c3e3d7da2fed1e7e8f377cda714c7eee5b9359",
+      "adsorption_support/reporting.py": "a70bff77761efec7865b28bcc0b92ed747e45985c409d7da3e3b7707d81ec5b6",
+      "adsorption_support/result_selection.py": "8e30a2d0aeb952010f1fd559b34c49cf97e86c8065e51e8876a73c3bd8181c91",
+      "adsorption_support/screening.py": "2d4391790ad28377dd06b0231e3a31cb799145149b946f192a7907d6b9f34450",
+      "adsorption_support/search.py": "923f0e649c5a40ce35942cd5a4de0ca44e43fd83da3f7a554cff43c0203c4f0f",
+      "adsorption_support/site_backends.py": "e12fd148f44db71ade47e8af14eec126293963a08589f876352cf4912e57893e",
+      "adsorption_support/site_worker.py": "c39d8533566e97bd3083e38a9c469f681ccf5a6f22bcc1c7d50aee00fc71b456",
+      "adsorption_support/sites.py": "7ce67594dae8ceb65fd2844817bf4c098ebd057bf93d94da1967bda76353de5f",
+      "adsorption_support/surface_input.py": "0b85fd74330ad495218eb5c316b0fcfbbfd83ab06cd445ad39cbe475bcab1baa",
+      "adsorption_support/task_store.py": "d72379c976752b27868a87193b61e93816b27e727df1b1baeaf5518b2ed52fa1",
+      "adsorption_support/tasks.py": "a6cb275555737b596b856096f2f26fd31cca78f99082775340de3f0d100a0892",
+      "adsorption_support/terminal_results.py": "9ce79da2fc8b8d919452ee342c53e69ef8ebbf81a18a682da875a6cf3901bce2",
+      "adsorption_support/terminal_ui.py": "7666554a01bb8c61cbf8084bf2168c5cb30c5fc74aa11baf5ab85cb3bc9a4cfd",
+      "adsorption_support/tk_lifecycle.py": "9bc2e62fe62b947435eaae89706b0e98e1cfb7e7b0a5b5081c75a67bf6fd77b1",
+      "adsorption_support/viewer.py": "9b411aa8693c256418b33363eb3c90856c22c5d132c46c18b7992df81a3b459d",
+      "adsorption_support/viewer_scene.py": "dc31232c98a751f381003b5563a9a83f85bccb2d0f6973025595351fd5cf832f"
+    },
+    "summary": {
+      "completed": 6
+    }
+  }
+}

@@ -1,0 +1,116 @@
+"""Serializable scientific-backend settings, separate from desktop controls."""
+
+from __future__ import annotations
+
+from dataclasses import asdict, dataclass, field
+import math
+import json
+from pathlib import Path
+
+
+@dataclass
+class BackendOptions:
+    site_backends: tuple = ("native", "voronoi", "catkit")
+    catkit_python: str | None = None
+    catkit_path: str | None = None
+    max_image_extent: int = 4
+    selection_budget: int = 20
+    relaxation_budget: int = 40
+    descriptor_budget: int = 2000
+    adaptive_rounds: int = 1
+    bypass_fraction: float = .1
+    soap: dict = field(default_factory=lambda: {"r_cut": 5., "n_max": 6, "l_max": 4, "sigma": .5})
+    models: tuple = ()
+    relaxation: dict = field(default_factory=lambda: {"max_steps": 50, "fmax": .1, "maxstep": .1})
+
+    @classmethod
+    def from_dict(cls, value=None):
+        result = cls(**dict(value or {}))
+        if isinstance(result.site_backends, str):
+            result.site_backends = result.site_backends.split(",")
+        result.site_backends = tuple(dict.fromkeys(result.site_backends))
+        if not result.site_backends or set(result.site_backends) - {"native", "voronoi", "catkit"}:
+            raise ValueError("site_backends 必须包含 native / voronoi / catkit。")
+        for name in ("selection_budget", "relaxation_budget", "descriptor_budget", "max_image_extent"):
+            number = getattr(result, name)
+            if isinstance(number, bool) or int(number) != number or number < 1:
+                raise ValueError(f"{name} 必须为正整数。")
+            setattr(result, name, int(number))
+        if result.max_image_extent < 2:
+            raise ValueError("max_image_extent 必须至少为 2。")
+        if result.descriptor_budget < max(result.selection_budget, result.relaxation_budget):
+            raise ValueError("descriptor_budget 不能小于选样或预弛豫预算。")
+        if isinstance(result.adaptive_rounds, bool) or int(result.adaptive_rounds) != result.adaptive_rounds or not 0 <= result.adaptive_rounds <= 3:
+            raise ValueError("adaptive_rounds 必须为 0–3 的整数。")
+        if not math.isfinite(result.bypass_fraction) or not 0 <= result.bypass_fraction < 1:
+            raise ValueError("bypass_fraction 必须在 [0,1) 内。")
+        if not isinstance(result.soap, dict) or set(result.soap) - {"r_cut", "n_max", "l_max", "sigma"}:
+            raise ValueError("SOAP 参数仅接受 r_cut / n_max / l_max / sigma。")
+        if not isinstance(result.relaxation, dict) or set(result.relaxation) - {"max_steps", "fmax", "maxstep", "optimizer"}:
+            raise ValueError("弛豫参数仅接受 max_steps / fmax / maxstep / optimizer。")
+        for name in ("r_cut", "sigma"):
+            value = result.soap.get(name, 5. if name == "r_cut" else .5)
+            if isinstance(value, bool) or not math.isfinite(value) or value <= (1 if name == "r_cut" else 0):
+                raise ValueError(f"SOAP {name} 必须为有效正数。")
+        for name in ("n_max", "l_max"):
+            value = result.soap.get(name, 6 if name == "n_max" else 4)
+            if isinstance(value, bool) or int(value) != value or value < (1 if name == "n_max" else 0):
+                raise ValueError(f"SOAP {name} 必须为有效整数。")
+        steps = result.relaxation.get("max_steps", 50)
+        if isinstance(steps, bool) or int(steps) != steps or not 0 <= steps <= 50:
+            raise ValueError("预弛豫 max_steps 必须为 0–50 的整数。")
+        for name in ("fmax", "maxstep"):
+            value = result.relaxation.get(name, .1)
+            if isinstance(value, bool) or not math.isfinite(value) or value <= 0:
+                raise ValueError(f"预弛豫 {name} 必须为有限正数。")
+        if result.relaxation.get("fmax", .1) > .5:
+            raise ValueError("预弛豫 fmax 不应大于 0.5 eV/Å。")
+        if result.relaxation.get("optimizer", "FIRE") not in {"FIRE", "BFGS"}:
+            raise ValueError("预弛豫 optimizer 必须为 FIRE 或 BFGS。")
+        result.models = tuple(dict(model) for model in result.models)
+        for model in result.models:
+            known = {"kind", "path", "python", "head", "task", "device", "dtype", "threads", "timeout", "name", "scope", "energy_quantity", "dispersion"}
+            if set(model) - known:
+                raise ValueError(f"未知模型配置字段：{sorted(set(model) - known)}")
+            if model.get("kind") not in {"mace", "uma"}:
+                raise ValueError("模型 kind 必须是 mace 或 uma。")
+            if not model.get("path"):
+                raise ValueError("模型必须指定本地 path。")
+            if model.get("device", "cpu") not in {"cpu", "mps", "cuda"}:
+                raise ValueError("模型 device 必须为 cpu / mps / cuda。")
+            if model.get("dtype", "float64") not in {"float64", "float32"}:
+                raise ValueError("模型 dtype 必须为 float64 / float32。")
+            if isinstance(model.get("threads", 1), bool) or int(model.get("threads", 1)) != model.get("threads", 1) or model.get("threads", 1) < 1:
+                raise ValueError("模型 threads 必须为正整数。")
+            if not math.isfinite(model.get("timeout", 180)) or model.get("timeout", 180) <= 0:
+                raise ValueError("模型 timeout 必须为有限正数。")
+            dispersion = model.get("dispersion")
+            if dispersion is not None and (model["kind"] != "mace" or not isinstance(dispersion, dict)
+                    or dispersion.get("functional") != "pbe" or dispersion.get("damping", "d3bj") != "d3bj"
+                    or set(dispersion) - {"functional", "damping", "path", "three_body"}):
+                raise ValueError("显式色散配置目前支持 MACE + PBE D3(BJ)。")
+        return result
+
+    def as_dict(self):
+        return asdict(self)
+
+
+def load_backend_config(path):
+    """Resolve checkpoint/config paths relative to the file, not shell cwd."""
+    path = Path(path).expanduser().resolve(strict=True)
+    data = json.loads(path.read_text(encoding="utf-8"))
+    for name in ("catkit_python", "catkit_path"):
+        if data.get(name):
+            value = Path(data[name]).expanduser()
+            data[name] = str(value if value.is_absolute() else path.parent / value)
+    for model in data.get("models", []):
+        for name in ("path", "python"):
+            if model.get(name):
+                value = Path(model[name]).expanduser()
+                # Keep venv Python symlinks intact; resolving those can bypass
+                # the environment's site-packages.
+                model[name] = str(value if value.is_absolute() else path.parent / value)
+        if (model.get("dispersion") or {}).get("path"):
+            value = Path(model["dispersion"]["path"]).expanduser()
+            model["dispersion"]["path"] = str(value if value.is_absolute() else path.parent / value)
+    return BackendOptions.from_dict(data)

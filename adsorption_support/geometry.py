@@ -45,6 +45,9 @@ class SamplingOptions:
     binding_kinds: tuple = ("single", "chelate_same_center", "cross_center", "pi", "ring", "free")
     required_anchor_indices: tuple = ()
     chemistry_policy: str = "chon"
+    joint_torsions: bool = False
+    experimental_multidentate: bool = False
+    torsion_max_evaluations: int = 80
 
     @classmethod
     def from_dict(cls, data=None, height=2.0):
@@ -52,6 +55,9 @@ class SamplingOptions:
         if values.get("heights") is None:
             values["heights"] = (height,)
         result = cls(**values)
+        for name in ("joint_torsions", "experimental_multidentate"):
+            if not isinstance(getattr(result, name), bool):
+                raise ValueError(f"{name} 必须为布尔值。")
         if result.chemistry_policy not in {"chon", "geometry"}:
             raise ValueError("chemistry_policy 必须为 chon 或 geometry。")
         for name in ("surface_region_indices", "required_anchor_indices"):
@@ -78,6 +84,8 @@ class SamplingOptions:
             kinds = [item for item in kinds.split(",") if item]
         kinds = tuple(dict.fromkeys(kinds))
         known = {"single", "chelate_same_center", "cross_center", "pi", "ring", "free"}
+        if result.experimental_multidentate:
+            known.add("triple")
         if not kinds or set(kinds) - known:
             raise ValueError("结合方式需要至少选择一种 single / chelate_same_center / cross_center / pi / ring / free。")
         result.binding_kinds = kinds
@@ -104,7 +112,7 @@ class SamplingOptions:
             if field not in ("heights", "distance_scales"):
                 numbers = tuple(x % 360 for x in numbers)
             setattr(result, field, tuple(dict.fromkeys(numbers)))
-        for name in ("conformers", "max_candidates", "budget_per_stratum", "max_denticity"):
+        for name in ("conformers", "max_candidates", "budget_per_stratum", "max_denticity", "torsion_max_evaluations"):
             value = getattr(result, name)
             if not np.isfinite(float(value)) or int(value) != float(value) or int(value) < 1:
                 raise ValueError(f"{name} 必须是正整数。")
@@ -114,8 +122,10 @@ class SamplingOptions:
             if not np.isfinite(float(value)) or int(value) != float(value) or int(value) < 0:
                 raise ValueError(f"{name} 必须是非负整数。")
             setattr(result, name, int(value))
-        if result.max_denticity > 2:
+        if result.max_denticity > (3 if result.experimental_multidentate else 2):
             raise ValueError("当前多齿约束摆放支持 1–2 个锚点；环面/π 模式单独采样。")
+        if result.torsion_max_evaluations > 500:
+            raise ValueError("torsion_max_evaluations 不得超过 500。")
         if len(result.required_anchor_indices) > result.max_denticity:
             raise ValueError("必需同时结合的锚点数超过当前最大结合齿数。")
         if result.pipeline not in ("periodic_contact_v3", "legacy_grid_v2"):
