@@ -90,7 +90,7 @@ def _graph(molecule):
 
 
 def enumerate_binding_modes(molecule, anchors="heavy", *, max_denticity=2,
-                            binding_kinds=None, required_anchor_indices=()):
+                            binding_kinds=None, required_anchor_indices=(), include_donor_hydrogens=False):
     """Propose single/pair/π/ring/free modes, using chemistry only to rank.
 
     ``max_denticity`` bounds explicit atom-anchor groups (1–3). A π bond or
@@ -120,13 +120,18 @@ def enumerate_binding_modes(molecule, anchors="heavy", *, max_denticity=2,
     modes = [{"kind": "single", "anchors": (i,), "priority": priorities[i], "denticity": 1}
              for i in selected]
     if graph is not None:
-        for index in selected:
+        hydrogen_indices = list(selected)
+        if include_donor_hydrogens:
+            hydrogen_indices = list(dict.fromkeys([*hydrogen_indices, *(
+                atom.GetIdx() for atom in graph.GetAtoms() if atom.GetSymbol() == "H"
+                and any(neighbor.GetSymbol() in {"N", "O"} for neighbor in atom.GetNeighbors()))]))
+        for index in hydrogen_indices:
             atom = graph.GetAtomWithIdx(index)
             if atom.GetSymbol() == "H":
                 for neighbor in atom.GetNeighbors():
                     if neighbor.GetSymbol() in _HBOND_ELEMENTS:
                         modes.append({"kind": "single", "anchors": (index,),
-                                      "priority": priorities[index] + 0.5, "denticity": 1,
+                                      "priority": priorities.get(index, 1.) + 0.5, "denticity": 1,
                                       "interaction_type": "hydrogen_bond",
                                       "donor_index": neighbor.GetIdx()})
     if max_denticity >= 2:
@@ -598,7 +603,8 @@ def _face_poses(conformer, site, mode, options, normal, rng):
                 reference = np.asarray(site["coordinate"])
                 assignments = [min(atoms, key=lambda atom: np.linalg.norm(
                     reference + oriented[i] - atom["coordinate"])) for i in chosen]
-                distances = [_distance(conformer[i].specie.symbol, atom, site, scale)
+                weak_face = mode.get("interaction_type") == "weak_face"
+                distances = [_distance(conformer[i].specie.symbol, atom, site, scale, weak=weak_face)
                              for i, atom in zip(chosen, assignments, strict=True)]
                 upper = max(distances) + np.ptp(oriented @ normal) + 5
 
@@ -608,7 +614,7 @@ def _face_poses(conformer, site, mode, options, normal, rng):
 
                 fitted = minimize_scalar(error, bounds=(0, upper), method="bounded")
                 placed = oriented + reference + fitted.x * normal
-                contacts = [_contact(i, atom, d, f"{mode['kind']}_face")
+                contacts = [_contact(i, atom, d, f"{mode['kind']}_face", "weak" if weak_face else "chemical")
                             for i, atom, d in zip(chosen, assignments, distances, strict=True)]
                 residual = math.sqrt(float(fitted.fun) / len(chosen))
                 yield _result(placed, site, placed_mode, contacts, normal, scale,
@@ -770,7 +776,9 @@ def pose_streams(conformer, sites, modes, options, seed=61453, *, max_streams=No
             # Use consecutive ranks rather than raw atom indices as phases.
             # Sparse layer indices can share one residue modulo the angle
             # grid and otherwise make every site start at the same pole.
-            ordered_sites = sorted(local_sites, key=_site_orientation_key)
+            ordered_sites = sorted(local_sites, key=lambda site: (
+                -site.get("chemistry_priority", 1) if _option(options, "chemistry_policy", "geometry") == "chon" else 0,
+                _site_orientation_key(site)))
             faces = (mode.get("requested_ring_face"),)
             if mode["kind"] == "ring" and faces == (None,):
                 faces = (1, -1)
@@ -815,6 +823,7 @@ def pose_streams(conformer, sites, modes, options, seed=61453, *, max_streams=No
                 if max_streams is not None and len(streams) >= max_streams:
                     raise ValueError("分层数超过总起点预算，无法为每层分配一个起点；请提高总预算或减少采样维度。")
                 streams.append({
+                    "budget_weight": mode.get("chemistry_weight", 1.),
                     "key": (environment, mode["kind"], tuple(mode["anchors"]), conformer_id,
                             approach, float(scale), pattern, mode.get("interaction_type", "chemical"), face),
                     "environment": environment, "mode": local_mode,

@@ -11,6 +11,7 @@ import numpy as np
 from scipy.spatial.transform import Rotation
 
 from adsorption_support.geometry import _radii
+from adsorption_support.chemistry import chemical_anchor_rejection
 from adsorption_support.orientation import repaired_orientation
 
 
@@ -18,6 +19,8 @@ class ContactScreen:
     def __init__(self, slab, options):
         self.slab = slab
         self.options = options
+        self.molecular_analysis = None
+        self.surface_analysis = None
         if (not np.all(np.isfinite(slab.lattice.matrix))
                 or abs(np.linalg.det(slab.lattice.matrix)) < 1e-8
                 or not np.all(np.isfinite(slab.cart_coords))):
@@ -140,6 +143,10 @@ class ContactScreen:
         coords = np.asarray(pose["coords"], dtype=float)
         contacts = pose.get("contacts", [])
         reason, flags, metrics = self.evaluate(coords, symbols, contacts)
+        chemical_reason = chemical_anchor_rejection(pose, self.molecular_analysis, self.surface_analysis)
+        if chemical_reason:
+            reason = chemical_reason
+            flags.append(chemical_reason)
         original = dict(pose, reason=reason, flags=sorted(set(pose.get("flags", []) + flags)),
                         metrics=metrics, repair=None)
         yield original

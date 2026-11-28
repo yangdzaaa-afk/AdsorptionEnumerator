@@ -12,7 +12,8 @@ from pathlib import Path
 import numpy as np
 from pymatgen.core import Structure
 
-from adsorption_support.binding import enumerate_binding_modes, pose_streams
+from adsorption_support.binding import _graph, enumerate_binding_modes, pose_streams
+from adsorption_support.chemistry import annotate_surface_sites, apply_chemistry_policy
 from adsorption_support.conformers import build_conformers
 from adsorption_support.equivalence import ContactEquivalence
 from adsorption_support.geometry import surface_frame, unwrap_slab
@@ -25,7 +26,7 @@ from adsorption_support.provenance import file_identity, generation_provenance
 from adsorption_support.surface_input import inspect_surface, preflight_text, read_surface_structure
 
 
-SCIENTIFIC_DEFAULTS_VERSION = "periodic-contact-3.2.0"
+SCIENTIFIC_DEFAULTS_VERSION = "periodic-contact-3.3.0"
 
 
 def _file_identity(path):
@@ -56,6 +57,23 @@ def _plan(streams, sampling):
             f"分层数 {len(streams):,} 超过总预算 {sampling.max_candidates:,}，"
             "无法为每个环境×结合模式×内部构象保留一个起点；请提高总预算。")
     total = min(len(streams) * sampling.budget_per_stratum, sampling.max_candidates)
+    weights = np.asarray([stream.get("budget_weight", 1.) for stream in streams], dtype=float)
+    if not np.all(np.isfinite(weights)) or np.any(weights <= 0):
+        raise ValueError("分层优先级权重必须为有限正数。")
+    if len(streams) and not np.all(weights == weights[0]):
+        allocations = np.ones(len(streams), dtype=int)
+        remaining = total - len(streams)
+        while remaining:
+            capacity = sampling.budget_per_stratum - allocations
+            active = capacity > 0
+            fractions = remaining * (weights * active) / np.sum(weights[active])
+            grants = np.minimum(capacity, np.floor(fractions).astype(int))
+            if not grants.any():
+                order = sorted(np.flatnonzero(active), key=lambda i: (-fractions[i], int(i)))
+                grants[order[:remaining]] = 1
+            allocations += grants
+            remaining -= int(grants.sum())
+        return total, allocations.tolist()
     allocations = [total // len(streams) + (i < total % len(streams))
                    for i in range(len(streams))]
     return total, allocations
@@ -199,11 +217,19 @@ def generate_periodic(poscar, adsorbate, output, *, sampling, site_types, repeat
     if not sites:
         raise ValueError("指定表面没有生成可接近的位点。")
     counts = dict(Counter(site["site_type"] for site in sites))
+    surface_chemistry = annotate_surface_sites(slab, sites)
+    screen.surface_analysis = surface_chemistry
     modes = enumerate_binding_modes(molecule, sampling.anchors, max_denticity=sampling.max_denticity,
                                     binding_kinds=sampling.binding_kinds,
-                                    required_anchor_indices=sampling.required_anchor_indices)
+                                    required_anchor_indices=sampling.required_anchor_indices,
+                                    include_donor_hydrogens=sampling.chemistry_policy == "chon" and sampling.anchors == "heavy")
+    modes, chemistry = apply_chemistry_policy(molecule, _graph(molecule), modes, sampling.chemistry_policy)
+    screen.molecular_analysis = chemistry
+    say(f"离线化学分析 {chemistry['version']}：{chemistry['status']}；"
+        f"排除 {chemistry['excluded_mode_count']} 个不适用的完整分子配位假设（未计入姿态尝试数）。")
     if not modes:
-        raise ValueError("所选结合方式与必需锚点未产生可用模式；请检查最大齿数、分子原子编号及结合方式选择。")
+        raise ValueError("所选结合方式与必需锚点未产生可用模式；请检查化学锚点、最大齿数及结合方式。"
+                         "需要探索非常规配位时可显式使用 chemistry_policy=geometry。")
     report_stage("枚举候选")
     streams = []
     for ci, conformer in enumerate(conformers):
@@ -237,6 +263,7 @@ def generate_periodic(poscar, adsorbate, output, *, sampling, site_types, repeat
     stats.update(estimated_total=planned, status="running")
     rows, rejections, files, memberships = [], [], [], []
     coverage = [{"key": repr(stream["key"]), "allocation": allocation, "sampled": 0,
+                 "chemistry_weight": stream.get("budget_weight", 1.),
                  "site_count": stream.get("site_count"), "observed_sites": set(),
                  "observed_approaches": set(), "observed_scales": set(),
                  "observed_contact_patterns": set(),
@@ -329,6 +356,9 @@ def generate_periodic(poscar, adsorbate, output, *, sampling, site_types, repeat
                     "budget_group": site.get("budget_group", site.get("environment", "unknown")),
                     "placement_score": variant.get("placement_score"),
                     "flags": flags, "flag_count": len(flags),
+                    "chemical_roles": variant["mode"].get("chemical_roles"),
+                    "chemistry_weight": streams[si].get("budget_weight", 1.),
+                    "surface_chemical_environment": site.get("chemical_environment"),
                     "repair_of": sampled_id if variant.get("repair") else None,
                     "repair": variant.get("repair"), "stratum": repr(streams[si]["key"]),
                     "isolated_energy_kcal_mol": conformer.properties.get("energy_kcal_mol"),
@@ -428,6 +458,8 @@ def generate_periodic(poscar, adsorbate, output, *, sampling, site_types, repeat
                                     for side in sorted({site.get("side", "top") for site in sites})},
         "budget_group_count": len({site.get("budget_group", site.get("environment")) for site in sites}),
         "binding_modes": modes,
+        "molecular_chemistry": chemistry,
+        "surface_chemistry": surface_chemistry,
         "sampling_coverage": coverage,
         "sampling_scope": "Finite geometry proposals; local exposed slab patches; atomic/pair/pi/ring/whole-molecule modes; rigid contact placement; no exhaustive continuous search.",
         "coverage_note": "Per-stratum budget limits sampled poses; observed site counts and generator exhaustion are recorded. No claim that all orientations or conformations were enumerated.",

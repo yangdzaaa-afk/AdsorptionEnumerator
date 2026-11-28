@@ -1,6 +1,10 @@
 # 当前版本验证记录
 
-科学参数版本：`periodic-contact-3.2.0`。输出 schema：`adsorption-enumerator-3.2`。
+科学参数版本：`periodic-contact-3.3.0`，规则版本 `chon-intact-1.0`。输出 schema：向后兼容的 `adsorption-enumerator-3.2`。
+
+## 3.3 CHON 化学分析
+
+新增局部化学环境测试与 96 个真实 POSCAR 生成算例（84 个表面/分子交叉组合，12 个 π/环面/双齿补充组合）。交叉组合禁止 socket 网络连接；回读核对分子内部距离、台账坐标、基底及固定约束。理想化基底和短分子覆盖不能代替 DFT 盆地验证。完整规则、文献依据和科学边界见 [CHON 化学分析](CHON_CHEMISTRY.zh-CN.md)。
 
 ## 已有验证证据
 
@@ -8,8 +12,8 @@
 
 | 范围 | 最近完成的结果 | 主要内容 |
 |---|---:|---|
-| `tools/verify.py core` | 343 passed，2 skipped | 周期配对、偏心位置、跨界 CIF、身份、查重、写出、报告、任务与轨迹事件 |
-| `tools/verify.py gui` | 143 passed | 简化界面、文件拖放、预检、原子选择、队列与真实桌面流程 |
+| `tools/verify.py core` | 470 passed，2 skipped | CHON 规则与 96 个生成算例、离线终端输入、周期配对、偏心位置、跨界 CIF、身份、查重、写出、报告、任务与轨迹事件 |
+| `tools/verify.py gui` | 145 passed | 简化界面、文件拖放、预检、原子选择、队列、旧任务化学策略恢复与真实桌面流程 |
 | `tools/verify.py render` | 23 passed | 相机、全部锚点/镜像、集合高亮、旧请求隔离、PNG 记录与重复更新跳过 |
 | Excel 独立环境 | 8 passed | 实际工作簿内容和导出失败后的核心记录保留 |
 

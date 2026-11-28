@@ -584,11 +584,16 @@ def parser() -> argparse.ArgumentParser:
     p.add_argument("--site-types", nargs="+", choices=SITE_TYPES, default=list(SITE_TYPES))
     p.add_argument("--repeat", nargs=3, type=int, default=list(DEFAULT_REPEAT), metavar=("NX", "NY", "NZ"))
     p.add_argument("--seed", type=int, default=DEFAULT_SEED)
-    p.add_argument("--offline", action="store_true", help="禁止查询 PubChem")
+    network = p.add_mutually_exclusive_group()
+    network.add_argument("--offline", dest="offline", action="store_true", default=True,
+                         help="离线运行（默认），禁止查询 PubChem")
+    network.add_argument("--online", dest="offline", action="store_false", help="显式允许查询 PubChem")
     p.add_argument("--no-opt", action="store_true", help="不优化孤立分子的内部构象")
     p.add_argument("--no-plot", action="store_true")
     p.add_argument("--conformers", type=int, default=12, help="ETKDG 内部构象采样数")
     p.add_argument("--anchors", default="heavy", help="heavy / all / 分子原子索引，例如 1,3")
+    p.add_argument("--chemistry-policy", choices=("chon", "geometry"), default="chon",
+                   help="chon：离线分析完整 CHON 分子的常规配位；geometry：保留全部几何假设")
     p.add_argument("--required-anchor-indices", nargs="*", type=int, default=[],
                    help="必须同时结合的分子原子编号（1–2 个，独立于允许锚点集合）")
     p.add_argument("--binding-kinds", nargs="+", choices=("single", "chelate_same_center", "cross_center", "pi", "ring", "free"),
@@ -637,7 +642,7 @@ def cli(argv: list[str] | None = None) -> int:
                  args.site_types, args.repeat, args.offline, args.seed,
                  not args.no_opt, not args.no_plot,
                  options={"reference_geometry": not args.resample_reference, **{name: getattr(args, name) for name in (
-                     "conformers", "anchors", "azimuths", "tilts", "rolls", "heights",
+                     "conformers", "anchors", "chemistry_policy", "azimuths", "tilts", "rolls", "heights",
                      "conformer_rmsd", "energy_window", "dedup_tol", "similarity_tol", "collision_scale",
                      "max_candidates", "site_symmetry", "pipeline", "distance_scales",
                      "free_orientations", "off_symmetry", "max_denticity",

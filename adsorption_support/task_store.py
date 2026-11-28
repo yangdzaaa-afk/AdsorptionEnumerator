@@ -187,7 +187,7 @@ def cli_argv(settings, *, script=None, python=None):
     scalar = ("height", "seed", "conformers", "anchors", "conformer_rmsd", "energy_window", "dedup_tol",
               "similarity_tol", "collision_scale", "max_candidates", "pipeline", "free_orientations",
               "off_symmetry", "max_denticity", "budget_per_stratum", "surface_side", "geometry_mode",
-              "molecular_charge", "molecular_multiplicity", "surface_region_rule")
+              "molecular_charge", "molecular_multiplicity", "surface_region_rule", "chemistry_policy")
     mappings.update((key, "--" + key.replace("_", "-")) for key in scalar)
     for key, flag in mappings.items():
         value = values.get(key)
@@ -203,6 +203,8 @@ def cli_argv(settings, *, script=None, python=None):
                                ("energy_prune", "--energy-prune", False)):
         if values.get(key, default):
             argv.append(flag)
+    if values.get("offline") is False:
+        argv.append("--online")
     for key, flag in (("optimize", "--no-opt"), ("make_plot", "--no-plot"), ("reference_geometry", "--resample-reference")):
         if values.get(key, True) is False:
             argv.append(flag)

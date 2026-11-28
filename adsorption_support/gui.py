@@ -48,7 +48,7 @@ DEFAULTS = {
     "height": 2.0,
     "site_types": ("ontop", "bridge", "hollow"),
     "repeat": (1, 1, 1),
-    "offline": False,
+    "offline": True,
     "seed": 61453,
     "optimize": True,
     "make_plot": True,
@@ -81,12 +81,14 @@ DEFAULTS = {
     "surface_region_rule": "any",
     "binding_kinds": ("single", "chelate_same_center", "cross_center", "pi", "ring", "free"),
     "required_anchor_indices": (),
+    "chemistry_policy": "chon",
     "task_name": "",
 }
 
 PIPELINES = {"periodic_contact_v3": "周期接触与分层采样 v3", "legacy_grid_v2": "固定高度与角度网格 v2"}
 SURFACE_SIDES = {"top": "上表面", "bottom": "下表面", "both": "双面"}
 GEOMETRY_MODES = {"slab": "自动检查真空表面", "manual": "手动指定表面模式（记录判断依据）"}
+CHEMISTRY_POLICIES = {"chon": "CHON 完整分子化学分析", "geometry": "保留全部几何假设"}
 BINDING_LABELS = {"single": "单齿", "chelate_same_center": "双齿连接同一中心", "cross_center": "双齿跨两个中心",
                   "pi": "π 接触", "ring": "环面接触", "free": "自由取向"}
 
@@ -245,7 +247,9 @@ def parse_settings(values: dict) -> dict:
         "max_candidates": scalar("max_candidates", "最大候选数", integer=True, minimum=1),
         "site_symmetry": bool(values.get("site_symmetry", False)),
     }
-    for field, choices, label in (("pipeline", PIPELINES, "生成算法"), ("surface_side", SURFACE_SIDES, "吸附面"), ("geometry_mode", GEOMETRY_MODES, "表面模式")):
+    for field, choices, label in (("pipeline", PIPELINES, "生成算法"), ("surface_side", SURFACE_SIDES, "吸附面"),
+                                  ("geometry_mode", GEOMETRY_MODES, "表面模式"),
+                                  ("chemistry_policy", CHEMISTRY_POLICIES, "化学分析")):
         value = str(values.get(field, DEFAULTS[field])).strip()
         value = {display: key for key, display in choices.items()}.get(value, value)
         if value not in choices:
@@ -431,8 +435,9 @@ class AdsorptionApp:
         for field, value in settings.items():
             if field in {"options", "site_types"}:
                 continue
-            if field in {"pipeline", "surface_side", "geometry_mode"}:
-                value = {"pipeline": PIPELINES, "surface_side": SURFACE_SIDES, "geometry_mode": GEOMETRY_MODES}[field].get(value, value)
+            if field in {"pipeline", "surface_side", "geometry_mode", "chemistry_policy"}:
+                value = {"pipeline": PIPELINES, "surface_side": SURFACE_SIDES, "geometry_mode": GEOMETRY_MODES,
+                         "chemistry_policy": CHEMISTRY_POLICIES}[field].get(value, value)
             self.values[field] = tk.BooleanVar(root, value=value) if isinstance(value, bool) else tk.StringVar(root, value=_display(value))
         self.site_values = {kind: tk.BooleanVar(root, value=kind in settings["site_types"]) for kind in ("ontop", "bridge", "hollow")}
         self.events = queue.Queue()
@@ -1505,8 +1510,9 @@ class AdsorptionApp:
     def _apply_settings_values(self, values):
         for key, value in values.items():
             if key in self.values:
-                if key in {"pipeline", "surface_side", "geometry_mode"}:
-                    value = {"pipeline": PIPELINES, "surface_side": SURFACE_SIDES, "geometry_mode": GEOMETRY_MODES}[key].get(value, value)
+                if key in {"pipeline", "surface_side", "geometry_mode", "chemistry_policy"}:
+                    value = {"pipeline": PIPELINES, "surface_side": SURFACE_SIDES, "geometry_mode": GEOMETRY_MODES,
+                             "chemistry_policy": CHEMISTRY_POLICIES}[key].get(value, value)
                 self.values[key].set(value if isinstance(value, bool) else _display(value))
         for key, variable in self.site_values.items():
             variable.set(key in values.get("site_types", DEFAULTS["site_types"]))
@@ -2430,6 +2436,10 @@ class AdsorptionApp:
         options = recorded.get("options")
         if isinstance(options, dict):
             restored.update(options)
+        if "chemistry_policy" not in recorded and not (isinstance(options, dict) and "chemistry_policy" in options):
+            # Older runs used the full geometric hypothesis space. Reopening
+            # them must not silently substitute the new scientific policy.
+            restored["chemistry_policy"] = "geometry"
         restored.pop("options", None)
         return restored
 

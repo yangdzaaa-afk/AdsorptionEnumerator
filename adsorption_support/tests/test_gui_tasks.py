@@ -40,6 +40,23 @@ def test_core_effective_config_flattens_options_without_losing_inputs(tmp_path):
     assert "options" not in value
 
 
+def test_pre_chemistry_run_keeps_its_original_geometric_search_policy(tmp_path):
+    app, _ = loader()
+    value = AdsorptionApp._load_run_settings(app, {"output": str(tmp_path)}, {
+        "software": {"version": "3.2"},
+        "effective_config": {"adsorbate": "smiles:CO", "options": {"anchors": "heavy"}},
+    })
+    assert value["chemistry_policy"] == "geometry"
+
+
+def test_chemical_run_keeps_its_explicit_policy_on_reopen(tmp_path):
+    app, _ = loader()
+    value = AdsorptionApp._load_run_settings(app, {"output": str(tmp_path)}, {
+        "effective_config": {"adsorbate": "smiles:CO", "options": {"chemistry_policy": "chon"}},
+    })
+    assert value["chemistry_policy"] == "chon"
+
+
 def test_legacy_metadata_uses_input_as_molecule_and_reports_unknown_settings(tmp_path):
     app, messages = loader()
     value = AdsorptionApp._load_run_settings(app, {"output": str(tmp_path)}, {

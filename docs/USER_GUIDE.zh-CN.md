@@ -18,7 +18,7 @@
 
 这是独立的 Python 桌面程序。输入表面 POSCAR 和分子，程序在本地生成周期几何候选，按局部环境、结合方式和内部构象分层采样，保存初始构型及逐候选记录。运行不需要 Chem Compute、API token 或大语言模型。
 
-默认算法 `periodic_contact_v3` 的科学参数版本为 `periodic-contact-3.2.0`，输出 schema 为 `adsorption-enumerator-3.2`。输出用于后续计算，尚未经过表面与吸附物联合弛豫，也未计算吸附能。几何放置分数表示接触距离的拟合残差，不能作为稳定性或能量排序。
+默认算法 `periodic_contact_v3` 的科学参数版本为 `periodic-contact-3.3.0`，输出 schema 为向后兼容的 `adsorption-enumerator-3.2`。默认 `chemistry_policy=chon` 按显式 CHON 分子图分析完整分子普通配位，记录排除原因；`geometry` 保留全部几何假设。CLI 和新任务默认离线，`--online` 才允许 PubChem 查询。详见 [化学分析设计与验证](CHON_CHEMISTRY.zh-CN.md)。输出用于后续计算，尚未经过表面与吸附物联合弛豫，也未计算吸附能。几何放置分数表示接触距离的拟合残差，不能作为稳定性或能量排序。
 
 v3.2 保留 v3.1 的周期双齿邻域、偏心点、有限预算取向和分子 CIF 展开，增加基底预检、实际旋转记录、表面选区、必需锚点与明确的结合模式。结果页内嵌三维预览，当前浏览项与勾选集合独立管理，可重开结果继续筛选。逐项开发状态见 `INTERACTION_ACCEPTANCE.zh-CN.md`，实际验证与尚未完成的验收见 `VALIDATION.md`。
 

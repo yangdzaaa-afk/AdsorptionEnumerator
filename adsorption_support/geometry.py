@@ -44,6 +44,7 @@ class SamplingOptions:
     surface_region_rule: str = "any"
     binding_kinds: tuple = ("single", "chelate_same_center", "cross_center", "pi", "ring", "free")
     required_anchor_indices: tuple = ()
+    chemistry_policy: str = "chon"
 
     @classmethod
     def from_dict(cls, data=None, height=2.0):
@@ -51,6 +52,8 @@ class SamplingOptions:
         if values.get("heights") is None:
             values["heights"] = (height,)
         result = cls(**values)
+        if result.chemistry_policy not in {"chon", "geometry"}:
+            raise ValueError("chemistry_policy 必须为 chon 或 geometry。")
         for name in ("surface_region_indices", "required_anchor_indices"):
             value = getattr(result, name)
             if value is None or value == "":

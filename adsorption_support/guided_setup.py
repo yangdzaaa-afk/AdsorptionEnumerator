@@ -236,7 +236,7 @@ def build_preparation(app):
 
 def build_advanced_inputs(app, parent, start_row=4):
     """Keep all former basic settings available below sampling controls."""
-    from .gui import GEOMETRY_MODES, PIPELINES
+    from .gui import CHEMISTRY_POLICIES, GEOMETRY_MODES, PIPELINES
 
     frame = ttk.LabelFrame(parent, text="任务、输入与兼容设置", padding=12)
     frame.grid(row=start_row, column=0, columnspan=2, sticky="ew", pady=(12, 0))
@@ -246,6 +246,7 @@ def build_advanced_inputs(app, parent, start_row=4):
     app._choice(frame, 4, "pipeline", "生成算法", PIPELINES)
     app._choice(frame, 5, "geometry_mode", "表面判断模式", GEOMETRY_MODES)
     app._entry(frame, 6, "repeat", "面内扩胞 a,b,c", "例如 2,2,1；表面法向 c 必须为 1。")
+    app._choice(frame, 7, "chemistry_policy", "化学分析", CHEMISTRY_POLICIES)
 
     identity = ttk.LabelFrame(frame, text="分子电荷、自旋与来源", padding=10)
     identity.grid(row=8, column=0, columnspan=2, sticky="ew", pady=(8, 10))

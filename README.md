@@ -2,7 +2,7 @@
 
 独立的吸附初始构型生成桌面程序。导入表面 POSCAR，输入分子名称、SMILES、CAS 或本地分子文件，枚举周期位点、结合方式、取向和内部构象，筛除严重碰撞并严格去重，最后浏览、勾选和导出 POSCAR。
 
-**当前版本：3.2。** 几何生成在本地运行，不依赖大语言模型、API token、Chem Compute 或集群服务。未知名称/CAS 可选择通过 PubChem 查询；内置物种、SMILES 和本地结构可离线使用。
+**当前版本：3.3。** 几何生成在本地运行，不依赖大语言模型、API token、Chem Compute 或集群服务。CLI 与新任务默认离线；内置物种、SMILES 和本地结构可离线使用。未知名称/CAS 需要预先准备本地映射，或在有网络的环境显式启用 `--online` 查询 PubChem。
 
 ## 启动
 
@@ -46,6 +46,8 @@ python adsorption-C.py --cli name:CO2 \
 
 当前针对有真空方向的周期 slab；完整柔性多齿联合扭转、任意孔道可达体积搜索和独立 DFT 盆地召回基准仍未完成。macOS 已有实际桌面验收；Windows 启动器和通用代码提供支持，真机拖放和高 DPI 验收尚待执行。
 
+3.3 默认启用离线 CHON 化学分析：区分普通配位锚点、共振/芳香环境、自由基和供氢键 H，排除饱和 C 等不适用的完整分子普通配位假设；保留 π/环面、整体弱接触与不确定环境探索。表面记录近邻组成和几何配位环境；预算受限时优先采样较相关的假设。权重表示采样优先级，未预测吸附能。`--chemistry-policy geometry` 可与原几何空间对照。
+
 ## 开发与测试
 
 ```bash
@@ -74,5 +76,6 @@ start_windows.bat            Windows 启动入口
 - [完整使用与科学参数说明](docs/USER_GUIDE.zh-CN.md)
 - [当前验证记录](docs/VALIDATION.md)
 - [40 项交互验收状态](docs/INTERACTION_ACCEPTANCE.zh-CN.md)
+- [CHON 离线化学规则、调研依据与测试范围](docs/CHON_CHEMISTRY.zh-CN.md)
 
-本仓库只维护当前版本。科学参数版本 `periodic-contact-3.2.0` 与输出 schema `adsorption-enumerator-3.2` 保持显式记录，后续修改通过 Git 历史追踪。
+本仓库只维护当前版本。科学参数版本 `periodic-contact-3.3.0`、化学规则 `chon-intact-1.0` 与向后兼容的输出 schema `adsorption-enumerator-3.2` 保持显式记录，后续修改通过 Git 历史追踪。
