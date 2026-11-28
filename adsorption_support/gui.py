@@ -1520,8 +1520,9 @@ class AdsorptionApp:
             return
         if field == "poscar":
             self.values["surface_region_indices"].set("")
-            output = self.values["output"].get()
-            if output in {"adsorption_results", "adsorption_output", getattr(self, "_auto_output_path", None)} and Path(value).expanduser().is_file():
+            output_variable = self.values.get("output")
+            output = output_variable.get() if output_variable is not None else None
+            if output_variable is not None and output in {"adsorption_results", "adsorption_output", getattr(self, "_auto_output_path", None)} and Path(value).expanduser().is_file():
                 from .workflow import next_output_directory
                 self._auto_output_path = str(next_output_directory(value))
                 self.values["output"].set(self._auto_output_path)
