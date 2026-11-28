@@ -1,9 +1,4 @@
-numpy>=1.26,<3
-scipy>=1.11
-matplotlib>=3.8
-pymatgen>=2026.5.4
-ase>=3.26
-rdkit>=2026.3.4
+-r requirements-core.txt
 tkinterdnd2==0.7.0
 
 # Optional: online CAS/name resolution for non-built-in entries.

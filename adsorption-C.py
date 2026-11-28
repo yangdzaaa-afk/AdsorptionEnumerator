@@ -556,7 +556,7 @@ def generate(poscar: Path, adsorbate: str, output: Path, height: float = DEFAULT
              site_types: Iterable[str] = SITE_TYPES, repeat: Iterable[int] = DEFAULT_REPEAT,
              offline: bool = False, seed: int = DEFAULT_SEED, optimize: bool = True,
              make_plot: bool = True, log: Callable[[str], None] | None = None, *,
-             options=None, cancel_event=None, progress=None) -> dict[str, Any]:
+             options=None, cancel_event=None, progress=None, resolver_callback=None) -> dict[str, Any]:
     sampling = SamplingOptions.from_dict(options, height=height)
     if sampling.pipeline == "legacy_grid_v2":
         return _generate_legacy(poscar, adsorbate, output, height, site_types, repeat,
@@ -568,15 +568,18 @@ def generate(poscar: Path, adsorbate: str, output: Path, height: float = DEFAULT
         poscar, adsorbate, output, sampling=sampling, site_types=site_types,
         repeat=repeat, offline=offline, seed=seed, optimize=optimize,
         make_plot=make_plot, log=log, cancel_event=cancel_event, progress=progress,
-        resolver=resolve, formula=formula, plotter=plot_sites,
+        resolver=resolver_callback or resolve, formula=formula, plotter=plot_sites,
     )
 
 
 def parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(description="从 POSCAR 和分子输入枚举吸附位点并生成 POSCAR。")
     p.add_argument("adsorbate", nargs="?", help="SMILES、CAS、名称或本地分子文件")
-    p.add_argument("--cli", action="store_true", help="命令行模式")
-    p.add_argument("--gui", action="store_true", help="GUI 模式")
+    interface = p.add_mutually_exclusive_group()
+    interface.add_argument("--cli", action="store_true", help="命令行模式")
+    interface.add_argument("--gui", action="store_true", help="GUI 模式")
+    interface.add_argument("--tui", action="store_true", help="离线终端向导（Linux/SSH，无需图形显示）")
+    p.add_argument("--task-store", type=Path, help="终端任务记录路径（默认使用用户配置目录）")
     p.add_argument("--poscar", default="POSCAR")
     p.add_argument("--adsorbate", dest="adsorbate_option")
     p.add_argument("--output-dir", default="adsorption_output")
@@ -632,23 +635,17 @@ def parser() -> argparse.ArgumentParser:
 
 def cli(argv: list[str] | None = None) -> int:
     args = parser().parse_args(argv)
+    if args.tui:
+        if not args.offline:
+            parser().error("终端向导仅支持离线运行，请去掉 --online。")
+        from adsorption_support.terminal_ui import run_terminal
+        return run_terminal(generate, resolve, formula, initial=cli_settings(args), store_path=args.task_store)
     if args.gui:
         gui()
         return 0
     value = args.adsorbate_option or args.adsorbate or input("请输入吸附物（SMILES/CAS/名称/分子文件）：").strip()
     try:
-        result = generate(Path(args.poscar).expanduser().resolve(), value,
-                 Path(args.output_dir).expanduser().resolve(), args.height,
-                 args.site_types, args.repeat, args.offline, args.seed,
-                 not args.no_opt, not args.no_plot,
-                 options={"reference_geometry": not args.resample_reference, **{name: getattr(args, name) for name in (
-                     "conformers", "anchors", "chemistry_policy", "azimuths", "tilts", "rolls", "heights",
-                     "conformer_rmsd", "energy_window", "dedup_tol", "similarity_tol", "collision_scale",
-                     "max_candidates", "site_symmetry", "pipeline", "distance_scales",
-                     "free_orientations", "off_symmetry", "max_denticity",
-                     "budget_per_stratum", "surface_side", "geometry_mode", "energy_prune",
-                     "molecular_charge", "molecular_multiplicity", "surface_region_indices",
-                     "surface_region_rule", "binding_kinds", "required_anchor_indices")}})
+        result = generate(**{**cli_settings(args), "adsorbate": value})
     except (OSError, ValueError, InputError) as exc:
         print(f"错误：{exc}", file=sys.stderr)
         return 2
@@ -657,6 +654,24 @@ def cli(argv: list[str] | None = None) -> int:
     if result["stats"].get("status") == "cancelled":
         return 130
     return 0
+
+
+def cli_settings(args):
+    """One configuration mapping for batch CLI and the terminal editor."""
+    return {"poscar": str(Path(args.poscar).expanduser().resolve()),
+            "adsorbate": args.adsorbate_option or args.adsorbate or "",
+            "output": str(Path(args.output_dir).expanduser().resolve()),
+            "height": args.height, "site_types": args.site_types, "repeat": args.repeat,
+            "offline": args.offline, "seed": args.seed, "optimize": not args.no_opt,
+            "make_plot": not args.no_plot,
+            "options": {"reference_geometry": not args.resample_reference,
+                        **{name: getattr(args, name) for name in (
+                            "conformers", "anchors", "chemistry_policy", "azimuths", "tilts", "rolls", "heights",
+                            "conformer_rmsd", "energy_window", "dedup_tol", "similarity_tol", "collision_scale",
+                            "max_candidates", "site_symmetry", "pipeline", "distance_scales", "free_orientations",
+                            "off_symmetry", "max_denticity", "budget_per_stratum", "surface_side", "geometry_mode",
+                            "energy_prune", "molecular_charge", "molecular_multiplicity", "surface_region_indices",
+                            "surface_region_rule", "binding_kinds", "required_anchor_indices")}}}
 
 
 def gui() -> None:

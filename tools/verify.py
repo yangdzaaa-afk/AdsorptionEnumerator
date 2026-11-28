@@ -13,6 +13,7 @@ import tempfile
 ROOT = Path(__file__).resolve().parent.parent
 TESTS = ROOT / "adsorption_support" / "tests"
 RENDER = {"test_viewer.py", "test_viewer_performance.py", "test_preview_worker.py", "test_selection_preview.py"}
+TK_ADAPTERS = {"test_file_drop.py", "test_input_preflight.py", "test_input_selection_logic.py"}
 
 
 def group_for(path):
@@ -25,7 +26,7 @@ def group_for(path):
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("group", choices=("core", "gui", "render", "all"), nargs="?", default="core")
+    parser.add_argument("group", choices=("core", "headless", "gui", "render", "all"), nargs="?", default="core")
     parser.add_argument("--skip-lint", action="store_true")
     args = parser.parse_args(argv)
     environment = os.environ.copy()
@@ -40,7 +41,8 @@ def main(argv=None):
                 return code
         for group in groups:
             files = [str(path.relative_to(ROOT)) for path in sorted(TESTS.glob("test_*.py"))
-                     if group_for(path) == group]
+                     if group_for(path) == ("core" if group == "headless" else group)
+                     and (group != "headless" or path.name not in TK_ADAPTERS)]
             command = [sys.executable, "-m", "pytest", *files, "-q", "-p", "no:cacheprovider",
                        f"--basetemp={root / group}"]
             print(f"Checking {group}: {len(files)} test modules", flush=True)

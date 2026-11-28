@@ -1,0 +1,7 @@
+# Headless generation, terminal workflow and optional static site plots.
+numpy>=1.26,<3
+scipy>=1.11
+matplotlib>=3.8
+pymatgen>=2026.5.4
+ase>=3.26
+rdkit>=2026.3.4

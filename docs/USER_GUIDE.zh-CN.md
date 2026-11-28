@@ -1,4 +1,4 @@
-# 通用吸附初始构型生成程序 v3.2
+# 通用吸附初始构型生成程序 v3.5
 
 ## 准备结构与挑选导出
 
@@ -141,6 +141,8 @@ GUI 结果页优先显示结合模式、锚点组、逐条周期接触和标记�
 默认按当前候选的实际吸附侧显示邻近两层；下表面及双面不沿用上表面选层。接触端点优先保留，大结构仍限制基底显示数量。严格/近似查重使用增量指纹分桶，候选写出复用固定基底模板；精确核验和未包裹的吸附物坐标保持保留。
 
 ## 命令行
+
+Linux/SSH 终端向导使用 `./start_linux.sh` 或 `python adsorption-C.py --tui`，无需 Tk、Qt、VTK 与显示服务。支持分步生成、结果挑选、离线物种库和重复任务；操作说明与离线安装见 [Linux 终端版](LINUX_TERMINAL.zh-CN.md)。以下参数 CLI 继续适用于脚本和调度器。
 
 ```bash
 python adsorption-C.py --cli --poscar POSCAR --adsorbate CO2 --offline \

@@ -2,7 +2,7 @@
 
 独立的吸附初始构型生成桌面程序。导入表面 POSCAR，输入分子名称、SMILES、CAS 或本地分子文件，枚举周期位点、结合方式、取向和内部构象，筛除严重碰撞并严格去重，最后浏览、勾选和导出 POSCAR。
 
-**当前版本：3.4。** 几何生成在本地运行，不依赖大语言模型、API token、Chem Compute 或集群服务。CLI 与新任务默认离线；内置物种、SMILES 和本地结构可离线使用。未知名称/CAS 需要预先准备本地映射，或在有网络的环境显式启用 `--online` 查询 PubChem。
+**当前版本：3.5。** 几何生成在本地运行，不依赖大语言模型、API token、Chem Compute 或集群服务。CLI 与新任务默认离线；Linux 终端向导始终离线，支持导入本地名称/CAS—SMILES 库。参数 CLI 可在有网络环境显式启用 `--online` 查询 PubChem。
 
 ## 启动
 
@@ -17,6 +17,16 @@ python adsorption-C.py
 - Windows：双击本目录的 `start_windows.bat`。
 - 完整三维、Excel 和可选 Qt 查看器：`python -m pip install -r requirements-optional.txt`。
 - `tkinterdnd2` 已列入基本依赖；Tk 本身由 Python 发行版提供。
+
+Linux/SSH 无图形界面版本：
+
+```bash
+python -m pip install -r requirements-core.txt
+./start_linux.sh
+# 或：python adsorption-C.py --tui
+```
+
+终端主页提供新建任务、批量中间体、打开结果、最近任务、草稿和本地物种库。五步向导中可 `/back` 返回，`/cancel` 保存草稿；结果命令支持筛选、勾选、备注和 POSCAR 导出。终端模式无需 Tk、Qt、VTK 或显示服务。离线安装、集群运行及命令详见 [Linux 终端说明](docs/LINUX_TERMINAL.zh-CN.md)。
 
 启动器优先使用项目 `.venv` 或当前激活环境，再尝试本机可用 Python。缺少可选组件时，界面明确说明对应功能；生成、结果表和导出可独立使用。
 
@@ -54,12 +64,13 @@ python adsorption-C.py --cli name:CO2 \
 
 ```bash
 python -m pip install -r requirements-dev.txt
+python tools/verify.py headless
 python tools/verify.py core
 python tools/verify.py gui
 python tools/verify.py render
 ```
 
-三个检查组各自运行在独立进程，避免将 Tk 生命周期和 VTK 原生渲染测试混在同一解释器。GUI 需要可用桌面或 Xvfb；render 需要 VTK/PySide6。`python tools/verify.py all` 顺序运行三组。检查程序在临时目录保存测试缓存，完成后清理。
+`headless` 用于只装核心依赖的集群；`core` 还包含少量 Tk 桌面适配逻辑检查。GUI 需要可用桌面或 Xvfb；render 需要 VTK/PySide6。`python tools/verify.py all` 以独立进程顺序运行 core、gui、render，避免混用 Tk 生命周期与 VTK 原生渲染。检查程序在临时目录保存测试缓存，完成后清理。
 
 ## 项目结构
 

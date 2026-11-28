@@ -109,7 +109,7 @@ python adsorption-C.py --cli --poscar /path/to/POSCAR \
   --adsorbate 'smiles:CCO' --offline --chemistry-policy chon --no-plot
 ```
 
-不提供 `--adsorbate` 时，现有 CLI 会交互询问吸附物。完整的 Linux 分步任务菜单尚未实现；本次先把化学分析放到与 GUI 无关的核心流程中。
+不提供 `--adsorbate` 时，参数 CLI 会询问吸附物。3.5 新增 `--tui` 完整离线终端向导，覆盖分步设置、身份核对、区域/锚点、生成、筛选勾选导出、草稿/预设和批量中间体，详见 [Linux 终端说明](LINUX_TERMINAL.zh-CN.md)。科学参数与 3.4 相同。
 
 无网络无法从任意未知 CAS 推导分子结构。部署包应准备本地名称/CAS—结构库，未命中时支持 SMILES 或分子文件，并回显身份。完整离线 CAS 数据库尚未随本次改动交付。依赖和可选模型权重应在部署前准备，不能在集群运行时隐式下载。规则分析不调用 LLM、API token 或联网模型。
 
