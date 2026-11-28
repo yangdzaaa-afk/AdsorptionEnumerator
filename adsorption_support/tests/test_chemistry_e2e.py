@@ -137,3 +137,33 @@ def test_cooperative_and_bidentate_modes_survive_chemical_selection(program, tmp
     if smiles == "C=C":
         assert "pi" in kinds
     assert result["files"]
+
+
+@pytest.mark.parametrize("smiles", ["Cn1cccc1", "CC(=O)[O-]", "O=C1CCCCC1"])
+def test_substitution_resonance_and_ring_counterexamples_in_public_pipeline(program, tmp_path, smiles):
+    poscar = tmp_path / "POSCAR"
+    Poscar(slab_fixture("Cu111")).write_file(poscar)
+    result = program.generate(poscar, "smiles:" + smiles, tmp_path / "counterexample", offline=True,
+                              optimize=False, make_plot=False, site_types=["ontop"], log=lambda _: None,
+                              options={"conformers": 1, "max_denticity": 1, "distance_scales": [1.],
+                                       "off_symmetry": 0, "azimuths": [0], "tilts": [0], "rolls": [0],
+                                       "budget_per_stratum": 1, "max_candidates": 5000})
+    meta = json.loads(Path(result["metadata"]).read_text(encoding="utf-8"))
+    assert meta["molecular_chemistry"]["version"] == "chon-intact-1.0.1"
+    assert meta["extreme_overlap_radius_fraction"] == .35
+    atoms, modes = meta["molecular_chemistry"]["atoms"], meta["binding_modes"]
+    if smiles == "Cn1cccc1":
+        assert not atoms[1]["sigma_eligible"]
+        assert not any(row["kind"] == "single" and row["anchors"] == [1] for row in modes)
+    elif smiles == "CC(=O)[O-]":
+        assert atoms[2]["priority"] == atoms[3]["priority"]
+    else:
+        ring = next(row for row in modes if row["kind"] == "ring")
+        assert ring["interaction_type"] == "weak_face"
+    assert result["files"]
+    ledger = [json.loads(line) for line in Path(meta["candidate_ledger"]).read_text(encoding="utf-8").splitlines()]
+    retained = {row["file"]: row for row in ledger if row["file"]}
+    for filename in result["files"]:
+        structure = Poscar.from_file(filename, check_for_potcar=False).structure
+        indices = np.array(meta["adsorbate_poscar_indices"]) - 1
+        np.testing.assert_allclose(structure.cart_coords[indices], retained[Path(filename).name]["coords"], atol=1e-8)

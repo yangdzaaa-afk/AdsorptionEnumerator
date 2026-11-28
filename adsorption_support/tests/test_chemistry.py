@@ -83,6 +83,48 @@ def test_amide_and_pyrrole_are_distinguished_from_amine_and_pyridine():
     assert deprotonated_amide["atoms"][3]["priority"] > amide["atoms"][3]["priority"]
 
 
+@pytest.mark.parametrize("smiles", ["Cn1cccc1", "CCn1cccc1", "Cn1ccnc1"])
+def test_n_substituted_pyrrole_n_is_not_promoted_to_a_pyridine_donor(smiles):
+    molecule, modes, analysis = analyzed(smiles)
+    graph = _graph(molecule)
+    pyrrole_indices = {atom.GetIdx() for atom in graph.GetAtoms()
+                       if atom.GetSymbol() == "N" and atom.GetIsAromatic() and atom.GetDegree() == 3}
+    assert pyrrole_indices
+    assert not (pyrrole_indices & set(singles(modes)))
+    assert all(analysis["atoms"][index]["roles"] == ["pyrrole_like_nitrogen"] for index in pyrrole_indices)
+    assert any(mode["kind"] == "ring" for mode in modes)
+    if smiles == "Cn1ccnc1":
+        assert any(atom.GetSymbol() == "N" and atom.GetIdx() in singles(modes) for atom in graph.GetAtoms())
+
+
+@pytest.mark.parametrize("smiles", ["CC(=O)[O-]", "C[N+](=O)[O-]", "[O-][N+](=O)[O-]"])
+def test_resonance_equivalent_terminal_oxygens_receive_equal_sampling_weights(smiles):
+    molecule, modes, analysis = analyzed(smiles)
+    oxygens = [atom.GetIdx() for atom in _graph(molecule).GetAtoms() if atom.GetSymbol() == "O"]
+    assert len({analysis["atoms"][index]["priority"] for index in oxygens}) == 1
+    assert len({singles(modes)[index]["chemistry_weight"] for index in oxygens}) == 1
+    assert {analysis["atoms"][index]["formal_charge"] for index in oxygens} == {0, -1}
+
+
+@pytest.mark.parametrize("smiles", ["O=C1CCCCC1", "O=C1CCCC1", "C1=CCCCC1"])
+def test_isolated_or_exocyclic_pi_bond_does_not_make_a_whole_ring_pi_face(smiles):
+    _, modes, _ = analyzed(smiles)
+    ring = next(mode for mode in modes if mode["kind"] == "ring")
+    assert ring.get("interaction_type") == "weak_face"
+    assert ring["priority"] == 1.
+    assert any(mode["kind"] == "pi" and mode["priority"] > 1 for mode in modes)
+
+
+def test_protonated_carboxyl_oxygens_remain_distinct_and_conjugated_ring_remains_high_priority():
+    molecule, modes, analysis = analyzed("CC(=O)O")
+    oxygens = [atom.GetIdx() for atom in _graph(molecule).GetAtoms() if atom.GetSymbol() == "O"]
+    assert all("resonance_priority_group" not in analysis["atoms"][index] for index in oxygens)
+    assert len({singles(modes)[index]["priority"] for index in oxygens}) == 2
+    _, modes, _ = analyzed("c1ccncc1")
+    ring = next(mode for mode in modes if mode["kind"] == "ring")
+    assert ring["priority"] == 4. and ring.get("interaction_type") != "weak_face"
+
+
 @pytest.mark.parametrize("smiles", ["[CH3]", "[O-]C", "[C]", "C=C", "C#N", "O=C=O", "OO", "N=O"])
 def test_radical_unsaturated_and_ambidentate_chemistry_has_kept_modes(smiles):
     _, modes, analysis = analyzed(smiles)

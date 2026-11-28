@@ -14,7 +14,7 @@ from ase.data import atomic_numbers, covalent_radii
 from pymatgen.core import Element
 
 
-CHEMISTRY_RULES_VERSION = "chon-intact-1.0"
+CHEMISTRY_RULES_VERSION = "chon-intact-1.0.1"
 
 
 def _carbonyl_carbon(atom):
@@ -53,7 +53,8 @@ def _atom_role(atom):
             roles, eligible, priority, reason = ["oxidized_nitrogen"], False, 0, "oxidized_n_not_sigma_donor"
         elif charge > 0 and sum(bond.GetBondTypeAsDouble() for bond in atom.GetBonds()) >= 4:
             roles, eligible, priority, reason = ["valence_four_cationic_nitrogen"], False, 0, "n_no_ordinary_lone_pair"
-        elif atom.GetIsAromatic() and atom.GetTotalNumHs(includeNeighbors=True):
+        elif atom.GetIsAromatic() and (atom.GetTotalNumHs(includeNeighbors=True)
+                                      or (charge == 0 and degree == 3)):
             role = "protonated_aromatic_nitrogen" if charge > 0 else "pyrrole_like_nitrogen"
             roles, eligible, priority, reason = [role], False, 1, "aromatic_n_not_ordinary_sigma_donor"
         elif charge < 0:
@@ -87,6 +88,42 @@ def _atom_role(atom):
             "roles": roles, "sigma_eligible": eligible, "priority": priority, "reason": reason}
 
 
+def _terminal_oxygen_resonance(graph, atoms):
+    """Equalize sampling weights for localized carboxylate/nitro O drawings.
+
+    This is not a geometry equivalence operation. Keep actual atom indices,
+    formal charges, bond orders and all surface contact assignments unchanged.
+    Protic/bridging oxygen and radical states are outside this narrow rule.
+    """
+    for center in graph.GetAtoms():
+        if center.GetSymbol() not in {"C", "N"} or center.GetNumRadicalElectrons():
+            continue
+        oxygens = [atom for atom in center.GetNeighbors() if atom.GetSymbol() == "O"
+                   and atom.GetDegree() == 1 and not atom.GetNumRadicalElectrons()]
+        if len(oxygens) < 2:
+            continue
+        orders = [graph.GetBondBetweenAtoms(center.GetIdx(), atom.GetIdx()).GetBondTypeAsDouble()
+                  for atom in oxygens]
+        if (not any(order == 2 and atom.GetFormalCharge() == 0 for atom, order in zip(oxygens, orders, strict=True))
+                or not any(order == 1 and atom.GetFormalCharge() == -1 for atom, order in zip(oxygens, orders, strict=True))
+                or any((order, atom.GetFormalCharge()) not in {(1., -1), (2., 0)}
+                       for atom, order in zip(oxygens, orders, strict=True))):
+            continue
+        group = [atom.GetIdx() + 1 for atom in oxygens]
+        priority = max(atoms[index - 1]["priority"] for index in group)
+        for index in group:
+            atoms[index - 1]["priority"] = priority
+            atoms[index - 1]["resonance_priority_group"] = group
+
+
+def _ring_pi_face(graph, indices):
+    chosen = set(indices)
+    # An external carbonyl or one isolated alkene cannot make all ring atoms
+    # a cooperative pi face. Individual pi bonds remain separate hypotheses.
+    return all(any(bond.GetOtherAtomIdx(index) in chosen and bond.GetBondTypeAsDouble() > 1
+                   for bond in graph.GetAtomWithIdx(index).GetBonds()) for index in indices)
+
+
 def apply_chemistry_policy(molecule, graph, modes, policy="chon"):
     """Return retained hypotheses plus a complete, 1-based explanation table."""
     if policy not in {"chon", "geometry"}:
@@ -111,6 +148,7 @@ def apply_chemistry_policy(molecule, graph, modes, policy="chon"):
                and molecule.properties.get("graph_confidence") not in {"inferred", "low"}
                and not molecule.properties.get("electronic_state", {}).get("graph_charge_differs_from_requested_state"))
     atoms = [_atom_role(atom) for atom in graph.GetAtoms()]
+    _terminal_oxygen_resonance(graph, atoms)
     analysis.update(atoms=atoms, hard_filter_active=trusted,
                     status="explicit_graph" if trusted else "uncertain_graph_or_state_no_hard_pruning")
     retained = []
@@ -125,9 +163,7 @@ def apply_chemistry_policy(molecule, graph, modes, policy="chon"):
             continue
         priority = (sum(atoms[index]["priority"] for index in anchors) / len(anchors)) if anchors else 1.
         if mode["kind"] in {"pi", "ring"}:
-            priority = 4. if any(graph.GetAtomWithIdx(index).GetIsAromatic() or any(
-                bond.GetBondTypeAsDouble() > 1 for bond in graph.GetAtomWithIdx(index).GetBonds())
-                for index in anchors) else 1.
+            priority = 4. if mode["kind"] == "pi" or _ring_pi_face(graph, anchors) else 1.
             if priority == 1.:
                 mode = {**mode, "interaction_type": "weak_face"}
         if hydrogen_bond:

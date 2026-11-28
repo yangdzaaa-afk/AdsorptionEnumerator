@@ -18,7 +18,7 @@ from adsorption_support.conformers import build_conformers
 from adsorption_support.equivalence import ContactEquivalence
 from adsorption_support.geometry import surface_frame, unwrap_slab
 from adsorption_support.reporting import write_reports
-from adsorption_support.screening import ContactScreen
+from adsorption_support.screening import ContactScreen, EXTREME_OVERLAP_RADIUS_FRACTION
 from adsorption_support.sites import enumerate_periodic_sites
 from adsorption_support.identity import identity_text, with_identity
 from adsorption_support.poscar_writer import CandidatePoscarWriter
@@ -26,7 +26,7 @@ from adsorption_support.provenance import file_identity, generation_provenance
 from adsorption_support.surface_input import inspect_surface, preflight_text, read_surface_structure
 
 
-SCIENTIFIC_DEFAULTS_VERSION = "periodic-contact-3.3.0"
+SCIENTIFIC_DEFAULTS_VERSION = "periodic-contact-3.3.1"
 
 
 def _file_identity(path):
@@ -463,7 +463,8 @@ def generate_periodic(poscar, adsorbate, output, *, sampling, site_types, repeat
         "sampling_coverage": coverage,
         "sampling_scope": "Finite geometry proposals; local exposed slab patches; atomic/pair/pi/ring/whole-molecule modes; rigid contact placement; no exhaustive continuous search.",
         "coverage_note": "Per-stratum budget limits sampled poses; observed site counts and generator exhaustion are recorded. No claim that all orientations or conformations were enumerated.",
-        "screening_policy": "Expected empirical contact deviations flagged; no global z-plane rejection; unintended overlap bounded rigid repair; numerical coincidence rejected.",
+        "screening_policy": "Expected empirical contact deviations flagged; extreme interface overlap rejected even for intended contacts; no global z-plane rejection; bounded rigid repair; numerical coincidence rejected.",
+        "extreme_overlap_radius_fraction": EXTREME_OVERLAP_RADIUS_FRACTION,
         "slab_atom_count": len(slab), "adsorbate_atom_count": len(molecule),
         "substrate_poscar_indices": [index_map[i] for i in range(len(slab))],
         "adsorbate_poscar_indices": [index_map[len(slab) + i] for i in range(len(molecule))],

@@ -28,6 +28,18 @@ def test_expected_short_contact_retains_original_and_outward_variant():
     assert variants[1]["repair"]["outward_shift"] > 0
 
 
+@pytest.mark.parametrize("image", [(0, 0, 0), (1, 0, 0)])
+def test_expected_contact_cannot_exempt_extreme_interface_overlap(image):
+    screen = make_screen()
+    pose = {"coords": np.array([[8. * image[0], 0., 5.2]]), "contacts": [edge(image)],
+            "normal": np.array([0., 0., 1.]), "flags": []}
+    variants = list(screen.variants(pose, ["O"]))
+    assert variants[0]["reason"] == "extreme_interface_overlap"
+    assert "extreme_interface_overlap" in variants[0]["flags"]
+    assert variants[0]["metrics"]["min_surface_distance"] == pytest.approx(.2)
+    assert any(row["reason"] is None and row["repair"] for row in variants[1:])
+
+
 def test_unintended_overlap_rejects_original_then_repairs_pose_only():
     screen = make_screen()
     pose = {"coords": np.array([[0., 0., 6.2]]), "contacts": [],

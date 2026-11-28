@@ -113,7 +113,7 @@ def test_expansion_maps_original_surface_selection_to_final_poscar(program, tmp_
     metadata = json.loads(Path(result["metadata"]).read_text(encoding="utf-8"))
     assert metadata["input_files"]["poscar"]["sha256"] == hashlib.sha256(poscar.read_bytes()).hexdigest()
     assert metadata["input_files"]["molecule_file"]["sha256"] == hashlib.sha256(molecule.read_bytes()).hexdigest()
-    assert metadata["software"]["version"] == "3.3"
+    assert metadata["software"]["version"] == "3.3.1"
     assert "adsorption_support/binding.py" in metadata["software"]["source_sha256"]
     assert metadata["input_slab_atom_count"] == 2
     assert metadata["input_surface_index_by_slab_index"] == [1, 1, 2, 2]

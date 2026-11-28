@@ -1,8 +1,8 @@
 """Contact-aware screening and bounded repair of individual geometric poses.
 
 Empirical contact priors are flags, never a proof of bonding or stability.
-There is no global surface-height rejection. Only unintended severe overlap
-is repaired/removed; expected short contacts retain their original candidate.
+There is no global surface-height rejection. Expected contacts cannot exempt
+extreme interface overlap; less extreme short contacts remain annotated.
 """
 
 from __future__ import annotations
@@ -13,6 +13,11 @@ from scipy.spatial.transform import Rotation
 from adsorption_support.geometry import _radii
 from adsorption_support.chemistry import chemical_anchor_rejection
 from adsorption_support.orientation import repaired_orientation
+
+
+# Conservative geometry guard, versioned in pipeline metadata. This is not a
+# chemical bond-length cutoff or a fitted adsorption-stability threshold.
+EXTREME_OVERLAP_RADIUS_FRACTION = .35
 
 
 class ContactScreen:
@@ -55,6 +60,9 @@ class ContactScreen:
         metrics["nearest_pair"] = pair_record(nearest_i, nearest_j, image, distance)
         if distances.min() < 1e-4:
             return "nuclear_coincidence", flags, metrics
+        radius_ratios = distances / (radii[:, None] + self.radii[None, :])
+        metrics["min_surface_radius_ratio"] = float(radius_ratios.min())
+        extreme_overlap = np.any(radius_ratios < EXTREME_OVERLAP_RADIUS_FRACTION - 1e-8)
         internal = np.linalg.norm(coords[:, None] - coords[None, :], axis=-1)
         np.fill_diagonal(internal, np.inf)
         if np.any(internal < 1e-4):
@@ -129,6 +137,9 @@ class ContactScreen:
         if periodic_overlap:
             flags.append("periodic_copy_contact")
             return "periodic_collision", sorted(set(flags)), metrics
+        if extreme_overlap:
+            flags.append("extreme_interface_overlap")
+            return "extreme_interface_overlap", sorted(set(flags)), metrics
         if overlap:
             flags.append("unintended_interface_overlap")
             return "collision", sorted(set(flags)), metrics
@@ -150,7 +161,7 @@ class ContactScreen:
         original = dict(pose, reason=reason, flags=sorted(set(pose.get("flags", []) + flags)),
                         metrics=metrics, repair=None)
         yield original
-        if reason not in (None, "collision", "periodic_collision"):
+        if reason not in (None, "collision", "periodic_collision", "extreme_interface_overlap"):
             return
         if reason is None and "expected_contact_short" not in flags:
             return
