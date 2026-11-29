@@ -11,9 +11,10 @@ import tempfile
 from ase import Atoms
 import numpy as np
 from scipy.optimize import linear_sum_assignment
+from scipy.spatial.distance import cdist
 
 
-DESCRIPTOR_VERSION = "interface-soap-1.0"
+DESCRIPTOR_VERSION = "interface-soap-1.1"
 
 
 class FeatureStore:
@@ -83,11 +84,11 @@ def contact_class(record):
 
 def interface_features(slab, molecule_symbols, candidates, *, r_cut=5., n_max=6, l_max=4, sigma=.5,
                        cancel_event=None, feature_store=None):
-    """SOAP at each adsorbate and its contacted substrate atoms.
+    """SOAP at a fixed set of all adsorbate atoms, including their neighbours.
 
-    Adsorbate and surface-center roles are separate, species-resolved sets.
-    Matching whole sets retains flexible shape differences which a global
-    slab average would dilute. Handedness/topology still require exact checks.
+    Every centre sees the actual substrate inside r_cut. Placement hypotheses
+    never choose or change descriptor centres. Species matching is a soft
+    environment comparison, not a molecular-graph or strict-equivalence test.
     """
     try:
         from dscribe.descriptors import SOAP
@@ -113,19 +114,18 @@ def interface_features(slab, molecule_symbols, candidates, *, r_cut=5., n_max=6,
         # Slab images in a/b only. A too-small vacuum must never inject an
         # artificial neighbouring slab into an interface descriptor.
         atoms = Atoms(symbols, positions=positions, cell=slab.lattice.matrix, pbc=(True, True, False))
-        surface = sorted({int(edge["surface_index"]) for edge in candidate.get("expected_contacts", [])})
-        centers = list(range(len(slab), len(symbols))) + surface
+        centers = list(range(len(slab), len(symbols)))
         vectors = np.asarray(soap.create(atoms, centers=centers), dtype=float)
         if not np.isfinite(vectors).all():
             raise ValueError("SOAP 返回非有限描述符。")
         lengths = np.linalg.norm(vectors, axis=1)
         vectors /= np.maximum(lengths[:, None], 1e-15)
-        labels = [("adsorbate", symbol) for symbol in molecule_symbols] + [("surface", substrate[i]) for i in surface]
+        labels = [("adsorbate", symbol) for symbol in molecule_symbols]
         features.append({"vectors": vectors, "labels": labels})
     return features, {"version": DESCRIPTOR_VERSION, "implementation": "DScribe.SOAP",
                       "r_cut": r_cut, "n_max": n_max, "l_max": l_max, "sigma": sigma,
                       "species": elements, "periodic_axes": [True, True, False],
-                      "centers": "all_adsorbate_atoms_and_contacted_surface_atoms",
+                      "centers": "all_adsorbate_atoms;actual_substrate_neighbours;independent_of_contact_labels",
                       "comparison": "species_and_role_constrained_assignment",
                       "strict_equivalence": False}
 
@@ -137,11 +137,12 @@ def soap_distance(first, second):
         left = np.array([i for i, value in enumerate(first["labels"]) if value == label], dtype=int)
         right = np.array([i for i, value in enumerate(second["labels"]) if value == label], dtype=int)
         if len(left) != len(right):
-            return 2.
+            raise ValueError("SOAP 比较需要相同的分子组成和中心角色；不以固定大距离代替不可比数据。")
         if not len(left):
             continue
-        kernel = np.clip(first["vectors"][left] @ second["vectors"][right].T, -1., 1.)
-        costs = np.maximum(0., 2. - 2. * kernel)
+        # Direct squared differences give exactly zero for identical vectors;
+        # 2-2*dot suffers cancellation and can invent ~1e-8 self-distances.
+        costs = cdist(first["vectors"][left], second["vectors"][right], metric="sqeuclidean")
         rows, cols = linear_sum_assignment(costs)
         total += float(costs[rows, cols].sum())
         count += len(rows)

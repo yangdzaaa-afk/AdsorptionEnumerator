@@ -126,6 +126,9 @@ none                               清除当前筛选内的勾选
 export "/path/我的选样" flat        集中导出 .vasp
 export "/path/我的选样" directories 每个构型一个目录、结构名 POSCAR
 export-recommended                 一次导出当前轮全部推荐，默认放在本任务 exports 下
+reselect                           复用既有单点分数，重新分组与选样，不加载模型
+view groups                        查看本轮相似组代表
+group G45                          展开指定组的成员、能量与姿态变体
 export-recommended "/path/推荐"     指定推荐集合的导出根目录
 summary                            查看推荐数、实际模型使用情况和推荐路径
 q                                  保存浏览状态并返回主页

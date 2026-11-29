@@ -30,11 +30,12 @@ def distance_text(value):
 class ResultBrowser:
     """Commands use immutable candidate ids; filtering never clears selections."""
 
-    def __init__(self, output, read=input, write=print, *, refine_callback=None):
+    def __init__(self, output, read=input, write=print, *, refine_callback=None, reselect_callback=None):
         self.result, self.rows, self.metadata = load_run(output)
         self.output = self.result["output"]
         self.read, self.write = read, write
         self.refine_callback = refine_callback
+        self.reselect_callback = reselect_callback
         self.state = load_browser_state(output)
         self.checked = set(self.state.get("checked_files", []))
         self.notes = dict(self.state.get("notes", {}))
@@ -64,7 +65,10 @@ class ResultBrowser:
     def visible(self):
         def matches(row):
             for key, value in self.filters.items():
-                if key == "element":
+                if key == "group":
+                    if row.get("similarity_group_id") != value:
+                        return False
+                elif key == "element":
                     atoms = decoded(row.get("surface_atoms"), [])
                     if not set(value.split(",")) <= {atom.get("element") for atom in atoms}:
                         return False
@@ -101,13 +105,13 @@ class ResultBrowser:
                    f"共勾选 {len(self.checked)} 个，当前筛选可见 {visible_checked} 个")
         if self.view == "recommended":
             self.write("这是推荐的小集合；全部几何候选保留在候选库中，不需要逐个浏览。")
-        self.write("当前 勾选  编号 | 结合方式 | 面 | 最近距离(Å) | 标记")
+        self.write("当前 勾选  编号 | 构型组/姿态 | 同组成员 | 相对单点能(eV) | 用途 | 标记")
         for row in page:
             self.write(f"{'>' if row['file'] == self.current else ' '}  "
                        f"{'[x]' if row['file'] in self.checked else '[ ]'} {row.get('display_id', row['candidate_id'])} "
                        f"({label(row.get('structure_state', 'original'))}) | "
-                       f"{label(row.get('binding_mode'))} | {label(row.get('surface_side'))} | "
-                       f"{distance_text(row.get('min_surface_distance'))} | {flags_text(row.get('flags'))}")
+                       f"{row.get('similarity_group_label') or label(row.get('binding_mode'))} | {row.get('group_member_count', '—')} | "
+                       f"{distance_text(row.get('relative_model_energy_eV'))} | {label(row.get('selection_tier'), '—')} | {flags_text(row.get('flags'))}")
         if not rows:
             self.write(f"无匹配结果；当前条件 {self.filters}，输入 clear 清除。")
 
@@ -116,6 +120,16 @@ class ResultBrowser:
         self.write(f"\n#{row['candidate_id']}  {Path(self.output) / row['file']}")
         self.write(f"结构身份：{row.get('structure_id', '未记录')}；状态 {label(row.get('structure_state', 'original'))}；"
                    f"后处理轮次 {row.get('refinement_id') or '无'}；推荐原因 {label(row.get('selection_reason'))}")
+        if row.get("similarity_group_id"):
+            self.write(f"构型组：{row.get('similarity_group_label')}；本轮描述符池内 {row.get('group_member_count')} 个成员；组内最低能量代表 #{row.get('group_representative_id')}。")
+            self.write(f"与组代表的差异：SOAP {distance_text(row.get('group_soap_distance'))}；高度 {distance_text(row.get('group_height_difference_angstrom'))} Å；倾角 {distance_text(row.get('group_angle_difference_degrees'))}°。")
+            if row.get("selection_tier"):
+                self.write(f"选样用途：{label(row['selection_tier'])}；最近推荐代表 #{row.get('nearest_selected_candidate_id') or '无'}；SOAP 距离 {distance_text(row.get('nearest_selected_soap_distance'))}。")
+            if row.get("selection_explanation"):
+                self.write("保留依据：" + row["selection_explanation"])
+            self.write(f"输入 group {row['similarity_group_id']} 可展开同组成员，比较组内能量与姿态变体。")
+            if self.metadata.get("exported_selection"):
+                self.write("本导出目录只含所选结构，完整组成员保留在源任务；这里展开仅显示已导出的成员。")
         if row.get("model_status"):
             if row.get("model_mode") == "single_point":
                 self.write(f"模型状态：{label(row['model_status'])}；同轮单点相对能 {row.get('relative_model_energy_eV', '未记录')} eV（非吸附能）")
@@ -216,6 +230,31 @@ class ResultBrowser:
             self.write(f"新一轮后处理状态：{label(record.get('status'))}；{record.get('error') or ''}；原有结果和选择保留。")
             self.save()
             return True
+        if cmd == "reselect":
+            if args:
+                raise ValueError("reselect 不接受参数；复用当前选定的单点轮次。")
+            from .single_point import reselect_result
+            self.save()
+            record = (self.reselect_callback(self.output, self.refinement) if self.reselect_callback else
+                      reselect_result(self.output, source_round=self.refinement, log=self.write))
+            self.result, self.rows, self.metadata = load_run(self.output)
+            self.by_id = {row.get("display_id", str(row["candidate_id"])):row for row in self.rows}
+            self.by_id.update({row["structure_id"]:row for row in self.rows})
+            self.view, self.refinement, self.filters = "recommended", None, {}
+            self.write(f"重新分组与选样：{label(record['status'])}；新增模型调用 0 次；{record.get('error') or ''}")
+            self.save()
+            return True
+        if cmd == "group":
+            if len(args) != 1:
+                raise ValueError("group 构型组编号，例如 group G45")
+            available = view_rows(self.rows, "original", self.refinement, self.result.get("active_refinement"))
+            group = args[0]
+            if not any(row.get("similarity_group_id") == group for row in available):
+                raise ValueError("本轮没有此构型组；输入 view groups 查看组代表。")
+            self.view, self.filters, self.page = "original", {"group":group}, 0
+            self.show()
+            self.save()
+            return True
         if cmd in {"view", "round"}:
             if cmd == "view":
                 if len(args) != 1 or args[0] not in VIEWS:
@@ -263,7 +302,7 @@ class ResultBrowser:
             proposed = {}
             for term in args:
                 key, separator, value = term.partition("=")
-                if not separator or key not in {"mode", "side", "element", "flag"} or not value:
+                if not separator or key not in {"mode", "side", "element", "flag", "group"} or not value:
                     raise ValueError("筛选格式：filter mode=pair side=top element=Ni,Ag flag=yes")
                 proposed[key] = value
             self.filters, self.page = proposed, 0
@@ -285,7 +324,7 @@ class ResultBrowser:
             self.write('n/p 翻页；show 编号 查看；pick 编号... 切换勾选；note 编号 备注；\n'
                        'filter mode=pair side=top element=Ni,Ag flag=yes 组合筛选；clear 清筛选；\n'
                        'all/none 勾选/清除当前筛选；export "目录" flat|directories；q 保存返回。')
-            self.write("view recommended|original|endpoints|review|all 切换结构视图；round all|轮次名；"
+            self.write("view recommended|groups|original|endpoints|review|all 切换结构视图；group G编号 展开同组；reselect 复用分数重新选样；round all|轮次名；"
                        '不同状态请使用列表中的完整编号；refine ["本地配置.json"] 新一轮后处理。')
         self.save()
         if cmd in {"n", "p", "filter", "clear"}:

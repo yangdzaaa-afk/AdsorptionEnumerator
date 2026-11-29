@@ -5,6 +5,10 @@ import re
 
 
 LABELS = {
+    "group_global_minimum": "全库最低单点能量所在组的代表",
+    "group_low_energy_diversity": "能量窗口内的不同构型组代表",
+    "group_exploration": "较高能量窗口内的不同构型组探索代表",
+    "primary": "主要推荐", "exploration": "探索补充",
     "original_scored": "ML 单点已评估的几何初态", "single_point_evaluated": "单点计算完成，未优化",
     "single_point_global_minimum": "全库最低单点能量",
     "single_point_low_energy_SOAP_diversity": "较低单点能量与结构多样性",

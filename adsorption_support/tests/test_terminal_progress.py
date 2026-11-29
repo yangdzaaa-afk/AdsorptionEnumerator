@@ -67,3 +67,16 @@ def test_single_point_progress_keeps_all_scores_in_log_without_screen_flood(tmp_
         log.write(f"ML 单点进度 {index + 1}/10；成功 {index + 1}；失败 0")
     saved = log.save(tmp_path).read_text()
     assert len(output) == 2 and saved.count('ML 单点进度') == 10
+
+
+@pytest.mark.parametrize("prefix", ["分数核对", "相似分组"])
+def test_reselection_progress_uses_the_same_rate_limited_line(tmp_path, monkeypatch, prefix):
+    now=[0.]
+    monkeypatch.setattr("adsorption_support.terminal_ui.time.monotonic", lambda:now[0])
+    output=[]
+    log=RunLog(ProgressLine(output.append))
+    for i in range(10):
+        now[0]=i*.3
+        log.write(f"{prefix} {i+1}/10")
+    saved=log.save(tmp_path).read_text()
+    assert len(output)==2 and saved.count(prefix)==10

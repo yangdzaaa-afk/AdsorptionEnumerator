@@ -183,11 +183,51 @@ def test_table_uses_chinese_status_flags_modes_and_search(application, tmp_path)
         row = picker.model.rows[0]
         row["flags"] = '["additional_close_contact", "rigid_repair"]'
         assert picker.model.data(picker.model.index(0, 2)) == "单齿"
-        assert picker.model.data(picker.model.index(0, 4)) == "额外近距离接触、已作刚体几何修复"
-        tip = picker.model.data(picker.model.index(0, 4), QtCore.Qt.ItemDataRole.ToolTipRole)
+        assert picker.model.data(picker.model.index(0, 6)) == "额外近距离接触、已作刚体几何修复"
+        tip = picker.model.data(picker.model.index(0, 6), QtCore.Qt.ItemDataRole.ToolTipRole)
         assert "几何初态" in tip and "original" not in tip
         picker.search.setText("刚体几何修复")
         assert len(picker.model.rows) == 1
     finally:
         window.close()
+
+
+def test_native_group_view_expands_members_and_keeps_recommendation_explanation(application, tmp_path):
+    root=make_native_run(tmp_path/'grouped task')
+    directory=root/'refinement_grouped'
+    directory.mkdir()
+    groups=[]
+    for cid, members in ((1,[1,2]),(3,[3])):
+        groups.append({'id':f'G{cid}','label':f'竖直 · G{cid}','member_count':len(members),
+                       'representative_candidate_id':cid,'members':[{'candidate_id':i,'energy_eV':float(i),
+                           'soap_distance':0 if i==cid else .01,'height_difference_angstrom':0,
+                           'angle_difference_degrees':0} for i in members]})
+    record={'status':'completed','model_mode':'single_point','models':[{'name':'test'}],
+            'relative_energy_reference_eV':1.,'counts':{'similarity_groups':2},
+            'final_selection':{'groups':groups},
+            'candidates':[{'candidate_id':i,'status':'evaluated','energy_eV':float(i)} for i in (1,2,3)],
+            'recommended':[{'candidate_id':i,'state':'original_scored','file':f'../candidate_{i}.vasp',
+                'selection_reason':'group_low_energy_diversity','selection_tier':'primary',
+                'similarity_group_id':f'G{i}','selection_explanation':'本组最低能量代表。'} for i in (1,3)]}
+    (directory/'backend.json').write_text(json.dumps(record))
+    window=create_results_window(root)
+    window.show()
+    window.initialize()
+    try:
+        wait(application,lambda:window.vtk_widget.ready)
+        picker=window.picker
+        assert len(picker.model.rows)==2
+        assert picker.model.data(picker.model.index(0,2))=='竖直 · G1'
+        assert picker.model.data(picker.model.index(0,3))=='2'
+        assert picker.model.data(picker.model.index(0,5))=='主要推荐'
+        assert '本组最低能量代表' in picker.detail.toPlainText()
+        picker.show_group()
+        assert {int(row['candidate_id']) for row in picker.model.rows}=={1,2}
+        assert picker.view.currentData()=='original'
+        picker.clear_filters()
+        picker.view.setCurrentIndex(picker.view.findData('groups'))
+        assert {int(row['candidate_id']) for row in picker.model.rows}=={1,3}
+    finally:
+        window.close()
+        window.drawing.window.Finalize()
         window.drawing.window.Finalize()

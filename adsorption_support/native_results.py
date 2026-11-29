@@ -23,7 +23,7 @@ DISPLAY_VERSION = 2
 
 
 class CandidateTable(QtCore.QAbstractTableModel):
-    headers = ("勾选", "编号", "结合方式", "最近距离 Å", "标记")
+    headers = ("勾选", "编号", "构型组/姿态", "同组成员", "相对能 eV", "用途", "标记")
 
     def __init__(self, browser):
         super().__init__()
@@ -48,8 +48,10 @@ class CandidateTable(QtCore.QAbstractTableModel):
         if role == QtCore.Qt.ItemDataRole.CheckStateRole and index.column() == 0:
             return QtCore.Qt.CheckState.Checked if row["file"] in self.browser.checked else QtCore.Qt.CheckState.Unchecked
         if role == QtCore.Qt.ItemDataRole.DisplayRole:
-            return ("", row.get("display_id", str(row["candidate_id"])), label(row.get("binding_mode")),
-                    distance_text(row.get("min_surface_distance")), flags_text(row.get("flags")))[index.column()]
+            return ("", row.get("display_id", str(row["candidate_id"])),
+                    row.get("similarity_group_label") or label(row.get("binding_mode")),
+                    str(row.get("group_member_count", "—")), distance_text(row.get("relative_model_energy_eV")),
+                    label(row.get("selection_tier"), "—"), flags_text(row.get("flags")))[index.column()]
         if role == QtCore.Qt.ItemDataRole.ToolTipRole:
             return (f"{row.get('display_id')} · {label(row.get('structure_state'))}\n"
                     f"结合方式：{label(row.get('binding_mode'))}\n标记：{flags_text(row.get('flags'))}\n{row['file']}")
@@ -164,7 +166,7 @@ class ResultPicker(QtCore.QObject):
         self.table.setSelectionBehavior(QtWidgets.QAbstractItemView.SelectionBehavior.SelectRows)
         self.table.setSelectionMode(QtWidgets.QAbstractItemView.SelectionMode.SingleSelection)
         self.table.verticalHeader().hide()
-        for column, width in enumerate((42, 64, 90, 88, 150)):
+        for column, width in enumerate((42, 64, 125, 65, 85, 85, 150)):
             self.table.setColumnWidth(column, width)
         self.table.horizontalHeader().setStretchLastSection(True)
         self.table.setAlternatingRowColors(True)
@@ -182,7 +184,7 @@ class ResultPicker(QtCore.QObject):
         layout.addWidget(self.note)
         self.dock.setWidget(panel)
         self.window.addDockWidget(QtCore.Qt.DockWidgetArea.LeftDockWidgetArea, self.dock)
-        self.window.resizeDocks([self.dock], [440], QtCore.Qt.Orientation.Horizontal)
+        self.window.resizeDocks([self.dock], [560], QtCore.Qt.Orientation.Horizontal)
 
     def _make_toolbar(self):
         bar = self.window.addToolBar("浏览与导出")
@@ -195,6 +197,7 @@ class ResultPicker(QtCore.QObject):
         settings.setCheckable(True)
         settings.toggled.connect(self.window.controls_panel.setVisible)
         self.export_action = bar.addAction("导出已勾选", self.export)
+        bar.addAction("展开同组", self.show_group)
         for title, control in (("原子序号", self.window.labels), ("晶胞边框", self.window.cell)):
             action = bar.addAction(title)
             action.setCheckable(True)
@@ -213,6 +216,7 @@ class ResultPicker(QtCore.QObject):
             str(row.get("display_id", "")) + " " + str(row.get("binding_mode", "")) + " " +
             label(row.get("binding_mode")) + " " + flags_text(row.get("flags")) + " " +
             label(row.get("structure_state")) + " " +
+            str(row.get("similarity_group_label", "")) + " " +
             str(row.get("surface_atoms", "")) + " " + str(row.get("flags", ""))).lower() for word in words)]
         current = self.browser.current
         self.model.replace(rows)
@@ -237,6 +241,20 @@ class ResultPicker(QtCore.QObject):
     def clear_filters(self):
         self.browser.filters = {}
         self.search.clear()
+        self.apply_filter()
+
+    def show_group(self):
+        index = self.table.currentIndex()
+        if not index.isValid():
+            return
+        row = self.model.rows[index.row()]
+        group = row.get("similarity_group_id")
+        if not group:
+            self.window.statusBar().showMessage("此构型尚无相似组记录；可在终端输入 reselect 复用分数重新分组。")
+            return
+        self.browser.filters = {"group":group}
+        self.search.clear()
+        self.view.setCurrentIndex(self.view.findData("original"))
         self.apply_filter()
 
     def select_row(self, current, previous):

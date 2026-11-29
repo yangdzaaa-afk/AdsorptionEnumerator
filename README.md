@@ -4,7 +4,7 @@
 
 **当前版本：3.7。** 几何生成在本地运行，不依赖大语言模型、API token、Chem Compute 或集群服务。CLI 与新任务默认离线；Linux 终端向导始终离线，支持导入本地名称/CAS—SMILES 库。参数 CLI 可在有网络环境显式启用 `--online` 查询 PubChem。
 
-新任务推荐基线为 `balanced-offline-3.7.2`。配置本地模型时，使用 `model_mode="single_point"` 对全部有效几何候选逐个计算能量和力，再结合较低能量、接触类别和 SOAP 多样性推荐少量结构，坐标保持不变；SOAP 池上限不限制 ML 评估范围。已有配置省略 `model_mode` 时继续使用原预优化流程，也可明确选择 `relax`。结果默认查看推荐小集合，可用 `summary` 核对实际模型调用、`export-recommended` 导出可独立重开的选样目录。没有模型时只做几何多样性选样。Linux 在 slab 目录输入 `adsorb`，选择当前目录的 POSCAR/CONTCAR，逐行加入一个或一批中间体。详见[推荐流程与参数](docs/WORKFLOW.zh-CN.md)。
+新任务推荐基线为 `balanced-offline-3.7.3`。配置本地模型时，使用 `model_mode="single_point"` 对全部有效几何候选逐个计算能量和力；再按实际环境、倾角、高度与内部形状形成直接相似组，每组只推荐最低模型能量代表，组间优先较低能量，不按生成接触标签分配名额、不强行凑满。SOAP 使用固定的吸附物原子中心，实际银表面等邻域仍计入描述符。SOAP 池上限不限制 ML 评估范围，池外候选保留。结果可查看组代表并展开同组成员；`reselect` 核对原始散列后复用既有分数重新分组，无需加载模型。`summary` 核对实际调用，`export-recommended` 导出居中的独立 POSCAR 集合。已有配置省略 `model_mode` 时继续使用原预优化流程，也可明确选择 `relax`；没有模型时只做几何多样性选样。Linux 在 slab 目录输入 `adsorb`，选择当前目录的 POSCAR/CONTCAR，逐行加入一个或一批中间体。详见[推荐流程与参数](docs/WORKFLOW.zh-CN.md)。
 
 ## 启动
 

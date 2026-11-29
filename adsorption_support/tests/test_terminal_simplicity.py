@@ -63,10 +63,10 @@ def test_results_do_not_repeat_tables_after_errors_and_zero_returns(tmp_path):
     browser = ResultBrowser(root, read=lambda _: next(answers), write=output.append)
     browser.run()
     assert sum("未知命令" in line for line in output) == 1
-    assert not any("编号 | 结合方式" in line for line in output)
+    assert not any("编号 | 构型组/姿态" in line for line in output)
     assert len(output) < 10
     assert browser.command("2")
-    assert any("编号 | 结合方式" in line for line in output)
+    assert any("编号 | 构型组/姿态" in line for line in output)
 
 
 def test_zero_from_result_path_returns_without_trying_to_open_a_zero_directory(tmp_path):

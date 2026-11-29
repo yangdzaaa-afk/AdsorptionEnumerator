@@ -92,7 +92,7 @@ class RunLog:
             if self.last_model_progress is None or now - self.last_model_progress >= 2:
                 self.display.update(str(text))
                 self.last_model_progress = now
-        elif str(text).startswith("ML 单点进度 "):
+        elif str(text).startswith(("ML 单点进度 ", "分数核对 ", "相似分组 ")):
             now = time.monotonic()
             if self.last_model_progress is None or now - self.last_model_progress >= 2:
                 self.display.update(str(text))
@@ -613,11 +613,15 @@ class TerminalApp:
         return result
 
     def browse(self, path):
-        browser = ResultBrowser(path, read=self.read, write=self.write, refine_callback=self.refine)
+        browser = ResultBrowser(path, read=self.read, write=self.write, refine_callback=self.refine,
+                                reselect_callback=self.reselect)
         self.store.remember_run(path, settings=browser.metadata.get("effective_config", self.config))
         browser.run()
 
-    def refine(self, path, backend):
+    def reselect(self, path, source_round=None):
+        return self.refine(path, None, reuse_round=source_round or "")
+
+    def refine(self, path, backend, *, reuse_round=None):
         from .refinement import refine_result
         cancel = threading.Event()
         handlers = {}
@@ -628,6 +632,9 @@ class TerminalApp:
                 handlers[name] = signal.signal(name, lambda *_: cancel.set())
         try:
             self.write("开始重新预选；Ctrl+C 停止并保留已写结果。")
+            if reuse_round is not None:
+                from .single_point import reselect_result
+                return reselect_result(path, source_round=reuse_round or None, cancel_event=cancel, log=run_log.write)
             return refine_result(path, backend, cancel_event=cancel, log=run_log.write)
         finally:
             display.finish()

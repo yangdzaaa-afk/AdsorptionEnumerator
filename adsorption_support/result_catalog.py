@@ -14,7 +14,7 @@ from pathlib import Path, PurePosixPath, PureWindowsPath
 from .result_labels import label
 
 VIEWS = {"recommended": "推荐结构", "original": "全部几何初态", "endpoints": "模型终点",
-         "review": "待检查", "all": "全部结构"}
+         "groups": "相似构型组", "review": "待检查", "all": "全部结构"}
 
 
 def decoded(value, default=None):
@@ -54,7 +54,7 @@ def _mapped_contact(edge, metadata):
 
 
 def _annotate(row, state="original", refinement=None):
-    for key, default in (("recommendations", []), ("events", []), ("model_agreement", None), ("single_point_scores", {})):
+    for key, default in (("recommendations", []), ("events", []), ("model_agreement", None), ("single_point_scores", {}), ("geometry_summary", {})):
         if key in row:
             row[key] = decoded(row[key], default)
     row.update(structure_id=structure_id(row["file"]), structure_state=state,
@@ -93,6 +93,21 @@ def augment_catalog(root, rows, metadata):
                            "recommended_directory": manifest.parent.relative_to(root).as_posix() + "/selected",
                            "recommended_count": len(record.get("recommended", []))})
             endpoints = {}
+            group_details = {}
+            for group in record.get("final_selection", {}).get("groups", []):
+                for member in group["members"]:
+                    group_details[str(member["candidate_id"])] = {
+                        "similarity_group_id": group["id"], "similarity_group_label": group["label"],
+                        "group_member_count": group["member_count"],
+                        "group_representative_id": group["representative_candidate_id"],
+                        "group_representative_energy_eV": group["members"][0]["energy_eV"],
+                        "group_soap_distance": member["soap_distance"],
+                        "group_height_difference_angstrom": member["height_difference_angstrom"],
+                        "group_angle_difference_degrees": member["angle_difference_degrees"]}
+            for selected in record.get("recommended", []):
+                if selected.get("similarity_group_id"):
+                    group_details.setdefault(str(selected["candidate_id"]), {}).update({
+                        key:selected.get(key) for key in ("nearest_selected_candidate_id", "nearest_selected_soap_distance", "selection_tier", "selection_explanation")})
             for item in record.get("candidates", []):
                 if record.get("model_mode") == "single_point":
                     original = originals.get(str(item.get("candidate_id")))
@@ -105,7 +120,8 @@ def augment_catalog(root, rows, metadata):
                             "max_force_eV_per_angstrom": item.get("max_force_eV_per_angstrom"),
                             "model_mode": "single_point", "numerical_converged": None,
                             "energy_quantity": "same_system_single_point;not_adsorption_energy",
-                            "models": record.get("models", [])}
+                            "models": record.get("models", []), "geometry_summary": item.get("geometry_summary"),
+                            **group_details.get(str(item.get("candidate_id")), {})}
                     continue
                 if not item.get("file"):
                     continue
@@ -172,6 +188,7 @@ def augment_catalog(root, rows, metadata):
     for row in rows:
         if active in row.get("single_point_scores", {}):
             row.update(row["single_point_scores"][active])
+            row["selection_reason"] = next((item["reason"] for item in row.get("recommendations", []) if item["refinement_id"] == active), None)
         row["active_recommended"] = any(r["refinement_id"] == active for r in row.get("recommendations", []))
         row["needs_review"] = bool(decoded(row.get("flags"), []) or row.get("events")
                                    or (row.get("model_agreement") or {}).get("rank_span", 0))
@@ -197,7 +214,9 @@ def screening_summary(result, rows):
     if active.get("models"):
         models = "、".join(item.get("name") or item.get("kind", "未命名模型") for item in active["models"])
         evaluations = counts.get("model_energy_force_evaluations")
-        if evaluations == 0:
+        if counts.get("model_single_point_reused"):
+            ml = f"复用既有 ML 单点分数 {counts['model_single_point_reused']} 个：{models}；本轮新增模型调用 0 次。"
+        elif evaluations == 0:
             ml = f"ML 模型已加载：{models}；成功能量/力计算 0 次，尚无有效 ML 评估。"
         else:
             calls = f"；成功能量/力计算 {evaluations} 次" if evaluations is not None else "；成功计算次数未记录"
@@ -221,6 +240,9 @@ def screening_summary(result, rows):
         lines.append("推荐均为已计算单点能量/力的原始几何；未做预优化，不表示优化收敛。")
     elif recommended:
         lines.append("本轮推荐均为原始几何结构，按 SOAP 多样性选择；没有模型终点入选。")
+    if counts.get("similarity_groups"):
+        lines.append(f"实际环境与姿态分组：{counts.get('grouped_candidates', 0)} 个描述符池成员，{counts['similarity_groups']} 组；每组最多推荐一个。"
+                     f"其余 {counts.get('ungrouped_candidates', 0)} 个已打分候选保留在库中。")
     if active.get("status") != "completed":
         lines.append(f"后处理状态：{label(active.get('status'))}；{active.get('error') or '可查看已保存结果。'}")
     return lines
@@ -230,9 +252,9 @@ def view_rows(rows, view="all", refinement=None, active=None):
     if view not in VIEWS:
         raise ValueError("结果视图：" + ", ".join(VIEWS))
     visible = [row for row in rows if
-            (not refinement or view == "original" or row.get("refinement_id") == refinement
+            (not refinement or view in {"original", "groups"} or row.get("refinement_id") == refinement
              or any(r["refinement_id"] == refinement for r in row.get("recommendations", [])))
-            and (view == "all" or view == "original" and row.get("structure_state", "original") == "original"
+            and (view in {"all", "groups"} or view == "original" and row.get("structure_state", "original") == "original"
                  or view == "endpoints" and row.get("structure_state") == "pre_relaxed"
                  or view == "review" and row.get("needs_review")
                  or view == "recommended" and any(r["refinement_id"] == (refinement or active)
@@ -244,9 +266,19 @@ def view_rows(rows, view="all", refinement=None, active=None):
         if target is not None and row.get("structure_state") == "original" and scores:
             row = dict(row)
             for key in ("model_status", "model_energy_eV", "relative_model_energy_eV", "max_force_eV_per_angstrom",
-                        "model_mode", "numerical_converged", "energy_quantity", "models"):
+                        "model_mode", "numerical_converged", "energy_quantity", "models", "geometry_summary",
+                        "similarity_group_id", "similarity_group_label", "group_member_count", "group_representative_id",
+                        "group_representative_energy_eV", "group_soap_distance", "group_height_difference_angstrom",
+                        "group_angle_difference_degrees", "nearest_selected_candidate_id", "nearest_selected_soap_distance", "selection_tier", "selection_explanation"):
                 row.pop(key, None)
             row.update(scores.get(target, {}))
+            row["selection_reason"] = None
+        if view == "groups" and (not row.get("similarity_group_id") or
+                str(row.get("group_representative_id")) != str(row.get("candidate_id"))):
+            continue
+        recommendation = next((item for item in row.get("recommendations", []) if item["refinement_id"] == target), None)
+        if recommendation:
+            row = dict(row, selection_reason=recommendation["reason"])
         result.append(row)
     if view == "recommended" and any(row.get("model_mode") == "single_point" for row in result):
         result.sort(key=lambda row: next((item.get("order", 0) for item in row.get("recommendations", [])

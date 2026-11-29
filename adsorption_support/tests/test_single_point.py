@@ -16,6 +16,7 @@ from adsorption_support.backend_config import BackendOptions
 from adsorption_support.result_catalog import screening_summary, view_rows
 from adsorption_support.result_selection import export_selected, load_run
 from adsorption_support.single_point import descriptor_ids, recommendation_plan
+from adsorption_support.single_point import reselect_result
 
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -54,7 +55,8 @@ def geometric_run(tmp_path):
 def options():
     return {'site_backends': ['native'], 'model_mode': 'single_point', 'selection_budget': 2,
             'relaxation_budget': 1, 'descriptor_budget': 2,
-            'models': [{'kind': 'mace', 'path': 'test-injection'}]}
+            'models': [{'kind': 'mace', 'path': 'test-injection'}],
+            'grouping': {'energy_window_eV': 1000.}}
 
 
 def test_scores_full_pool_beyond_descriptor_cap_and_exports_exact_sources(tmp_path):
@@ -197,6 +199,74 @@ def test_energy_not_generation_id_drives_minimum_with_diverse_coverage():
     assert 3 in descriptor_ids(rows, 2) and 4 in descriptor_ids(rows, 2)
     plan = recommendation_plan(rows, features, 3, .1)
     assert rows[plan['indices'][0]]['candidate_id'] == 3
-    assert len(set(plan['indices'])) == 3
+    assert plan['indices'] == [2]
+    assert plan['unfilled_slots'] == 2
     assert not plan['uncovered_classes']
     assert json.dumps(plan)
+
+
+def test_reselection_checks_all_source_hashes_and_never_loads_model(tmp_path, monkeypatch):
+    result = geometric_run(tmp_path/'source')
+    original = refine_result(result['output'], options(), calculator_factory=model_factory)
+    source = Path(result['output'])
+    before = {name: (source/name).read_bytes() for name in [Path(p).name for p in result['files']]}
+    old_backend = Path(original['manifest']).read_bytes()
+    def forbidden(*args, **kwargs):
+        raise AssertionError('reselection must not instantiate an ML calculator')
+    monkeypatch.setattr('adsorption_support.single_point.LocalModelCalculator', forbidden)
+    record = reselect_result(source)
+    assert record['status'] == 'completed', record.get('error')
+    assert record['counts']['model_energy_force_evaluations'] == 0
+    assert record['counts']['model_single_point_reused'] == len(result['files'])
+    assert record['counts']['model_single_point_attempts'] == 0
+    assert Path(original['manifest']).read_bytes() == old_backend
+    assert all((source/name).read_bytes() == content for name,content in before.items())
+    catalog, rows, _ = load_run(source)
+    recommended = view_rows(rows, 'recommended', active=catalog['active_refinement'])
+    assert recommended and all(row.get('selection_explanation') for row in recommended)
+    groups = view_rows(rows, 'groups', active=catalog['active_refinement'])
+    assert len(groups) == record['final_selection']['group_count']
+    assert '复用既有' in '\n'.join(screening_summary(catalog,rows))
+    from adsorption_support.terminal_results import ResultBrowser
+    messages=[]
+    browser=ResultBrowser(source, write=messages.append)
+    browser.command('group '+recommended[0]['similarity_group_id'])
+    assert browser.visible() and all(row['similarity_group_id']==recommended[0]['similarity_group_id'] for row in browser.visible())
+
+
+def test_reselection_refuses_changed_inputs_and_keeps_active_round(tmp_path):
+    result = geometric_run(tmp_path/'source')
+    old = refine_result(result['output'], options(), calculator_factory=model_factory)
+    root = Path(result['output'])
+    metadata = json.loads((root/'metadata.json').read_text())
+    path = Path(result['files'][0])
+    path.write_text(path.read_text()+'\n')
+    record = reselect_result(root)
+    assert record['status'] == 'failed' and '拒绝复用' in record['error']
+    assert record['counts']['model_energy_force_evaluations'] == 0
+    assert json.loads((root/'metadata.json').read_text())['backend_refinement'] == metadata['backend_refinement']
+    assert Path(old['manifest']).is_file()
+
+
+def test_reselection_rejects_different_model_configuration(tmp_path):
+    result = geometric_run(tmp_path/'source')
+    refine_result(result['output'], options(), calculator_factory=model_factory)
+    changed=options()
+    changed['models']=[{'kind':'mace','path':'different-model'}]
+    with pytest.raises(ValueError, match='模型配置已改变'):
+        reselect_result(result['output'], changed)
+
+
+def test_reselection_rejects_ledger_coordinate_drift_without_replacing_active_round(tmp_path):
+    result=geometric_run(tmp_path/'source')
+    refine_result(result['output'],options(),calculator_factory=model_factory)
+    root=Path(result['output'])
+    metadata=json.loads((root/'metadata.json').read_text())
+    ledger=root/'candidate_ledger.jsonl'
+    records=[json.loads(line) for line in ledger.read_text().splitlines()]
+    candidate=next(row for row in records if row.get('file') and row.get('reason') is None)
+    candidate['coords'][0][2]+=.2
+    ledger.write_text(''.join(json.dumps(row)+'\n' for row in records))
+    record=reselect_result(root)
+    assert record['status']=='failed' and '台账坐标' in record['error']
+    assert json.loads((root/'metadata.json').read_text())['backend_refinement']==metadata['backend_refinement']

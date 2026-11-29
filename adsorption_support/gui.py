@@ -849,6 +849,8 @@ class AdsorptionApp:
         self.round_combo.bind("<<ComboboxSelected>>", self._filter_changed)
         self.retry_backend_button = ttk.Button(catalog_bar, text="重试模型 / 选样后处理", command=self.retry_backend)
         self.retry_backend_button.pack(side="left", padx=5)
+        self.reselect_button = ttk.Button(catalog_bar, text="重新分组（复用分数）", command=self.reselect_backend)
+        self.reselect_button.pack(side="left", padx=5)
         catalog_bar.grid_remove()
         self.browser_area = ttk.Frame(frame)
         self.browser_area.grid(row=4, column=0, sticky="nsew")
@@ -2119,6 +2121,20 @@ class AdsorptionApp:
         except (OSError, ValueError) as error:
             self.status.set(str(error))
 
+    def reselect_backend(self):
+        if not self.result or self.running or self._selection_busy:
+            return
+        from .single_point import reselect_result
+        self._save_browser_state()
+        output = self.result["output"]
+        selected = self.refinement_filter.get()
+        source = None if selected == "所有轮次" else selected
+        self.cancel_event.clear()
+        def work():
+            return reselect_result(output, source_round=source, cancel_event=self.cancel_event,
+                                   log=lambda text:self.events.put(("log",text)))
+        self._run_selection_task("backend", work)
+
     def _update_selection_actions(self):
         count = len(self._checked_files)
         visible = self._visible_rows()
@@ -2126,6 +2142,7 @@ class AdsorptionApp:
         self.selection_text.set(f"共勾选 {count:,} 个，当前筛选可见 {checked_visible:,} 个 · 空格切换")
         self.check_visible_button.configure(text=f"勾选当前筛选的 {len(visible):,} 个")
         available = bool(self.result) and not self.running and not self._selection_busy and not self._closing
+        self.reselect_button.configure(state="normal" if available else "disabled")
         self.export_selected_button.configure(state="normal" if available and count else "disabled")
         self.export_selected_button.configure(text=f"导出已勾选的 {count:,} 个")
         self.retry_excel_button.configure(state="normal" if available and not (self.result or {}).get("xlsx") else "disabled")
@@ -3295,6 +3312,8 @@ class AdsorptionApp:
             row = self._result_rows[index]
             self.result_detail.set(
                 f"构型 {row.get('candidate_id', int(selected[0]) + 1)}：{row.get('file', '')}；全部锚点（分子内编号）：{row.get('anchor_indices', '')}\n"
+                f"构型组：{row.get('similarity_group_label') or '尚未分组'}；本轮描述符池内成员 {row.get('group_member_count', '未记录')}\n"
+                f"保留依据：{row.get('selection_explanation') or '未记录'}\n"
                 f"预期接触：{_compact(row.get('expected_contacts', '')) or '未记录'}\n"
                 f"全局最近原子对：{_nearest_summary(row)}\n"
                 f"额外短近邻：{_compact(row.get('additional_close_contacts', '')) or '未记录'}\n"

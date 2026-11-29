@@ -24,6 +24,9 @@ class BackendOptions:
     relaxation: dict = field(default_factory=lambda: {"max_steps": 50, "fmax": .1, "maxstep": .1})
     postprocess: bool = True
     model_mode: str = "relax"
+    grouping: dict = field(default_factory=lambda: {
+        "soap_distance": .08, "height_angstrom": .35, "angle_degrees": 15.,
+        "internal_angstrom": .15, "energy_window_eV": .5})
 
     @classmethod
     def from_dict(cls, value=None):
@@ -32,6 +35,15 @@ class BackendOptions:
             raise ValueError("model_mode 必须为 single_point 或 relax。")
         if not isinstance(result.postprocess, bool):
             raise ValueError("postprocess 必须为布尔值。")
+        defaults = cls().grouping
+        if not isinstance(result.grouping, dict) or set(result.grouping) - set(defaults):
+            raise ValueError("未知的相似分组参数。")
+        result.grouping = {**defaults, **result.grouping}
+        for key, value in result.grouping.items():
+            if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value) or value <= 0:
+                raise ValueError(f"相似分组 {key} 必须为有限正数。")
+        if result.grouping["angle_degrees"] > 90 or result.grouping["soap_distance"] > 2:
+            raise ValueError("相似分组角度不可超过 90°，SOAP 距离不可超过 2。")
         if isinstance(result.site_backends, str):
             result.site_backends = result.site_backends.split(",")
         result.site_backends = tuple(dict.fromkeys(result.site_backends))

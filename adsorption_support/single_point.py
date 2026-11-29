@@ -1,7 +1,7 @@
 """Stream every accepted geometry through ML, then select unchanged POSCARs."""
 
 from collections import defaultdict
-from contextlib import ExitStack
+from contextlib import ExitStack, nullcontext
 from datetime import datetime, timezone
 import hashlib
 import json
@@ -15,14 +15,15 @@ import numpy as np
 from pymatgen.core import Structure
 from pymatgen.io.vasp.inputs import Poscar
 
-from .descriptors import FeatureStore, contact_class, interface_features, soap_distance
+from .descriptors import FeatureStore, contact_class, interface_features
 from .energy import compare_model_rankings
 from .models import LocalModelCalculator
-from .runtime_budget import current_budget
+from .runtime_budget import current_budget, resource_limited
+from .selection_groups import grouped_plan, pose_summary
 from .task_store import atomic_json
 
 
-VERSION = "all-candidate-single-point-1.0"
+VERSION = "all-candidate-single-point-1.1"
 
 
 def accepted_rows(ledger):
@@ -56,14 +57,18 @@ def scoring_atoms(structure, metadata, calculator):
 
 
 def descriptor_ids(scores, budget):
-    """Keep global low energies, every class when possible, and spread samples."""
+    """Keep low energies and observed-pose strata, independent of contact labels."""
     good = [row for row in scores if row["status"] == "evaluated"]
     def rank(row):
         return row["energy_eV"], row["candidate_id"]
     ordered = sorted(good, key=rank)
     groups = defaultdict(list)
     for row in ordered:
-        groups[row["contact_class"]].append(row)
+        pose = row.get("geometry_summary", {})
+        key = json.dumps([pose.get("kind"), pose.get("side"),
+                          int((pose.get("angle_degrees") or 0)//15),
+                          int(pose.get("height_angstrom", 0)//.35)])
+        groups[key].append(row)
     representatives = sorted((rows[0] for rows in groups.values()), key=rank)
     # Guarantee class minima before spending capacity on multiple members.
     chosen = {row["candidate_id"] for row in representatives[:budget]}
@@ -94,60 +99,27 @@ def descriptor_ids(scores, budget):
     return chosen
 
 
-def recommendation_plan(candidates, features, limit, exploration_fraction):
-    """Energy shortlist, class coverage and geometric exploration are explicit."""
-    size = min(limit, len(candidates))
-    if not size:
-        return {"indices": [], "reasons": {}, "uncovered_classes": []}
-    def energy_rank(i):
-        return candidates[i]["energy_eV"], candidates[i]["candidate_id"]
-    ordered = sorted(range(len(candidates)), key=energy_rank)
-    classes = [contact_class(row) for row in candidates]
-    groups = defaultdict(list)
-    for index in ordered:
-        groups[classes[index]].append(index)
-    selected, reasons = [], {}
-    minimum = np.full(len(candidates), np.inf)
-
-    def add(index, reason):
-        selected.append(index)
-        reasons[index] = reason
-        first = features[index]
-        for other in range(len(candidates)):
-            minimum[other] = min(minimum[other], soap_distance(first, features[other]))
-        minimum[selected] = -1
-
-    def diverse(pool, target, reason):
-        while len(selected) < target:
-            available = [i for i in pool if i not in reasons]
-            if not available:
-                break
-            index = min(available, key=lambda i: (-minimum[i], energy_rank(i)))
-            add(index, reason)
-
-    exploration = min(size - 1, math.ceil(size * exploration_fraction))
-    energy_slots = max(1, math.ceil((size - exploration) * .55))
-    add(ordered[0], "single_point_global_minimum")
-    low_pool = ordered[:min(len(ordered), max(energy_slots * 4, math.ceil(len(ordered) * .10)))]
-    diverse(low_pool, energy_slots, "single_point_low_energy_SOAP_diversity")
-    representatives = [members[0] for members in groups.values()]
-    # Class representatives compete by SOAP distance, not arbitrary class name.
-    diverse(representatives, size - exploration, "single_point_contact_class_minimum")
-    # Explore classes missing from the energetic block before within-class variety.
-    uncovered = [i for i in representatives if classes[i] not in {classes[j] for j in selected}]
-    diverse(uncovered, size, "single_point_exploration")
-    diverse(ordered, size, "single_point_exploration")
-    covered = {classes[i] for i in selected}
-    return {"indices": selected, "reasons": reasons, "uncovered_classes": sorted(set(classes) - covered),
-            "energy_slots": energy_slots, "exploration_slots": exploration,
-            "policy": "global_minimum;low_energy_farthest_point;class_minima;exploration",
-            "force_policy": "record_and_flag; no_force_threshold_rejection"}
+def recommendation_plan(candidates, features, limit, exploration_fraction, **kwargs):
+    return grouped_plan(candidates, features, limit, exploration_fraction, **kwargs)
 
 
-def screen_single_points(run, settings, *, cancel_event=None, log=None, calculator_factory=None):
+def screen_single_points(run, settings, *, cancel_event=None, log=None, calculator_factory=None, reuse_scores=None):
     run = Path(run).expanduser().resolve(strict=True)
     metadata_path = run / "metadata.json"
     metadata = json.loads(metadata_path.read_text(encoding="utf-8"))
+    cached, reuse = None, reuse_scores is not None
+    if reuse:
+        old_path = (run / reuse_scores).resolve()
+        if not old_path.is_relative_to(run):
+            raise ValueError("复用轮次必须位于当前任务目录内。")
+        cached = json.loads(old_path.read_text(encoding="utf-8"))
+        if cached.get("model_mode") != "single_point" or cached.get("status") not in {"completed", "completed_with_errors"}:
+            raise ValueError("只能复用已经完成的 ML 单点轮次。")
+        if cached.get("settings", {}).get("models") != list(settings.models):
+            raise ValueError("模型配置已改变；不能复用其他模型的能量。")
+        cached_by_id = {item["candidate_id"]:item for item in cached["candidates"]}
+        if len(cached_by_id) != len(cached["candidates"]):
+            raise ValueError("复用分数中存在重复候选编号。")
     directory = run / ("refinement_" + datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S_%f"))
     directory.mkdir(exist_ok=False)
     path = directory / "backend.json"
@@ -158,6 +130,9 @@ def screen_single_points(run, settings, *, cancel_event=None, log=None, calculat
               "scientific_result_qualified": False, "adsorption_energy_calculated": False,
               "DFT_basin_recall_measured": False, "coordinates_changed": False,
               "score_ledger": "single_point_scores.jsonl", "source": "../metadata.json"}
+    if reuse:
+        record["score_reuse"] = {"manifest": str(old_path.relative_to(run)), "source_version": cached.get("version"),
+                                 "model_evaluations_this_round": 0, "checks": "source_file_and_SHA256_for_every_candidate"}
     started = time.monotonic()
     scores, successful_calls = [], 0
 
@@ -170,20 +145,29 @@ def screen_single_points(run, settings, *, cancel_event=None, log=None, calculat
         record.update(elapsed_seconds=time.monotonic() - started,
                       counts={"original_candidates": record.get("candidate_count", 0),
                               "descriptor_candidates": record.get("descriptor_count", 0),
-                              "model_single_point_attempts": len(scores), "model_single_point_successes": good,
+                              "model_single_point_attempts": 0 if reuse else len(scores),
+                              "model_single_point_successes": 0 if reuse else good,
+                              "model_single_point_reused": good if reuse else 0,
+                              "model_single_point_available": good,
                               "model_single_point_failures": len(scores) - good,
                               "model_relaxation_attempts": 0, "model_energy_force_evaluations": successful_calls,
                               "numerical_converged": 0, "eligible_endpoint_groups": 0,
                               "recommended": len(record["recommended"])})
+        if record.get("final_selection"):
+            record["counts"]["similarity_groups"] = record["final_selection"]["group_count"]
+            record["counts"]["grouped_candidates"] = record["descriptor_count"]
+            record["counts"]["ungrouped_candidates"] = record["candidate_count"]-record["descriptor_count"]
         if budget is not None:
             record["runtime_resources"] = budget.summary()
         record["screening_basis"] = "ML_single_point_and_SOAP_diversity" if record["recommended"] else "selection_pending"
         record["candidates"] = scores
         atomic_json(path, record)
+        if metadata.get("backend_refinement") and record["status"] not in {"completed", "completed_with_errors"}:
+            return
         summary = {"version": VERSION, "status": record["status"], "model_mode": "single_point",
                    "manifest": str(path.relative_to(run)), "recommended_count": len(record["recommended"]),
                    "selection_directory": str(directory.relative_to(run) / "selected"),
-                   "requested_models": len(settings.models), "loaded_models": len(record["models"]),
+                   "requested_models": len(settings.models), "loaded_models": 0 if reuse else len(record["models"]),
                    **record["counts"], "basis": record["screening_basis"], "error": record.get("error")}
         metadata["backend_refinement"] = summary
         atomic_json(metadata_path, metadata)
@@ -204,12 +188,16 @@ def screen_single_points(run, settings, *, cancel_event=None, log=None, calculat
             raise ValueError("当前模型未验证带电或指定自旋体系；原始候选保留，未进行 ML 单点筛选。")
         factory = calculator_factory or (lambda config: LocalModelCalculator(config, cancel_event=cancel_event))
         if budget is not None:
-            budget.expected_evaluations = total
-        record["phase"] = "model_single_points"
-        say(f"ML 单点预筛选：全部 {total} 个候选逐个计算能量和力；原子坐标保持不变。")
-        say("正在加载本地 ML 模型…")
-        with factory(settings.models[0]) as calculator, (directory / record["score_ledger"]).open("x", encoding="utf-8") as score_log:
-            record["models"].append(calculator.model_info)
+            budget.expected_evaluations = 0 if reuse else total
+        record["phase"] = "validate_existing_scores" if reuse else "model_single_points"
+        say(f"复用已有单点分数：逐个核对 {total} 个源结构；本轮不加载模型。" if reuse else
+            f"ML 单点预筛选：全部 {total} 个候选逐个计算能量和力；原子坐标保持不变。")
+        if not reuse:
+            say("正在加载本地 ML 模型…")
+        with (nullcontext(None) if reuse else factory(settings.models[0])) as calculator, (directory / record["score_ledger"]).open("x", encoding="utf-8") as score_log:
+            record["models"] = cached["models"][:1] if reuse else [calculator.model_info]
+            if reuse and len(settings.models) > 1:
+                record["secondary_review"] = "not_repeated_during_score_reselection"
             publish()
             last_publish = time.monotonic()
             evaluated = 0
@@ -218,6 +206,10 @@ def screen_single_points(run, settings, *, cancel_event=None, log=None, calculat
                 check_cancel()
                 source = safe_source(run, row["file"])
                 digest = hashlib.sha256(source.read_bytes()).hexdigest()
+                if reuse:
+                    saved = cached_by_id.get(row["candidate_id"])
+                    if not saved or saved.get("source_file") != row["file"] or saved.get("input_sha256") != digest:
+                        raise ValueError(f"候选 {row['candidate_id']} 缺少匹配分数或源文件已改变；拒绝复用。")
                 item = {"candidate_id": row["candidate_id"], "source_file": row["file"],
                         "contact_class": contact_class(row), "input_sha256": digest,
                         "status": "failed", "state": "original_scored", "coordinates_changed": False}
@@ -226,27 +218,44 @@ def screen_single_points(run, settings, *, cancel_event=None, log=None, calculat
                     species = [str(site.specie) for site in structure]
                     if reference_species is None:
                         reference_species, reference_cell = species, structure.lattice.matrix
+                        substrate_ids = [i-1 for i in metadata["substrate_poscar_indices"]]
+                        adsorbate_ids = [i-1 for i in metadata["adsorbate_poscar_indices"]]
+                        reference_slab = Structure.from_sites([structure[i] for i in substrate_ids], to_unit_cell=False)
+                        molecule_symbols = [species[i] for i in adsorbate_ids]
                     if species != reference_species or not np.allclose(structure.lattice.matrix, reference_cell, rtol=0, atol=1e-9):
                         raise ValueError("候选组成、原子顺序或晶胞与本轮体系不符；不混排模型能量。")
-                    atoms = scoring_atoms(structure, metadata, calculator)
-                    energy = float(atoms.get_potential_energy())
-                    forces = np.asarray(atoms.get_forces(), dtype=float)
-                    if not math.isfinite(energy) or forces.shape != (len(atoms), 3) or not np.isfinite(forces).all():
-                        raise ValueError("模型返回非有限能量或无效原子力。")
+                    if not np.allclose(structure.cart_coords[adsorbate_ids], row["coords"], atol=1e-8, rtol=0):
+                        raise ValueError("候选台账坐标与实际打分 POSCAR 不一致。")
+                    item["geometry_summary"] = pose_summary(row["coords"], reference_slab, molecule_symbols, row.get("surface_side", "top"))
+                    if reuse:
+                        if saved["status"] != "evaluated":
+                            raise ValueError(saved.get("error", "源轮次未成功计算此候选。"))
+                        energy, maximum_force = float(saved["energy_eV"]), float(saved["max_force_eV_per_angstrom"])
+                        if not math.isfinite(energy) or not math.isfinite(maximum_force):
+                            raise ValueError("已有单点分数含非有限值。")
+                    else:
+                        atoms = scoring_atoms(structure, metadata, calculator)
+                        energy = float(atoms.get_potential_energy())
+                        forces = np.asarray(atoms.get_forces(), dtype=float)
+                        if not math.isfinite(energy) or forces.shape != (len(atoms), 3) or not np.isfinite(forces).all():
+                            raise ValueError("模型返回非有限能量或无效原子力。")
+                        maximum_force = float(np.linalg.norm(forces, axis=1).max())
                     item.update(status="evaluated", energy_eV=energy,
-                                max_force_eV_per_angstrom=float(np.linalg.norm(forces, axis=1).max()),
+                                max_force_eV_per_angstrom=maximum_force,
                                 force_quantity="unconstrained_all_atom_maximum")
                 except InterruptedError:
                     raise
                 except Exception as error:
+                    if reuse and saved["status"] == "evaluated":
+                        raise ValueError(f"候选 {row['candidate_id']} 的分数/几何核对失败：{error}") from error
                     item["error"] = f"{type(error).__name__}: {error}"
                 evaluated += item["status"] == "evaluated"
-                successful_calls = max(getattr(calculator, "calls", 0), evaluated)
+                successful_calls = 0 if reuse else max(getattr(calculator, "calls", 0), evaluated)
                 item["model_force_calls_total"] = successful_calls
                 scores.append(item)
                 score_log.write(json.dumps(item, ensure_ascii=False, allow_nan=False) + "\n")
                 score_log.flush()
-                say(f"ML 单点进度 {index}/{total}；成功 {evaluated}；失败 {index - evaluated}")
+                say(f"{'分数核对' if reuse else 'ML 单点进度'} {index}/{total}；成功 {evaluated}；失败 {index - evaluated}")
                 if index == total or time.monotonic() - last_publish >= 10:
                     publish()
                     last_publish = time.monotonic()
@@ -268,7 +277,7 @@ def screen_single_points(run, settings, *, cancel_event=None, log=None, calculat
                 source = safe_source(run, row["file"])
                 if hashlib.sha256(source.read_bytes()).hexdigest() != item["input_sha256"]:
                     raise ValueError("候选文件在单点计算后发生变化；拒绝使用过期能量。")
-                candidates.append({**row, "energy_eV": item["energy_eV"]})
+                candidates.append({**row, "energy_eV": item["energy_eV"], "geometry_summary": item["geometry_summary"]})
         first = Poscar.from_file(run / candidates[0]["file"], check_for_potcar=False).structure
         substrate = [value - 1 for value in metadata["substrate_poscar_indices"]]
         adsorbate = [value - 1 for value in metadata["adsorbate_poscar_indices"]]
@@ -285,8 +294,16 @@ def screen_single_points(run, settings, *, cancel_event=None, log=None, calculat
             features, descriptor = interface_features(slab, symbols, candidates, **settings.soap,
                                                        cancel_event=cancel_event, feature_store=store)
             record["descriptor"] = {**descriptor, "storage": "temporary_disk", "cache_limit_bytes": store.cache_limit}
-            plan = recommendation_plan(candidates, features, settings.selection_budget, settings.bypass_fraction)
+            from pymatgen.core import Molecule
+            from .equivalence import graph_permutations
+            molecule = Molecule(symbols, candidates[0]["coords"], properties={"source_molblock":metadata.get("molecular_graph_molblock")})
+            permutations, _ = graph_permutations(molecule)
+            plan = recommendation_plan(candidates, features, settings.selection_budget, settings.bypass_fraction,
+                thresholds=settings.grouping, permutations=permutations, cancel_event=cancel_event,
+                progress=lambda n,t,g:say(f"相似分组 {n}/{t}；当前 {g} 组"))
             record["final_selection"] = plan
+            atomic_json(directory/"similarity_groups.json", plan)
+            say(f"实际几何分组：{len(candidates)} 个候选归为 {plan['group_count']} 组；推荐 {len(plan['indices'])} 个组代表，上限 {settings.selection_budget}，不补相近成员。")
             for number, index in enumerate(plan["indices"], 1):
                 check_cancel()
                 row = candidates[index]
@@ -300,6 +317,7 @@ def screen_single_points(run, settings, *, cancel_event=None, log=None, calculat
                 record["recommended"].append({"candidate_id": row["candidate_id"], "state": "original_scored",
                     "file": str(destination.relative_to(directory)), "source_file": row["file"],
                     "selection_reason": plan["reasons"][index], "contact_class": item["contact_class"],
+                    **plan["selection_details"][index],
                     "primary_model_energy_eV": item["energy_eV"],
                     "relative_primary_model_energy_eV": item["energy_eV"] - minimum,
                     "max_force_eV_per_angstrom": item["max_force_eV_per_angstrom"],
@@ -307,7 +325,7 @@ def screen_single_points(run, settings, *, cancel_event=None, log=None, calculat
                     "energy_quantity": "same_system_single_point;not_adsorption_energy",
                     "sha256": item["input_sha256"]})
         secondary_failed = False
-        if len(settings.models) > 1:
+        if len(settings.models) > 1 and not reuse:
             primary = [{"candidate_id": row["candidate_id"], "energy_eV": row["primary_model_energy_eV"], "status": "evaluated"}
                        for row in record["recommended"]]
             tables = [primary]
@@ -338,3 +356,25 @@ def screen_single_points(run, settings, *, cancel_event=None, log=None, calculat
     finally:
         publish()
     return {"manifest": str(path), **record}
+
+
+@resource_limited
+def reselect_result(run, options=None, *, source_round=None, cancel_event=None, log=None):
+    """New selection round from checked immutable scores, without model loading."""
+    from .backend_config import BackendOptions
+    run = Path(run).expanduser().resolve(strict=True)
+    metadata = json.loads((run/"metadata.json").read_text(encoding="utf-8"))
+    source = source_round or (metadata.get("backend_refinement") or {}).get("manifest")
+    if not source:
+        raise ValueError("没有可复用的已完成单点轮次。")
+    relative = Path(source)
+    if len(relative.parts) == 1:
+        relative /= "backend.json"
+    path = (run/relative).resolve(strict=True)
+    if not path.is_relative_to(run):
+        raise ValueError("复用轮次不能越出任务目录。")
+    old = json.loads(path.read_text(encoding="utf-8"))
+    settings = options if isinstance(options, BackendOptions) else BackendOptions.from_dict(options or old.get("settings"))
+    if settings.model_mode != "single_point":
+        raise ValueError("复用分数重新分组只支持 single_point 模式。")
+    return screen_single_points(run, settings, cancel_event=cancel_event, log=log, reuse_scores=path)
