@@ -6,7 +6,7 @@ import pytest
 from adsorption_support import gui
 from adsorption_support.result_selection import load_browser_state, load_run
 from adsorption_support.tests import test_gui as base_gui
-from adsorption_support.tests.test_result_catalog import add_round
+from adsorption_support.tests.test_result_catalog import add_round, catalog_export_byte_stubs
 from adsorption_support.tests.test_result_selection import make_run
 from adsorption_support.workflow_controls import fields
 
@@ -22,6 +22,7 @@ def ui_settings(tmp_path):
 
 
 def test_model_views_keep_original_and_endpoint_checks_and_actual_preview_path(ui_root, ui_settings, tmp_path, monkeypatch):
+    catalog_export_byte_stubs.__wrapped__(monkeypatch)
     root, _ = make_run(tmp_path)
     add_round(root, "refinement_one")
     app = gui.create_app(ui_root, lambda **kwargs: {}, ui_settings)

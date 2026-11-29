@@ -2,10 +2,11 @@
 
 from __future__ import annotations
 
-from collections import Counter, defaultdict, deque
+from collections import Counter, OrderedDict, defaultdict, deque
 import hashlib
 import heapq
 import json
+import tempfile
 
 from ase import Atoms
 import numpy as np
@@ -13,6 +14,61 @@ from scipy.optimize import linear_sum_assignment
 
 
 DESCRIPTOR_VERSION = "interface-soap-1.0"
+
+
+class FeatureStore:
+    """Disk-backed, exact float64 features with a bounded read cache."""
+
+    def __init__(self, directory, cache_bytes=256 * 2**20):
+        self.handle = tempfile.TemporaryFile(dir=directory, buffering=0)
+        self.cache_limit = max(0, int(cache_bytes))
+        self.records, self.cache = [], OrderedDict()
+        self.cache_bytes = 0
+        self.data_bytes = 0
+
+    def append(self, feature):
+        vectors = np.asarray(feature["vectors"], dtype=np.float64)
+        offset = self.handle.seek(0, 2)
+        vectors.tofile(self.handle)
+        self.records.append((offset, vectors.shape, feature["labels"]))
+        self.data_bytes += vectors.nbytes
+
+    def __len__(self):
+        return len(self.records)
+
+    def __getitem__(self, index):
+        if index < 0:
+            index += len(self)
+        if not 0 <= index < len(self):
+            raise IndexError(index)
+        offset, shape, labels = self.records[index]
+        if index in self.cache:
+            self.cache.move_to_end(index)
+            return self.cache[index]
+        self.handle.seek(offset)
+        vectors = np.fromfile(self.handle, dtype=np.float64, count=int(np.prod(shape))).reshape(shape)
+        feature = {"vectors": vectors, "labels": labels}
+        while self.cache and self.cache_bytes + vectors.nbytes > self.cache_limit:
+            _, old = self.cache.popitem(last=False)
+            self.cache_bytes -= old["vectors"].nbytes
+        if vectors.nbytes <= self.cache_limit:
+            self.cache[index] = feature
+            self.cache_bytes += vectors.nbytes
+        return feature
+
+    def clear_cache(self):
+        self.cache.clear()
+        self.cache_bytes = 0
+
+    def close(self):
+        self.clear_cache()
+        self.handle.close()
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *args):
+        self.close()
 
 
 def contact_class(record):
@@ -26,7 +82,7 @@ def contact_class(record):
 
 
 def interface_features(slab, molecule_symbols, candidates, *, r_cut=5., n_max=6, l_max=4, sigma=.5,
-                       cancel_event=None):
+                       cancel_event=None, feature_store=None):
     """SOAP at each adsorbate and its contacted substrate atoms.
 
     Adsorbate and surface-center roles are separate, species-resolved sets.
@@ -42,10 +98,14 @@ def interface_features(slab, molecule_symbols, candidates, *, r_cut=5., n_max=6,
     elements = sorted(set(symbols))
     soap = SOAP(species=elements, periodic=True, average="off", sparse=False,
                 r_cut=r_cut, n_max=n_max, l_max=l_max, sigma=sigma)
-    features = []
+    from .runtime_budget import current_budget
+    budget = current_budget()
+    features = feature_store if feature_store is not None else []
     for candidate in candidates:
         if cancel_event is not None and cancel_event.is_set():
             raise InterruptedError("SOAP 结构描述已取消。")
+        if budget is not None:
+            budget.wait_for_room()
         substrate_coords = candidate.get("slab_coords", slab.cart_coords)
         positions = np.vstack((substrate_coords, candidate["coords"]))
         if positions.shape != (len(symbols), 3) or not np.isfinite(positions).all():

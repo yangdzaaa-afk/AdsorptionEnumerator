@@ -298,6 +298,7 @@ def pre_relax(
     slab, adsorbate_coords, symbols, calculator, *, model_info,
     optimizer="FIRE", max_steps=50, fmax=0.1, maxstep=0.1,
     internal_bonds=None, initial_contacts=None, event_persistence=2, cancel_event=None,
+    progress=None,
 ):
     """Run a bounded ASE rigid-cell pre-relaxation and preserve atom mapping.
 
@@ -337,6 +338,8 @@ def pre_relax(
         energy, force = _energy_and_force(atoms)
         trajectory.append({"step": step, "positions": atoms.positions.tolist(),
                            "energy_eV": energy, "max_force_eV_per_angstrom": force})
+        if progress is not None:
+            progress(step, max_steps, energy, force)
 
     error = None
     converged = False

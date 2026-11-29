@@ -1,0 +1,202 @@
+"""All accepted candidates are scored; the selected originals stay byte exact."""
+
+from contextlib import contextmanager
+import hashlib
+import importlib.util
+import json
+from pathlib import Path
+import threading
+
+from ase.calculators.calculator import Calculator, all_changes
+import numpy as np
+import pytest
+
+from adsorption_support.refinement import refine_result
+from adsorption_support.backend_config import BackendOptions
+from adsorption_support.result_catalog import screening_summary, view_rows
+from adsorption_support.result_selection import export_selected, load_run
+from adsorption_support.single_point import descriptor_ids, recommendation_plan
+
+
+ROOT = Path(__file__).resolve().parents[2]
+
+
+class CoordinateScore(Calculator):
+    implemented_properties = ['energy', 'forces']
+    model_info = {'name': 'nonphysical-coordinate-test', 'qualified': False}
+
+    def calculate(self, atoms=None, properties=('energy',), system_changes=all_changes):
+        super().calculate(atoms, properties, system_changes)
+        # Independent mechanics probe, not a chemical scoring reference.
+        weights = np.arange(1, len(self.atoms) + 1)[:, None]
+        assert 2 in self.atoms.get_tags()
+        self.results = {'energy': float((self.atoms.positions * weights).sum()),
+                        'forces': np.full((len(self.atoms), 3), -1.)}
+
+
+@contextmanager
+def model_factory(config):
+    yield CoordinateScore()
+
+
+def geometric_run(tmp_path):
+    spec = importlib.util.spec_from_file_location('single_point_program', ROOT / 'adsorption-C.py')
+    program = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(program)
+    return program.generate(ROOT / 'adsorption_support/examples/POSCAR_Cu111', 'name:CO', tmp_path,
+        offline=True, make_plot=False, site_types=['ontop'],
+        options={'conformers': 1, 'off_symmetry': 0, 'free_orientations': 0,
+                 'max_denticity': 1, 'binding_kinds': ['single'], 'distance_scales': [1.],
+                 'azimuths': [0, 90], 'tilts': [0, 45], 'rolls': [0], 'budget_per_stratum': 4},
+        backend={'site_backends': ['native'], 'postprocess': False})
+
+
+def options():
+    return {'site_backends': ['native'], 'model_mode': 'single_point', 'selection_budget': 2,
+            'relaxation_budget': 1, 'descriptor_budget': 2,
+            'models': [{'kind': 'mace', 'path': 'test-injection'}]}
+
+
+def test_scores_full_pool_beyond_descriptor_cap_and_exports_exact_sources(tmp_path):
+    pytest.importorskip('dscribe')
+    result = geometric_run(tmp_path / 'source')
+    files = [Path(path) for path in result['files']]
+    assert len(files) > 2
+    before = {path.name: hashlib.sha256(path.read_bytes()).hexdigest() for path in files}
+    log = []
+    record = refine_result(result['output'], options(), log=log.append, calculator_factory=model_factory)
+    assert record['status'] == 'completed', record.get('error')
+    assert record['counts']['model_single_point_successes'] == len(files)
+    assert record['counts']['descriptor_candidates'] == 2
+    assert record['counts']['model_relaxation_attempts'] == 0
+    assert record['counts']['model_energy_force_evaluations'] == len(files)
+    assert record['screening_basis'] == 'ML_single_point_and_SOAP_diversity'
+    assert not record['coordinates_changed']
+    assert not list(Path(result['output']).glob('refinement_*/pre_relaxed'))
+    minimum = min(row['energy_eV'] for row in record['candidates'])
+    assert record['recommended'][0]['primary_model_energy_eV'] == minimum
+    directory = Path(record['manifest']).parent
+    for row in record['recommended']:
+        assert (directory / row['file']).read_bytes() == (Path(result['output']) / row['source_file']).read_bytes()
+        assert row['state'] == 'original_scored' and row['numerical_converged'] is None
+    assert before == {path.name: hashlib.sha256(path.read_bytes()).hexdigest() for path in files}
+    catalog, rows, _ = load_run(result['output'])
+    assert not catalog.get('catalog_warnings')
+    assert len(view_rows(rows, 'endpoints')) == 0
+    recommended = view_rows(rows, 'recommended', active=catalog['active_refinement'])
+    assert len(recommended) == 2
+    assert [str(row['candidate_id']) for row in recommended] == [str(row['candidate_id']) for row in record['recommended']]
+    assert all(row['model_status'] == 'single_point_evaluated' for row in recommended)
+    assert '单点' in '\n'.join(screening_summary(catalog, rows))
+    exported = export_selected(result['output'], recommended, tmp_path / 'bundle', layout='directories')
+    copied, exported_rows, _ = load_run(exported['output'])
+    assert len(exported_rows) == 2 and not copied.get('catalog_warnings')
+    assert all(row['model_mode'] == 'single_point' for row in exported_rows)
+    assert all(row['model_mode'] == 'single_point' for row in view_rows(exported_rows, 'all'))
+    assert 'ML 单点进度' in '\n'.join(log)
+
+
+def test_cancel_preserves_partial_score_ledger_and_originals(tmp_path):
+    result = geometric_run(tmp_path / 'source')
+    cancel = threading.Event()
+    @contextmanager
+    def factory(config):
+        class Cancelling(CoordinateScore):
+            def calculate(self, *args, **kwargs):
+                super().calculate(*args, **kwargs)
+                cancel.set()
+        yield Cancelling()
+    record = refine_result(result['output'], options(), cancel_event=cancel, calculator_factory=factory)
+    assert record['status'] == 'cancelled'
+    assert record['counts']['model_single_point_successes'] == 1
+    assert not record['recommended']
+    saved = Path(record['manifest']).parent / record['score_ledger']
+    assert len(saved.read_text().splitlines()) == 1
+    assert all(Path(path).is_file() for path in result['files'])
+
+
+def test_failed_model_scores_are_never_recommended(tmp_path):
+    result = geometric_run(tmp_path / 'source')
+    @contextmanager
+    def factory(config):
+        class Failing(CoordinateScore):
+            def calculate(self, *args, **kwargs):
+                raise ValueError('intentional failure')
+        yield Failing()
+    record = refine_result(result['output'], options(), calculator_factory=factory)
+    assert record['status'] == 'failed' and not record['recommended']
+    assert record['counts']['model_single_point_failures'] == len(result['files'])
+    assert record['counts']['model_energy_force_evaluations'] == 0
+
+
+def test_round_specific_energies_do_not_mix(tmp_path):
+    result = geometric_run(tmp_path / 'source')
+    first = refine_result(result['output'], options(), calculator_factory=model_factory)
+    @contextmanager
+    def offset_factory(config):
+        class Offset(CoordinateScore):
+            def calculate(self, *args, **kwargs):
+                super().calculate(*args, **kwargs)
+                self.results['energy'] += 100
+        yield Offset()
+    second = refine_result(result['output'], options(), calculator_factory=offset_factory)
+    assert first['status'] == second['status'] == 'completed'
+    catalog, rows, _ = load_run(result['output'])
+    older = view_rows(rows, 'recommended', refinement=Path(first['manifest']).parent.name,
+                      active=catalog['active_refinement'])
+    newer = view_rows(rows, 'recommended', active=catalog['active_refinement'])
+    assert len(older) == len(newer) == 2
+    before = {str(row['candidate_id']): row['model_energy_eV'] for row in older}
+    for row in newer:
+        assert row['model_energy_eV'] == pytest.approx(before[str(row['candidate_id'])] + 100)
+
+
+def test_secondary_failure_is_recorded_without_mislabeling_primary_scores(tmp_path):
+    result = geometric_run(tmp_path / 'source')
+    settings = options()
+    settings['models'] *= 2
+    calls = []
+    @contextmanager
+    def factory(config):
+        calls.append(config)
+        class Failing(CoordinateScore):
+            def calculate(self, *args, **kwargs):
+                raise ValueError('secondary intentionally failed')
+        yield CoordinateScore() if len(calls) == 1 else Failing()
+    record = refine_result(result['output'], settings, calculator_factory=factory)
+    assert record['status'] == 'completed_with_errors'
+    assert len(record['recommended']) == 2
+    assert record['counts']['model_single_point_failures'] == 0
+    assert all(row['status'] == 'failed' for row in record['secondary_evaluations'][0]['evaluations'])
+
+
+def test_single_point_mode_validation_and_legacy_default():
+    assert BackendOptions.from_dict({}).model_mode == 'relax'
+    assert BackendOptions.from_dict({'model_mode': 'single_point', 'descriptor_budget': 20}).model_mode == 'single_point'
+    with pytest.raises(ValueError, match='model_mode'):
+        BackendOptions.from_dict({'model_mode': 'unknown'})
+
+
+def test_no_model_stays_geometry_only_even_with_single_point_mode(tmp_path):
+    result = geometric_run(tmp_path / 'source')
+    record = refine_result(result['output'], {**options(), 'models': []})
+    assert record['status'] == 'completed'
+    assert record['screening_basis'] == 'SOAP_geometry_diversity_only'
+    catalog, rows, _ = load_run(result['output'])
+    summary = '\n'.join(screening_summary(catalog, rows))
+    assert 'ML 未启用' in summary
+    assert '已计算单点' not in summary
+
+
+def test_energy_not_generation_id_drives_minimum_with_diverse_coverage():
+    rows = [{'candidate_id': i, 'binding_mode': 'single' if i < 4 else 'ring',
+             'energy_eV': energy, 'status': 'evaluated', 'contact_class': 'a' if i < 4 else 'b'}
+            for i, energy in ((1, 9.), (2, 8.), (3, -4.), (4, 1.), (5, 2.))]
+    features = [{'vectors': np.array([[np.cos(i), np.sin(i)]]), 'labels': [('adsorbate', 'C')]}
+                for i in range(len(rows))]
+    assert 3 in descriptor_ids(rows, 2) and 4 in descriptor_ids(rows, 2)
+    plan = recommendation_plan(rows, features, 3, .1)
+    assert rows[plan['indices'][0]]['candidate_id'] == 3
+    assert len(set(plan['indices'])) == 3
+    assert not plan['uncovered_classes']
+    assert json.dumps(plan)

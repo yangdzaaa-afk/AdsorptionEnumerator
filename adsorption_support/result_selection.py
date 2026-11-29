@@ -1,7 +1,8 @@
-"""Portable result browsing state and lossless selected-POSCAR export.
+"""Portable result browsing state and centred selected-POSCAR export.
 
-Only standard-library modules are used. Browser choices are stored separately
-from scientific metadata; reopening and export never modify candidate files.
+Browsing uses only standard-library modules. Centred exports lazily load the
+geometry layer when atom roles are available. Reopening and export never
+modify candidate files.
 """
 
 from __future__ import annotations
@@ -241,7 +242,7 @@ def _table_value(value):
 
 
 def export_selected(output, selected_rows, destination, *, layout="flat") -> dict:
-    """Copy selected POSCAR bytes to a unique directory with complete lineage.
+    """Export periodic-equivalent centred POSCARs with source and output hashes.
 
     All sources are checked before creating the export directory. Duplicate
     selections are copied once. Failure removes only this call's new directory
@@ -250,6 +251,9 @@ def export_selected(output, selected_rows, destination, *, layout="flat") -> dic
     if layout not in {"flat", "directories"}:
         raise ValueError("导出布局必须为 flat 或 directories。")
     root = _root(output)
+    source_metadata = root / "metadata.json"
+    metadata = json.loads(source_metadata.read_text(encoding="utf-8")) if source_metadata.is_file() else {}
+    center = bool(metadata.get("adsorbate_poscar_indices"))
     prepared, seen = [], set()
     for row in selected_rows:
         record = dict(row)
@@ -281,18 +285,29 @@ def export_selected(output, selected_rows, destination, *, layout="flat") -> dic
                 directory.mkdir(exist_ok=False)
                 name = (directory.relative_to(exported) / "POSCAR").as_posix()
             target = exported / name
-            shutil.copyfile(source, target)
             source_digest = hashlib.sha256(source.read_bytes()).hexdigest()
+            representation = None
+            if center:
+                from .cell_representation import write_centered
+                record, representation = write_centered(source, target, metadata, record)
+            else:
+                shutil.copyfile(source, target)
+            if hashlib.sha256(source.read_bytes()).hexdigest() != source_digest:
+                raise OSError(f"候选文件在导出期间发生变化：{source.name}")
             target_digest = hashlib.sha256(target.read_bytes()).hexdigest()
-            if source_digest != target_digest:
+            if not center and source_digest != target_digest:
                 raise OSError(f"导出后文件校验不一致：{source.name}")
             source_key = source.relative_to(root).as_posix()
             records.append({**record, "file": name, "source_file": source_key,
+                            "source_structure_id": record.get("structure_id"),
+                            "source_sha256": source_digest,
                             "sha256": target_digest})
             selections.append({"candidate_id": record.get("candidate_id"),
                                "structure_id": record.get("structure_id"),
                                "structure_state": record.get("structure_state", "original"), "file": name,
                                "source_file": source_key, "sha256": target_digest,
+                               "source_sha256": source_digest,
+                               "cell_representation": representation,
                                "manifest_row": record})
             files.append(str(target))
         manifest_path = exported / "manifest.csv"
@@ -307,6 +322,21 @@ def export_selected(output, selected_rows, destination, *, layout="flat") -> dic
                                      "layout": layout,
                                      "created_utc": datetime.now(timezone.utc).isoformat(),
                                      "candidates": selections})
+        # The small export is a reopenable desktop/terminal task in its own
+        # right; no original candidate pool is needed for bonds or contacts.
+        if source_metadata.is_file():
+            for key in ("backend_refinement", "candidate_ledger", "membership", "report_error"):
+                metadata.pop(key, None)
+            metadata.update(exported_selection={"source_output": str(root), "count": len(files)},
+                            stats={"accepted": len(files), "status": "exported_subset"},
+                            output_files=[row["file"] for row in records],
+                            reports={"csv": "manifest.csv", "metadata": "metadata.json", "xlsx": None})
+            if center:
+                from .cell_representation import REPRESENTATION_VERSION
+                metadata["cell_representation_version"] = REPRESENTATION_VERSION
+            _atomic_json(exported / "metadata.json", metadata)
+            save_browser_state(exported, [], records[0]["file"], result_view="all",
+                               notes={row["file"]: row.get("user_note", "") for row in records})
     except BaseException:
         shutil.rmtree(exported)
         raise

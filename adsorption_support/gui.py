@@ -33,8 +33,8 @@ from .result_selection import (
     save_browser_state,
 )
 from .task_store import TaskStore, atomic_json, cli_command, compare_settings
-from .result_catalog import VIEWS, view_rows
-from .workflow import workflow_text
+from .result_catalog import VIEWS, screening_summary, view_rows
+from .workflow import screening_plan_text, workflow_text
 
 
 def make_embedded_preview(parent, **callbacks):
@@ -136,6 +136,7 @@ def generation_summary(config, *, identity=None, counts=None):
     if options.get("pipeline") == "legacy_grid_v2":
         lines.append("当前为固定高度兼容算法；接触分层与试跑摘要仅适用于新版周期算法，请核对实际生效的旧版参数。")
     lines.append("实际启用流程：" + workflow_text(config))
+    lines.append(screening_plan_text(config))
     return "\n".join(lines)
 
 
@@ -2457,8 +2458,7 @@ class AdsorptionApp:
         self.refinement_filter.set(state.get("refinement_filter") or "所有轮次")
         rounds = result.get("refinement_runs", [])
         active = next((r for r in rounds if r["id"] == result.get("active_refinement")), None)
-        self.backend_status_text.set((f"后处理：{active['status']}；{active.get('error') or ''}；原始几何始终可浏览。" if active else "")
-                                     + " ".join(result.get("catalog_warnings", [])))
+        self.backend_status_text.set("\n".join([*screening_summary(result, rows), *result.get("catalog_warnings", [])]))
         if rounds:
             self.catalog_bar.grid()
         else:
@@ -2496,6 +2496,8 @@ class AdsorptionApp:
         else:
             self.status.set(f"生成完成，保留 {count:,} 个构型。")
             self.progress_text.set(f"已完成 · 保留 {count:,} 个构型")
+        if active and not cancelled and active.get("recommended_count"):
+            self.progress_text.set(f"推荐 {active['recommended_count']} 个 · 候选库 {stats.get('accepted', count):,} 个")
         if not cancelled:
             self.progress_bar.configure(maximum=100, value=100)
         self.result_text.set(f"输出目录：{result.get('output', '')}")
@@ -2516,7 +2518,7 @@ class AdsorptionApp:
                 self.status.set(self.status.get() + " 本次为小规模试跑；可恢复完整设置再生成。")
         self._show_recovery_actions(stats)
         if active:
-            self.status.set(f"可浏览 {count:,} 份初态/终点结构。{self.backend_status_text.get()}")
+            self.status.set(f"推荐 {active.get('recommended_count', 0)} 个；候选库 {stats.get('accepted', 0):,} 个。" + screening_summary(result, rows)[1])
         if self._closing:
             self._maybe_finish_close()
 
@@ -3512,6 +3514,11 @@ class AdsorptionApp:
         from .geometry import surface_frame
 
         structure = Structure.from_file(path)
+        if self.result and self.result.get("metadata"):
+            from .cell_representation import centered_structure
+            with Path(self.result["metadata"]).open(encoding="utf-8") as handle:
+                preview_metadata = json.load(handle)
+            structure, _, _ = centered_structure(structure, preview_metadata)
         _normal, display_frame = surface_frame(structure)
         window = tk.Toplevel(self.root)
         window.title(f"构型预览 — {Path(path).name}")

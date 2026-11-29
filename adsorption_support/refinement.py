@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from contextlib import ExitStack
 from copy import deepcopy
 from datetime import datetime, timezone
 import hashlib
@@ -16,12 +17,14 @@ from pymatgen.io.vasp.inputs import Poscar
 
 from .backend_config import BackendOptions
 from .binding import _graph
-from .descriptors import contact_class, interface_features, select_diverse, shortlist_ledger
+from .descriptors import FeatureStore, contact_class, interface_features, select_diverse, shortlist_ledger
 from .energy import compare_model_rankings, pre_relax
 from .equivalence import ContactEquivalence
 from .geometry import SamplingOptions, _radii
 from .models import LocalModelCalculator
 from .poscar_writer import CandidatePoscarWriter
+from .result_labels import label as status_text
+from .runtime_budget import current_budget, resource_limited
 from .screening import ContactScreen
 from .search import mutate_candidate
 from .task_store import atomic_json
@@ -103,6 +106,7 @@ def _write_pose(root, name, slab, symbols, candidate, order):
     return str(path.relative_to(root))
 
 
+@resource_limited
 def refine_result(run, options=None, *, cancel_event=None, log=None, calculator_factory=None):
     """Reopenable postprocessing; original candidates and reports stay intact.
 
@@ -111,6 +115,10 @@ def refine_result(run, options=None, *, cancel_event=None, log=None, calculator_
     Each invocation creates a new refinement directory, preserving old runs.
     """
     settings = options if isinstance(options, BackendOptions) else BackendOptions.from_dict(options)
+    if settings.models and settings.model_mode == "single_point":
+        from .single_point import screen_single_points
+        return screen_single_points(run, settings, cancel_event=cancel_event, log=log,
+                                    calculator_factory=calculator_factory)
     run = Path(run).expanduser().resolve()
     metadata_path = run / "metadata.json"
     metadata = json.loads(metadata_path.read_text(encoding="utf-8"))
@@ -127,6 +135,8 @@ def refine_result(run, options=None, *, cancel_event=None, log=None, calculator_
     last_publish = started
     last_phase = record["phase"]
     published_summary = None
+    resources = ExitStack()
+    budget = current_budget()
     def publish():
         nonlocal last_publish, last_phase, published_summary
         now = time.perf_counter()
@@ -134,12 +144,37 @@ def refine_result(run, options=None, *, cancel_event=None, log=None, calculator_
         timings[last_phase] = timings.get(last_phase, 0.) + now - last_publish
         last_phase, last_publish = record["phase"], now
         record["elapsed_seconds"] = now - started
+        if budget is not None:
+            record["runtime_resources"] = budget.summary()
+        successful_calls = max((item.get("model_force_calls_total") or 0 for item in record["candidates"]), default=0)
+        recorded_frames = sum(item.get("trajectory_frames", 0) for item in record["candidates"])
+        record["counts"] = {"original_candidates": record.get("candidate_count", 0),
+                            "descriptor_candidates": len(record.get("input_candidate_sha256", {})),
+                            "model_relaxation_attempts": len(record["candidates"]),
+                            "model_energy_force_evaluations": max(successful_calls, recorded_frames),
+                            "numerical_converged": sum(bool(item.get("numerical_converged")) for item in record["candidates"]),
+                            "eligible_endpoint_groups": len(record.get("endpoint_groups", [])),
+                            "recommended": len(record["recommended"])}
+        # Count successful primary-model calls. For external calculators that
+        # do not expose calls, recorded trajectory frames give a lower bound.
+        evaluated = record["counts"]["model_energy_force_evaluations"]
+        basis = ("ML_pre_relaxation_and_SOAP_diversity" if any(item.get("state") == "pre_relaxed" for item in record["recommended"])
+                 else "SOAP_geometry_diversity_only" if record["recommended"] else "selection_pending")
+        record["screening_basis"] = basis
         atomic_json(path, record)
         summary = {"version": REFINEMENT_VERSION, "status": record["status"],
-                   "manifest": str(path.relative_to(run)), "recommended_count": len(record["recommended"])}
+                   "manifest": str(path.relative_to(run)), "recommended_count": len(record["recommended"]),
+                   "selection_directory": str(directory.relative_to(run) / "selected"),
+                   "requested_models": len(settings.models), "loaded_models": len(record["models"]),
+                   "model_relaxation_attempts": len(record["candidates"]),
+                   "model_energy_force_evaluations": evaluated, "basis": basis,
+                   "error": record.get("error") or record.get("model_skip_reason")}
         if summary != published_summary:
             metadata["backend_refinement"] = summary
             atomic_json(metadata_path, metadata)
+            atomic_json(run / "recommendations.json", {**summary,
+                "models": record["models"], "recommended": record["recommended"],
+                "error": record.get("error") or record.get("model_skip_reason")})
             published_summary = dict(summary)
     def check_cancel():
         if cancel_event is not None and cancel_event.is_set():
@@ -181,7 +216,15 @@ def refine_result(run, options=None, *, cancel_event=None, log=None, calculator_
         maximum_candidate_id = shortlist["maximum_candidate_id"]
         record["phase"] = "SOAP_initial_selection"
         check_cancel()
-        features, descriptor = interface_features(slab, symbols, candidates, **settings.soap, cancel_event=cancel_event)
+        say(f"SOAP 几何多样性：候选库 {shortlist['source_count']} 个，本轮描述符池 {len(candidates)} 个；最终推荐上限 {settings.selection_budget} 个。")
+        if not settings.models:
+            say("ML 未启用：没有本地模型配置。本轮仅按 SOAP 几何多样性选样，不计算模型能量或力。")
+        store = resources.enter_context(FeatureStore(directory, cache_bytes=min(256 * 2**20, budget.limit // 20))) if budget else None
+        features, descriptor = interface_features(slab, symbols, candidates, **settings.soap,
+                                                   cancel_event=cancel_event, feature_store=store)
+        if store is not None:
+            descriptor["storage"] = {"kind": "temporary_disk_with_bounded_read_cache",
+                                     "cache_limit_bytes": store.cache_limit, "data_bytes": store.data_bytes}
         record["descriptor"] = descriptor
         initial_budget = settings.selection_budget
         if settings.models:
@@ -191,6 +234,8 @@ def refine_result(run, options=None, *, cancel_event=None, log=None, calculator_
         plan = select_diverse(candidates, features, initial_budget)
         record["initial_selection"] = plan
         plan["candidate_ids"] = [candidates[i]["candidate_id"] for i in plan["indices"]]
+        if store is not None:
+            store.clear_cache()
         publish()
         endpoints, energies = [], []
         factory = calculator_factory or (lambda config: LocalModelCalculator(config, cancel_event=cancel_event))
@@ -199,17 +244,22 @@ def refine_result(run, options=None, *, cancel_event=None, log=None, calculator_
         if settings.models and state_unsupported:
             record["model_skip_reason"] = "declared molecular charge/spin requires a validated combined-system electronic-state model"
         if settings.models and not state_unsupported:
+            if budget is not None:
+                budget.expected_evaluations = settings.relaxation_budget * (settings.relaxation.get("max_steps", 50) + 1)
             record["phase"] = "model_pre_relaxation"
             publish()
+            say("正在加载本地 ML 模型…")
             with factory(settings.models[0]) as calculator:
                 record["models"].append(calculator.model_info)
+                say(f"ML 模型已加载：{calculator.model_info.get('name', settings.models[0]['kind'])}；"
+                    f"设备 {calculator.model_info.get('device', '未记录')}；预弛豫总预算 {settings.relaxation_budget} 个起点。")
                 worklist = [candidates[index] for index in plan["indices"]]
                 random = np.random.default_rng(metadata.get("seed", 61453))
                 next_id = maximum_candidate_id + 1
                 round_index = 0
                 for processed, initial in enumerate(worklist):
                     check_cancel()
-                    say(f"模型预弛豫：候选 {initial['candidate_id']}。")
+                    say(f"ML 预弛豫 {processed + 1}/{settings.relaxation_budget}：候选 {initial['candidate_id']}。")
                     bonds = metadata.get("adsorbate_bonds")
                     mapped = None
                     if bonds:
@@ -217,9 +267,12 @@ def refine_result(run, options=None, *, cancel_event=None, log=None, calculator_
                         mapped = [{**edge, "i": inverse_ads[edge["i"]], "j": inverse_ads[edge["j"]]} for edge in bonds]
                     starting_slab = Structure(slab.lattice, slab.species, initial.get("slab_coords", slab.cart_coords),
                                               coords_are_cartesian=True, site_properties=slab.site_properties)
+                    def step_progress(step, maximum, energy, force):
+                        say(f"ML 优化进度 {processed + 1}/{settings.relaxation_budget}；"
+                            f"步数 {step}/{maximum}；最大力 {force:.3f} eV/Å")
                     relaxed = pre_relax(starting_slab, initial["coords"], symbols, calculator, model_info=calculator.model_info,
                                         internal_bonds=mapped, initial_contacts=initial.get("expected_contacts"),
-                                        cancel_event=cancel_event, **settings.relaxation)
+                                        cancel_event=cancel_event, progress=step_progress, **settings.relaxation)
                     candidate_directory = directory / "pre_relaxed" / str(initial["candidate_id"])
                     candidate_directory.mkdir(parents=True, exist_ok=False)
                     atomic_json(candidate_directory / "trajectory.json", relaxed)
@@ -230,8 +283,13 @@ def refine_result(run, options=None, *, cancel_event=None, log=None, calculator_
                             "status": relaxed["status"], "events": relaxed["events"],
                             "numerical_converged": relaxed["numerical_converged"],
                             "trajectory": str((candidate_directory / "trajectory.json").relative_to(directory)),
+                            "trajectory_frames": len(relaxed["trajectory"]),
                             "model_force_calls_total": getattr(calculator, "calls", None),
                             "energy_eV": relaxed["trajectory"][-1]["energy_eV"] if relaxed["trajectory"] else None}
+                    item["final_max_force_eV_per_angstrom"] = relaxed.get("final_max_force_eV_per_angstrom")
+                    item["steps"] = relaxed["trajectory"][-1]["step"] if relaxed["trajectory"] else None
+                    say(f"ML 候选 {initial['candidate_id']}：{status_text(relaxed['status'])}；E={item['energy_eV']} eV；"
+                        f"最大力={item['final_max_force_eV_per_angstrom']} eV/Å；累计力计算 {getattr(calculator, 'calls', '未记录')} 次。")
                     record["candidates"].append(item)
                     if relaxed["trajectory"] and relaxed["status"] not in {"failed", "cancelled"}:
                         endpoint = _endpoint(initial, slab, symbols, relaxed["positions"])
@@ -277,9 +335,11 @@ def refine_result(run, options=None, *, cancel_event=None, log=None, calculator_
                         record.setdefault("adaptive_rounds", []).append({"round": round_index,
                             "parent_group_count": len(feedback_groups), "generated": generated,
                             "geometry_rejected_mutations": rejected, "seed": metadata.get("seed", 61453)})
+                        say(f"预选阶段：反馈补采第 {round_index} 轮，新增 {generated} 个起点，计入总预算。")
                         publish()
         check_cancel()
         record["phase"] = "endpoint_groups"
+        say("预选阶段：检查模型终点并合并严格相近的结构…")
         groups, _ = _groups(slab, molecule, endpoints) if endpoints else ([], [])
         representatives = [min(members, key=lambda i: (not endpoints[i]["numerical_converged"], energies[i])) for members in groups]
         record["endpoint_groups"] = [[endpoints[i]["candidate_id"] for i in members] for members in groups]
@@ -318,6 +378,7 @@ def refine_result(run, options=None, *, cancel_event=None, log=None, calculator_
             record["model_agreement"] = compare_model_rankings(
                 [primary, *(item["evaluations"] for item in record["secondary_evaluations"])])
         record["phase"] = "recommendation"
+        say("预选阶段：综合接触类别、能量和结构差异形成推荐…")
         count = min(settings.selection_budget, len(candidates))
         bypass_count = min(max(0, count - 1), math.ceil(count * settings.bypass_fraction)) if endpoints else count
         bypass_plan = select_diverse(candidates, features, max(1, bypass_count))
@@ -332,8 +393,12 @@ def refine_result(run, options=None, *, cancel_event=None, log=None, calculator_
             priorities = [agreement[row["candidate_id"]]["consensus_rank"] for row in pool]
         selected = []
         if pool and count > len(bypass):
-            final_features, _ = interface_features(slab, symbols, pool, **settings.soap, cancel_event=cancel_event)
+            final_store = resources.enter_context(FeatureStore(directory, cache_bytes=min(256 * 2**20, budget.limit // 20))) if budget else None
+            final_features, _ = interface_features(slab, symbols, pool, **settings.soap,
+                                                    cancel_event=cancel_event, feature_store=final_store)
             final_plan = select_diverse(pool, final_features, count - len(bypass), priorities=priorities)
+            if final_store is not None:
+                final_store.clear_cache()
             record["final_selection"] = final_plan
             selected = [{**pool[i], "selection_reason": final_plan["reasons"][i]} for i in final_plan["indices"]]
             # Reserve one available slot for genuine ranking disagreement,
@@ -382,15 +447,17 @@ def refine_result(run, options=None, *, cancel_event=None, log=None, calculator_
         record["status"] = "completed_with_errors" if failures else "completed"
         if record.get("model_skip_reason"):
             record["status"] = "completed_with_model_skips"
-        record["counts"] = {"original_candidates": record["candidate_count"], "descriptor_candidates": len(candidates),
-                            "model_relaxation_attempts": len(record["candidates"]),
-                            "numerical_converged": sum(item["numerical_converged"] for item in record["candidates"]),
-                            "eligible_endpoint_groups": len(groups), "recommended": len(record["recommended"])}
         record["phase"] = "finished"
+        say(f"重点查看推荐的 {len(record['recommended'])} 个结构：{directory / 'selected'}；候选库 {record['candidate_count']} 个保留用于追溯。")
     except InterruptedError:
         record["status"] = "cancelled"
     except Exception as error:
         record.update(status="failed", error=f"{type(error).__name__}: {error}")
     finally:
+        resources.close()
         publish()
+    if settings.models:
+        say(f"ML 执行汇总：请求 {len(settings.models)} 个模型，已加载 {len(record['models'])} 个；"
+            f"预弛豫尝试 {len(record['candidates'])} 个；成功能量/力计算 {record['counts']['model_energy_force_evaluations']} 次。")
+    say(f"选样后处理状态：{status_text(record['status'])}；{record.get('error') or record.get('model_skip_reason') or '记录已保存。'}")
     return {"manifest": str(path), **record}

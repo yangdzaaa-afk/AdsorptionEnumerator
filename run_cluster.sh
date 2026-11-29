@@ -1,0 +1,47 @@
+#!/usr/bin/env bash
+set -eu
+
+SCRIPT_DIR="$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)"
+SINGULARITY=/public/apps/singularity/3.9.2/bin/singularity
+IMAGE=/public/apps/cp2k-2026.1.sif
+
+export SINGULARITYENV_PYTHONUTF8=1
+export SINGULARITYENV_PYTHONDONTWRITEBYTECODE=1
+export SINGULARITYENV_MPLBACKEND=Agg
+export SINGULARITYENV_ADSORPTION_MEMORY_BUDGET_GB="${ADSORPTION_MEMORY_BUDGET_GB:-20}"
+export SINGULARITYENV_ADSORPTION_CPU_MAX="${ADSORPTION_CPU_MAX:-10}"
+for variable in OPENBLAS_NUM_THREADS OMP_NUM_THREADS MKL_NUM_THREADS NUMEXPR_NUM_THREADS BLIS_NUM_THREADS; do
+    export "SINGULARITYENV_${variable}=1"
+done
+export SINGULARITYENV_QT_X11_NO_MITSHM=1
+if [ -f "$SCRIPT_DIR/.backends/native-runtime/locale/C.utf8/LC_CTYPE" ]; then
+    export SINGULARITYENV_LOCPATH="$SCRIPT_DIR/.backends/native-runtime/locale"
+    export SINGULARITYENV_LANG=C.utf8
+    export SINGULARITYENV_LC_ALL=C.utf8
+fi
+
+# MobaXterm's SSH X11 display is forwarded over the host network. Keep its
+# display and cookie inside the clean container environment when present.
+for variable in DISPLAY WAYLAND_DISPLAY XAUTHORITY XDG_RUNTIME_DIR; do
+    value="${!variable:-}"
+    if [ -n "$value" ]; then
+        export "SINGULARITYENV_${variable}=${value}"
+    fi
+done
+
+binds=(--bind /public/apps:/public/apps:ro)
+# Qt's X11 platform queries D-Bus while constructing a window. The minimal
+# image has no machine ID, which makes the host D-Bus library abort outright.
+if [ -r /etc/machine-id ]; then
+    binds+=(--bind /etc/machine-id:/etc/machine-id:ro)
+fi
+xauthority_file="${XAUTHORITY:-${HOME:-}/.Xauthority}"
+if [ -n "${DISPLAY:-}" ] && [ -f "$xauthority_file" ]; then
+    export SINGULARITYENV_XAUTHORITY="$xauthority_file"
+    binds+=(--bind "$xauthority_file:$xauthority_file:ro")
+fi
+
+exec nice -n 10 "$SINGULARITY" exec --cleanenv \
+    "${binds[@]}" \
+    "$IMAGE" "$SCRIPT_DIR/.venv/bin/python" -B \
+    "$SCRIPT_DIR/adsorption-C.py" --tui "$@"

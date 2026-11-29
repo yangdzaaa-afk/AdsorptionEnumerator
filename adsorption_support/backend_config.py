@@ -23,10 +23,13 @@ class BackendOptions:
     models: tuple = ()
     relaxation: dict = field(default_factory=lambda: {"max_steps": 50, "fmax": .1, "maxstep": .1})
     postprocess: bool = True
+    model_mode: str = "relax"
 
     @classmethod
     def from_dict(cls, value=None):
         result = cls(**dict(value or {}))
+        if result.model_mode not in {"single_point", "relax"}:
+            raise ValueError("model_mode 必须为 single_point 或 relax。")
         if not isinstance(result.postprocess, bool):
             raise ValueError("postprocess 必须为布尔值。")
         if isinstance(result.site_backends, str):
@@ -41,7 +44,7 @@ class BackendOptions:
             setattr(result, name, int(number))
         if result.max_image_extent < 2:
             raise ValueError("max_image_extent 必须至少为 2。")
-        if result.descriptor_budget < max(result.selection_budget, result.relaxation_budget):
+        if result.descriptor_budget < max(result.selection_budget, result.relaxation_budget if result.model_mode == "relax" else 1):
             raise ValueError("descriptor_budget 不能小于选样或预弛豫预算。")
         if isinstance(result.adaptive_rounds, bool) or int(result.adaptive_rounds) != result.adaptive_rounds or not 0 <= result.adaptive_rounds <= 3:
             raise ValueError("adaptive_rounds 必须为 0–3 的整数。")

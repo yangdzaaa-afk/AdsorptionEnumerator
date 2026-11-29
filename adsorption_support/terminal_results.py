@@ -7,7 +7,8 @@ from pathlib import Path
 import shlex
 
 from .result_selection import export_selected, load_browser_state, load_run, save_browser_state
-from .result_catalog import VIEWS, view_rows
+from .result_catalog import VIEWS, screening_summary, view_rows
+from .result_labels import flags_text, label, record_text
 
 
 def decoded(value, default=None):
@@ -52,6 +53,9 @@ class ResultBrowser:
             row.setdefault("candidate_id", str(index))
         self.by_id = {row.get("display_id", str(row["candidate_id"])): row for row in self.rows}
         self.by_id.update({row["structure_id"]: row for row in self.rows if row.get("structure_id")})
+        if self.current is None:
+            visible = self.visible()
+            self.current = visible[0]["file"] if visible else None
         if self.current:
             visible = self.visible()
             self.page = next((i // self.page_size for i, row in enumerate(visible)
@@ -92,27 +96,34 @@ class ResultBrowser:
         if self.current is None and page:
             self.current = page[0]["file"]
         visible_checked = sum(row["file"] in self.checked for row in rows)
-        self.write(f"\n结果 {len(rows)}/{len(self.rows)}，第 {self.page + 1} 页；"
+        view_label = VIEWS.get(self.view, self.view)
+        self.write(f"\n当前查看：{view_label}，共 {len(rows)} 个，第 {self.page + 1} 页；"
                    f"共勾选 {len(self.checked)} 个，当前筛选可见 {visible_checked} 个")
+        if self.view == "recommended":
+            self.write("这是推荐的小集合；全部几何候选保留在候选库中，不需要逐个浏览。")
         self.write("当前 勾选  编号 | 结合方式 | 面 | 最近距离(Å) | 标记")
         for row in page:
             self.write(f"{'>' if row['file'] == self.current else ' '}  "
                        f"{'[x]' if row['file'] in self.checked else '[ ]'} {row.get('display_id', row['candidate_id'])} "
-                       f"({row.get('structure_state', 'original')}) | "
-                       f"{row.get('binding_mode', '未记录')} | {row.get('surface_side', '未记录')} | "
-                       f"{distance_text(row.get('min_surface_distance'))} | {row.get('flags') or '无/未记录'}")
+                       f"({label(row.get('structure_state', 'original'))}) | "
+                       f"{label(row.get('binding_mode'))} | {label(row.get('surface_side'))} | "
+                       f"{distance_text(row.get('min_surface_distance'))} | {flags_text(row.get('flags'))}")
         if not rows:
             self.write(f"无匹配结果；当前条件 {self.filters}，输入 clear 清除。")
 
     def detail(self, row):
         self.current = row["file"]
         self.write(f"\n#{row['candidate_id']}  {Path(self.output) / row['file']}")
-        self.write(f"结构身份：{row.get('structure_id', '未记录')}；状态 {row.get('structure_state', 'original')}；"
-                   f"后处理轮次 {row.get('refinement_id') or '无'}；推荐原因 {row.get('selection_reason') or '未记录'}")
+        self.write(f"结构身份：{row.get('structure_id', '未记录')}；状态 {label(row.get('structure_state', 'original'))}；"
+                   f"后处理轮次 {row.get('refinement_id') or '无'}；推荐原因 {label(row.get('selection_reason'))}")
         if row.get("model_status"):
-            self.write(f"模型状态：{row['model_status']}；数值收敛 {row.get('numerical_converged')}；"
-                       f"同轮同模型复合体系相对能 {row.get('relative_model_energy_eV', '未记录')} eV（非吸附能）")
-        self.write(f"结合方式：{row.get('binding_mode', '未记录')}；吸附侧：{row.get('surface_side', '未记录')}")
+            if row.get("model_mode") == "single_point":
+                self.write(f"模型状态：{label(row['model_status'])}；同轮单点相对能 {row.get('relative_model_energy_eV', '未记录')} eV（非吸附能）")
+                self.write(f"最大原子力：{row.get('max_force_eV_per_angstrom', '未记录')} eV/Å；坐标未改变，未进行优化。")
+            else:
+                self.write(f"模型状态：{label(row['model_status'])}；数值收敛 {label(row.get('numerical_converged'))}；"
+                           f"同轮同模型复合体系相对能 {row.get('relative_model_energy_eV', '未记录')} eV（非吸附能）")
+        self.write(f"结合方式：{label(row.get('binding_mode'))}；吸附侧：{label(row.get('surface_side'))}")
         self.write(f"锚点分子内编号：{row.get('anchor_indices') or '未记录'}；"
                    f"输出 POSCAR 编号：{row.get('anchor_poscar_indices') or '未记录'}")
         distances = decoded(row.get("contact_distances"), [])
@@ -128,8 +139,14 @@ class ResultBrowser:
                        f"{distance_text(nearest.get('distance'))} Å；镜像 {nearest.get('image')}。")
         else:
             self.write("全局最近对：未记录。")
-        for key, label in (("flags", "几何标记"), ("orientation", "取向记录"), ("repair", "修复来源")):
-            self.write(f"{label}：{row.get(key) or '未记录'}")
+        self.write(f"几何标记：{flags_text(row.get('flags'))}")
+        angles = [(caption, row.get(key)) for key, caption in
+                  (("azimuth", "方位角"), ("tilt", "倾角"), ("roll", "自转角"))]
+        if any(value is not None and value != "" for _, value in angles):
+            self.write("取向角：" + "；".join(f"{caption} {distance_text(value)}°" for caption, value in angles))
+        else:
+            self.write("取向记录：" + ("已保存三维旋转记录" if row.get("orientation") else "未记录"))
+        self.write("修复来源：" + record_text(row.get("repair")))
         self.write("几何距离和采样权重不代表吸附能。")
         self.write(f"我的备注: {self.notes.get(row['file'], '')}")
 
@@ -138,6 +155,46 @@ class ResultBrowser:
         if not parts:
             return True
         cmd, *args = parts
+        cmd = {"0": "q", "1": "v", "2": "list", "3": "export-recommended", "4": "summary",
+               "返回": "q", "列表": "list", "三维": "v"}.get(cmd, cmd)
+        if cmd in {"list", "l"}:
+            self.show()
+            return True
+        if cmd == "log":
+            logs = sorted(Path(self.output).glob("session-*.log"), key=lambda path: path.stat().st_mtime)
+            if not logs:
+                self.write("这个旧任务没有会话日志；可用 summary 查看已有记录。")
+            else:
+                self.write(f"完整日志：{logs[-1]}")
+                for line in logs[-1].read_text(encoding="utf-8").splitlines()[-80:]:
+                    self.write(line)
+            return True
+        if cmd in {"v", "gui"}:
+            if args:
+                raise ValueError("输入 v 打开当前任务的三维勾选窗口。")
+            from .native_launcher import launch_picker
+            self.save()
+            launch_picker(self.output, write=self.write)
+            self.__init__(self.output, read=self.read, write=self.write, refine_callback=self.refine_callback)
+            self.write(f"已返回；已勾选 {len(self.checked)} 个。")
+            return True
+        if cmd == "summary":
+            for line in screening_summary(self.result, self.rows):
+                self.write(line)
+            for item in self.result.get("refinement_runs", []):
+                self.write(f"后处理 {item['id']}：{label(item.get('status'))} {item.get('error') or ''}")
+            for warning in self.result.get("catalog_warnings", []):
+                self.write("后处理记录提示：" + warning)
+            self.write("输入 log 查看最近会话日志（含完整重放命令）。")
+            return True
+        if cmd == "export-recommended":
+            if len(args) > 1:
+                raise ValueError('export-recommended ["导出根目录"]')
+            rows = [{**row, "user_note": self.notes.get(row["file"], "")} for row in
+                    view_rows(self.rows, "recommended", self.refinement, self.result.get("active_refinement"))]
+            result = export_selected(self.output, rows, args[0] if args else Path(self.output) / "exports", layout="directories")
+            self.write(f"已导出本轮推荐的 {result['count']} 个结构：{result['output']}；复制整个小目录到本机 GUI 即可浏览。")
+            return True
         if cmd == "refine":
             if len(args) > 1:
                 raise ValueError('refine ["本地后端配置.json"]')
@@ -156,7 +213,7 @@ class ResultBrowser:
             self.result, self.rows, self.metadata = load_run(self.output)
             self.by_id = {row.get("display_id", str(row["candidate_id"])): row for row in self.rows}
             self.by_id.update({row["structure_id"]: row for row in self.rows})
-            self.write(f"新一轮后处理状态：{record.get('status')}；{record.get('error') or ''}；原有结果和选择保留。")
+            self.write(f"新一轮后处理状态：{label(record.get('status'))}；{record.get('error') or ''}；原有结果和选择保留。")
             self.save()
             return True
         if cmd in {"view", "round"}:
@@ -171,6 +228,7 @@ class ResultBrowser:
                 self.refinement = None if args[0] == "all" else args[0]
             self.page = 0
             self.save()
+            self.show()
             return True
         if cmd in {"q", "back", "quit"}:
             self.save()
@@ -221,31 +279,45 @@ class ResultBrowser:
         elif cmd != "help":
             raise ValueError("未知命令，输入 help 查看操作。")
         if cmd == "help":
+            self.write("1 / v 三维挑选；2 / l 列表；3 导出推荐；4 / summary 详情；0 / q 返回；log 完整日志。")
+            self.write('常用：n/p 翻推荐页；show 编号 看详情；export-recommended 一次导出本轮推荐；summary 查看 ML 与选样状态。')
+            self.write('v 打开三维勾选窗口（与 VESTA 一样使用当前图形会话）；关闭后回到终端。')
             self.write('n/p 翻页；show 编号 查看；pick 编号... 切换勾选；note 编号 备注；\n'
                        'filter mode=pair side=top element=Ni,Ag flag=yes 组合筛选；clear 清筛选；\n'
                        'all/none 勾选/清除当前筛选；export "目录" flat|directories；q 保存返回。')
             self.write("view recommended|original|endpoints|review|all 切换结构视图；round all|轮次名；"
                        '不同状态请使用列表中的完整编号；refine ["本地配置.json"] 新一轮后处理。')
         self.save()
+        if cmd in {"n", "p", "filter", "clear"}:
+            self.show()
+        elif cmd in {"pick", "all", "none"}:
+            self.write(f"已勾选 {len(self.checked)} 个。")
+        elif cmd == "note":
+            self.write("备注已保存。")
         return True
 
     def run(self):
-        self.write(f"\n打开结果：{self.output}；状态 {self.result['stats'].get('status', '未记录')}")
+        recommended = view_rows(self.rows, "recommended", active=self.result.get("active_refinement"))
+        self.write(f"\n结果：推荐 {len(recommended)} 个；候选库 {self.result['stats'].get('accepted', len(self.rows))} 个；已勾选 {len(self.checked)} 个。")
+        summary = screening_summary(self.result, self.rows)
+        if len(summary) > 1:
+            self.write(summary[1])
+        elif not recommended:
+            self.write("尚无推荐选样记录，可在详情中核对流程。")
         if self.result["missing_files"]:
             self.write(f"缺失文件 {len(self.result['missing_files'])} 个；原有记录和勾选仍保留。")
         if self.state.get("state_error"):
             self.write(self.state["state_error"])
         for warning in self.result.get("catalog_warnings", []):
             self.write("后处理记录提示：" + warning)
-        for item in self.result.get("refinement_runs", []):
-            self.write(f"后处理 {item['id']}：{item.get('status')} {item.get('error') or ''}")
-        self.command("help")
+        self.write("1 三维挑选　2 查看列表　3 导出推荐　4 详情　0 返回（help 更多操作）")
         try:
             while True:
-                self.show()
                 try:
                     if not self.command(self.read("结果命令 > ")):
                         break
+                except FileNotFoundError:
+                    self.write("结果文件已移动或缺失。输入 0 返回，重新选择完整的结果目录。")
                 except (ValueError, OSError) as error:
                     self.write(f"操作未完成：{error}")
         finally:

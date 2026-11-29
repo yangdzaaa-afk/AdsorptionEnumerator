@@ -424,7 +424,7 @@ def _run(output_dir):
                 scene = build_scene(Path(request["path"]),
                                     Path(request["metadata_path"])
                                     if request.get("metadata_path") else None,
-                                    candidate=request.get("candidate"))
+                                    candidate=request.get("candidate"), center_adsorbate=True)
                 if requests.newer_load_exists(revision):
                     send({"event": "superseded", "revision": revision,
                           "request_id": request_id})

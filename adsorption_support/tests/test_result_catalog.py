@@ -5,9 +5,18 @@ import shutil
 
 import pytest
 
-from adsorption_support.result_catalog import view_rows
+from adsorption_support.result_catalog import screening_summary, view_rows
 from adsorption_support.result_selection import export_selected, load_run, safe_candidate_path, save_browser_state, load_browser_state
 from adsorption_support.tests.test_result_selection import make_run
+
+
+@pytest.fixture(autouse=True)
+def catalog_export_byte_stubs(monkeypatch):
+    """Catalog tests use text sentinels, not POSCARs; geometry has its own tests."""
+    def copy_stub(source, target, metadata, record):
+        shutil.copyfile(source, target)
+        return record, None
+    monkeypatch.setattr("adsorption_support.cell_representation.write_centered", copy_stub)
 
 
 def add_round(root, name, *, status="completed", missing=False):
@@ -92,3 +101,63 @@ def test_read_only_results_keep_personal_state_and_prefer_newer_selection(tmp_pa
     restored = load_browser_state(root)
     assert restored["checked_files"] == [rows[1]["file"]]
     assert restored["notes"][rows[1]["file"]] == "个人备注"
+
+
+def test_screening_summary_distinguishes_soap_request_failure_and_real_model_use(tmp_path):
+    root, _ = make_run(tmp_path)
+    add_round(root, "refinement_one")
+    path = root / "refinement_one/backend.json"
+    record = json.loads(path.read_text())
+    record.update(models=[], counts={"model_relaxation_attempts": 0}, candidates=[])
+    record["recommended"][0]["state"] = "original_diversity"
+    path.write_text(json.dumps(record))
+    result, rows, _ = load_run(root)
+    summary = "\n".join(screening_summary(result, rows))
+    assert "推荐 1 个；候选库 2 个" in summary
+    assert "ML 未启用" in summary and "未计算模型能量" in summary
+    assert str(root / "refinement_one/selected") in summary
+    record.update(status="failed", settings={"models": [{"kind": "mace"}]}, error="load failed")
+    path.write_text(json.dumps(record))
+    result, rows, _ = load_run(root)
+    assert "ML 请求未完成：load failed" in "\n".join(screening_summary(result, rows))
+    record.update(models=[{"name": "test-model"}], counts={"model_energy_force_evaluations": 0})
+    path.write_text(json.dumps(record))
+    result, rows, _ = load_run(root)
+    assert "尚无有效 ML 评估" in "\n".join(screening_summary(result, rows))
+    record.update(counts={"model_relaxation_attempts": 3, "model_energy_force_evaluations": 9, "numerical_converged": 2})
+    path.write_text(json.dumps(record))
+    result, rows, _ = load_run(root)
+    summary = "\n".join(screening_summary(result, rows))
+    assert "成功能量/力计算 9 次" in summary and "数值收敛 2 个" in summary
+    assert "没有模型终点入选" in summary
+
+
+def test_recommended_export_ignores_filters_and_checks_and_reopens_after_move(tmp_path):
+    from adsorption_support.terminal_results import ResultBrowser
+    root, original_rows = make_run(tmp_path)
+    add_round(root, "refinement_one")
+    add_round(root, "refinement_two")
+    before = {path: path.read_bytes() for path in root.rglob("*") if path.is_file()}
+    browser = ResultBrowser(root, write=lambda _: None)
+    browser.checked.add(original_rows[1]["file"])
+    browser.view = "original"
+    browser.filters = {"element": "Impossible"}
+    assert not browser.visible()
+    browser.command(f'export-recommended "{tmp_path / "exports"}"')
+    exported = next((tmp_path / "exports").iterdir())
+    moved = tmp_path / "复制给同学"
+    shutil.move(exported, moved)
+    result, rows, metadata = load_run(moved)
+    assert result["default_view"] == "all" and len(rows) == len(result["files"]) == 1
+    assert not result["missing_files"] and not result["catalog_warnings"]
+    row = rows[0]
+    assert row["refinement_id"] == "refinement_two" and row["structure_state"] == "pre_relaxed"
+    assert row["source_structure_id"]
+    assert row["source_file"] == "refinement_two/structures/6/POSCAR"
+    assert safe_candidate_path(moved, row["file"]).read_bytes() == b"refinement_two endpoint\n"
+    assert json.loads(row["expected_contacts"])[0]["surface_poscar_index"] == 35
+    assert metadata["adsorbate_poscar_indices"] == [37, 38, 39]
+    assert "backend_refinement" not in metadata
+    assert "独立选样集合 1 个" in "\n".join(screening_summary(result, rows))
+    assert ResultBrowser(moved).visible()[0]["file"] == row["file"]
+    assert all(path.read_bytes() == content for path, content in before.items())

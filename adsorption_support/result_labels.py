@@ -1,0 +1,90 @@
+"""Chinese presentation labels; machine-readable result records stay intact."""
+
+import json
+import re
+
+
+LABELS = {
+    "original_scored": "ML 单点已评估的几何初态", "single_point_evaluated": "单点计算完成，未优化",
+    "single_point_global_minimum": "全库最低单点能量",
+    "single_point_low_energy_SOAP_diversity": "较低单点能量与结构多样性",
+    "single_point_contact_class_minimum": "接触类别最低单点能量代表",
+    "single_point_exploration": "保留不同接触方式的探索结构",
+    "original": "几何初态", "pre_relaxed": "模型预弛豫终点",
+    "original_model_bypass": "保留的几何探索起点", "original_diversity": "几何多样性起点",
+    "single": "单齿", "pair": "双齿", "pair_cross_center": "双齿跨中心",
+    "pair_chelate_same_center": "双齿同中心", "chelate_same_center": "双齿同中心",
+    "pair_chelate": "双齿同中心",
+    "cross_center": "双齿跨中心", "pi": "π 接触", "ring": "环面接触",
+    "free": "自由取向", "triple": "三齿", "top": "上表面", "bottom": "下表面", "both": "双面",
+    "additional_close_contact": "额外近距离接触", "additional_close_contacts": "额外近距离接触",
+    "rigid_repair": "已作刚体几何修复", "rigid_repair_failed": "刚体修复未通过",
+    "expected_contact_long": "预期接触偏长", "expected_contact_short": "预期接触偏短",
+    "hydrogen_bond_direction_unknown": "氢键方向未确定", "hydrogen_bond_direction_deviation": "氢键方向偏离",
+    "periodic_copy_contact": "接近周期镜像", "extreme_interface_overlap": "界面严重重叠",
+    "unintended_interface_overlap": "非预期界面重叠", "model_not_converged": "模型尚未收敛",
+    "internal_dissociation": "分子内部解离", "hydrogen_transfer": "氢转移", "desorption_trend": "脱附趋势",
+    "edge_exposed": "暴露边缘", "nonplanar_or_step_patch": "非平面或台阶区域",
+    "long_delaunay_edge": "较长的三角剖分边", "side_patch": "侧向表面区域", "area_sample": "区域采样",
+    "surface_donor_geometry_inferred": "由几何推断表面供氢方向",
+    "unanchored_weak_contact_prior": "无指定锚点的弱接触假设", "cooperative_face_prior": "协同面接触假设",
+    "contact_prior_residual": "接触拟合存在偏差", "invalid_chemical_anchor": "不适用的配位锚点",
+    "surface_bound_h_not_sigma_center": "表面结合氢不作普通配位中心",
+    "completed": "已完成", "completed_with_errors": "已完成，部分步骤失败",
+    "completed_with_model_skips": "已完成，部分模型步骤跳过", "converged": "数值收敛",
+    "step_limit": "达到预弛豫步数上限", "failed": "失败", "cancelled": "已停止",
+    "running": "运行中", "pending": "等待中", "evaluated": "已计算", "accepted": "已保留",
+    "flagged": "带标记保留", "no_valid_candidates": "没有通过检查的候选",
+    "exported_subset": "已导出的选样集合", "backend_incomplete": "后处理未完整完成",
+    "geometric_diversity_with_model_bypass": "保留模型筛选之外的几何多样性",
+    "spare_budget_original_geometric_diversity": "剩余名额补充几何多样性",
+    "lowest_available_priority_in_contact_class": "接触类别代表，优先采用可用排序",
+    "SOAP_farthest_point_within_retained_candidates": "SOAP 差异最大的代表构型",
+    "model_rank_disagreement": "模型排名存在分歧", "model_bypass": "保留模型之外的探索起点",
+    "stratum_uncertain": "不确定分层的代表", "stratum_representative": "分层代表",
+    "uncertain": "不确定项", "ranked_or_seeded": "按排序或随机种子选取",
+    "azimuth": "方位角", "tilt": "倾角", "roll": "自转角", "angles": "角度",
+    "distance_scale": "距离倍率", "normal": "表面法向", "rotation": "旋转",
+    "translation": "平移", "attempt": "尝试次数", "reason": "原因", "method": "方法",
+    "outward_shift": "向外平移距离", "rotation_degrees": "旋转角度",
+    "angle_deg": "角度", "axis": "旋转轴", "quaternion": "旋转四元数",
+    "matrix": "旋转矩阵", "rigid_repair_transform": "刚体修复变换",
+}
+
+
+def label(value, default="未记录"):
+    if value is None or value == "":
+        return default
+    if isinstance(value, bool):
+        return "是" if value else "否"
+    text = str(value)
+    if text in LABELS:
+        return LABELS[text]
+    match = re.fullmatch(r"actual_(\d+)_anchors_(\d+)_centers", text)
+    if match:
+        return f"实际 {match[1]} 个结合原子／{match[2]} 个表面中心"
+    return text
+
+
+def flags_text(value):
+    if isinstance(value, str):
+        try:
+            value = json.loads(value)
+        except ValueError:
+            value = [value]
+    if isinstance(value, dict):
+        value = [key for key, enabled in value.items() if enabled]
+    return "、".join(label(item) for item in (value or [])) or "无"
+
+
+def record_text(value):
+    if isinstance(value, str):
+        try:
+            value = json.loads(value)
+        except ValueError:
+            return label(value)
+    if isinstance(value, dict):
+        return "；".join(f"{label(key)}：{record_text(item)}" for key, item in value.items())
+    if isinstance(value, (tuple, list)):
+        return "、".join(record_text(item) for item in value) or "无"
+    return label(value)

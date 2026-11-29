@@ -120,17 +120,21 @@ def test_pre_relaxation_records_actual_contacts_trajectory_and_fixed_substrate(p
     result = small_run(program, tmp_path, slab)
     settings = {"site_backends": ["native"], "models": [{"kind": "mace", "path": "test-injection-only"}],
                 "selection_budget": 2, "relaxation_budget": 3, "relaxation": {"max_steps": 1, "fmax": .2}}
-    refined = refine_result(result["output"], settings, calculator_factory=factory)
+    log = []
+    refined = refine_result(result["output"], settings, calculator_factory=factory, log=log.append)
     assert refined["status"] == "completed", refined.get("error")
     assert refined["models"][0]["name"] == "nonphysical-test"
     assert refined["candidates"] and refined["endpoint_groups"]
+    assert refined["counts"]["model_energy_force_evaluations"] > 0
+    assert any("ML 预弛豫 1/3" in line for line in log)
     root = Path(refined["manifest"]).parent
     for item in refined["candidates"]:
         trajectory = json.loads((root / item["trajectory"]).read_text())
+        assert item["trajectory_frames"] == len(trajectory["trajectory"])
         np.testing.assert_allclose(trajectory["slab_coords"], slab.cart_coords)
         assert "actual_contacts" in item
         assert item["metrics"]["nearest_pair"]["distance"] > 0
-    from adsorption_support.result_selection import load_run
+    from adsorption_support.result_selection import export_selected, load_run
     from adsorption_support.result_catalog import view_rows
     from adsorption_support.viewer_scene import build_scene
     reopened, rows, _ = load_run(result["output"])
@@ -141,6 +145,20 @@ def test_pre_relaxation_records_actual_contacts_trajectory_and_fixed_substrate(p
         assert scene["contact_source"] == "geometric_inferred"
         assert len(scene["contacts"]) == len(row["expected_contacts"])
     assert reopened["active_refinement"] == root.name
+    recommendations = json.loads((Path(result["output"]) / "recommendations.json").read_text())
+    assert recommendations["recommended_count"] == len(refined["recommended"])
+    assert recommendations["model_energy_force_evaluations"] == sum(item["trajectory_frames"] for item in refined["candidates"])
+    selected = view_rows(rows, "recommended", active=reopened["active_refinement"])
+    exported = export_selected(result["output"], selected, tmp_path / "small bundle", layout="directories")
+    moved = tmp_path / "moved small bundle"
+    shutil.move(exported["output"], moved)
+    copied, copied_rows, _ = load_run(moved)
+    assert copied["default_view"] == "all" and len(copied_rows) == len(selected)
+    for row in copied_rows:
+        scene = build_scene(moved / row["file"], moved / "metadata.json", candidate=row)
+        expected = json.loads(row["expected_contacts"])
+        assert len(scene["contacts"]) == len(expected)
+        assert scene["contact_source"] == ("geometric_inferred" if row["structure_state"] == "pre_relaxed" else "expected_contact")
 
 
 def test_model_feedback_respects_total_budget_and_keeps_parent_lineage(program, tmp_path, slab):

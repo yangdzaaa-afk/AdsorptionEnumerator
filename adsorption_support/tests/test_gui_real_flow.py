@@ -10,6 +10,8 @@ from pathlib import Path
 import shutil
 import time
 
+import numpy as np
+from pymatgen.core import Structure
 import pytest
 
 from adsorption_support import gui
@@ -83,7 +85,13 @@ def test_offline_generate_pick_five_export_move_and_reopen(tmp_path, monkeypatch
             assert len(exported) == 5
             original_hashes = {hashlib.sha256((Path(app.result["output"]) / Path(name).name).read_bytes()).hexdigest()
                                for name in checked}
-            assert {hashlib.sha256(path.read_bytes()).hexdigest() for path in exported} == original_hashes
+            assert {item["source_sha256"] for item in manifest["candidates"]} == original_hashes
+            for item in manifest["candidates"]:
+                saved = selections[0].parent / item["file"]
+                assert hashlib.sha256(saved.read_bytes()).hexdigest() == item["sha256"]
+                source = Structure.from_file(Path(app.result["output"]) / item["source_file"])
+                delivered = Structure.from_file(saved)
+                np.testing.assert_allclose(delivered.distance_matrix, source.distance_matrix, atol=1e-10)
             assert manifest["count"] == 5
             app._save_browser_state()
             original = Path(app.result["output"])

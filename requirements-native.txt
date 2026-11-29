@@ -1,0 +1,3 @@
+# Result picker only; generation and the TUI remain usable without these.
+PySide6-Essentials>=6.6
+vtk>=9.4

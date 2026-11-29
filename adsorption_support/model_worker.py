@@ -15,6 +15,17 @@ def _deny_network(*args, **kwargs):
     raise OSError("model worker is offline; only local weights are supported")
 
 
+def clear_calculator_cache(calculator):
+    """Timing probes must execute every component at identical coordinates."""
+    if hasattr(calculator, "reset"):
+        calculator.reset()
+    else:
+        calculator.atoms = None
+        calculator.results = {}
+    for child in getattr(getattr(calculator, "mixer", None), "calcs", []):
+        clear_calculator_cache(child)
+
+
 def load_model(config):
     import torch
 
@@ -22,6 +33,7 @@ def load_model(config):
     if not path.is_file():
         raise ValueError("model path must be a local checkpoint file")
     torch.set_num_threads(int(config.get("threads", 1)))
+    torch.set_num_interop_threads(1)
     kind = config["kind"]
     device = config.get("device", "cpu")
     if kind == "mace":
@@ -97,11 +109,20 @@ def main():
                 if request["action"] == "load":
                     calculator, identity = load_model(request["model"])
                     response = {"model": identity}
+                elif request["action"] == "set_threads" and calculator is not None:
+                    import torch
+                    threads = int(request["threads"])
+                    if not 1 <= threads <= 256:
+                        raise ValueError("CPU threads out of range")
+                    torch.set_num_threads(threads)
+                    response = {"threads": torch.get_num_threads()}
                 elif request["action"] == "evaluate" and calculator is not None:
                     atoms = Atoms(request["symbols"], positions=request["positions"],
                                   cell=request["cell"], pbc=request["pbc"])
                     atoms.set_tags(request.get("tags", [0] * len(atoms)))
                     atoms.calc = calculator
+                    if request.get("recompute"):
+                        clear_calculator_cache(calculator)
                     energy = float(atoms.get_potential_energy())
                     forces = np.asarray(atoms.get_forces(), dtype=float)
                     if not np.isfinite(energy) or forces.shape != (len(atoms), 3) or not np.isfinite(forces).all():

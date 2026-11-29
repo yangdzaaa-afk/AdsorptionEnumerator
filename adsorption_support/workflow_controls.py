@@ -11,6 +11,7 @@ def fields(backend=None, *, enabled=False):
     return {"backend_enabled": enabled, "backend_json": json.dumps(backend, ensure_ascii=False),
             "soap_enabled": backend["postprocess"], "model_enabled": bool(backend["models"]),
             "secondary_enabled": len(backend["models"]) > 1,
+            "model_mode": backend["model_mode"],
             "selection_budget": backend["selection_budget"], "relaxation_budget": backend["relaxation_budget"],
             "model_max_steps": backend["relaxation"].get("max_steps", 50),
             "adaptive_rounds": backend["adaptive_rounds"], "workflow_preset": PRESET_VERSION if enabled else None,
@@ -25,6 +26,7 @@ def from_values(values):
     if "site_native" in values:
         backend["site_backends"] = [name for name in ("native", "voronoi", "catkit") if values.get("site_" + name)]
     backend["postprocess"] = bool(values.get("soap_enabled", True))
+    backend["model_mode"] = values.get("model_mode", backend.get("model_mode", "relax"))
     if values.get("model_enabled") and not backend["postprocess"]:
         raise ValueError("模型预弛豫依赖 SOAP 后处理；请启用 SOAP，或同时关闭模型预弛豫。")
     if values.get("model_enabled") and not backend.get("models"):
@@ -49,7 +51,7 @@ def build(app, parent, row):
     label.bind("<Configure>", lambda e: e.widget.configure(wraplength=max(180, e.width)))
     for index, (key, text) in enumerate((("backend_enabled", "联合位点（原生 + Voronoi + CatKit，可在配置中调整）"),
                                        ("soap_enabled", "SOAP 多样性选样与推荐"),
-                                       ("model_enabled", "本地模型预弛豫（需加载模型配置）"),
+                                       ("model_enabled", "本地模型计算（需加载模型配置）"),
                                        ("secondary_enabled", "额外模型复核（配置包含多个模型时）"),
                                        ("joint_torsions", "实验柔性扭转联合拟合")), 1):
         button = ttk.Checkbutton(box, text=text, variable=app.values[key])
@@ -63,10 +65,16 @@ def build(app, parent, row):
         widget = ttk.Checkbutton(sources, text=text, variable=app.values["site_" + key])
         widget.pack(side="left", padx=4)
         app._editable.append(widget)
+    modes = ttk.Frame(box)
+    modes.grid(row=12, column=0, columnspan=2, sticky="w", pady=4)
+    for key, text in (("single_point", "ML 全库单点（坐标不变）"), ("relax", "ML 预优化（旧流程）")):
+        widget = ttk.Radiobutton(modes, text=text, value=key, variable=app.values["model_mode"])
+        widget.pack(side="left", padx=4)
+        app._editable.append(widget)
     for index, (key, title) in enumerate((("selection_budget", "每个中间体最终推荐上限"),
-                                         ("relaxation_budget", "模型预弛豫总起点上限"),
-                                         ("model_max_steps", "每起点模型最大步数（0–50）"),
-                                         ("adaptive_rounds", "反馈补采轮数（0–3，计入总预算）")), 6):
+                                         ("relaxation_budget", "仅预优化：起点总上限"),
+                                         ("model_max_steps", "仅预优化：每起点最大步数（0–50）"),
+                                         ("adaptive_rounds", "仅预优化：反馈补采轮数（0–3）")), 6):
         app._entry(box, index, key, title, width=10)
     def load():
         path = filedialog.askopenfilename(parent=app.root, title="加载离线位点/模型配置", filetypes=(("JSON", "*.json"),))

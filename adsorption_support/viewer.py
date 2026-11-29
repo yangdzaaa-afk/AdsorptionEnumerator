@@ -107,7 +107,8 @@ def parallel_bond_segments(start, end, order):
 class MolecularRenderer:
     """Shared interactive/offscreen VTK scene; no Qt dependency in this class."""
 
-    def __init__(self, scene, render_window=None):
+    def __init__(self, scene, render_window=None, *, profile="desktop"):
+        self.profile = profile
         self.scene = scene
         self.coords = np.asarray(scene["coords"], dtype=float)
         if self.coords.ndim != 2 or self.coords.shape[1] != 3 or not len(self.coords):
@@ -122,17 +123,17 @@ class MolecularRenderer:
             "colors", ["#6B7280"] * len(self.coords)
         )]
         self.window = render_window if render_window is not None else vtkRenderWindow()
-        self.window.SetMultiSamples(8)
+        self.window.SetMultiSamples(0 if profile == "remote" else 8)
         self.window.SetAlphaBitPlanes(1)
         self.renderer = vtkRenderer()
         self.renderer.SetBackground(0.965, 0.975, 0.985)
         self.renderer.SetBackground2(1.0, 1.0, 1.0)
         self.renderer.GradientBackgroundOn()
-        self.renderer.SetUseSSAO(True)
+        self.renderer.SetUseSSAO(profile != "remote")
         self.renderer.SetSSAORadius(0.3)
         self.renderer.SetSSAOBias(0.02)
         self.renderer.SetSSAOBlur(True)
-        self.renderer.SetUseDepthPeeling(True)
+        self.renderer.SetUseDepthPeeling(profile != "remote")
         self.window.AddRenderer(self.renderer)
         self.renderer.AutomaticLightCreationOff()
         for position, intensity in (((1, -1, 2), 0.9), ((-1, -0.4, 0.8), 0.5)):
@@ -152,8 +153,8 @@ class MolecularRenderer:
         self.atom_actor = None
         self.sphere_source = vtkSphereSource()
         self.sphere_source.SetRadius(1.0)
-        self.sphere_source.SetThetaResolution(32)
-        self.sphere_source.SetPhiResolution(24)
+        self.sphere_source.SetThetaResolution(20 if profile == "remote" else 32)
+        self.sphere_source.SetPhiResolution(16 if profile == "remote" else 24)
         self.draw_radii = {}
         self.interacting = False
         self.visible_indices = []
@@ -174,7 +175,7 @@ class MolecularRenderer:
         tube = vtkTubeFilter()
         tube.SetInputConnection(source.GetOutputPort())
         tube.SetRadius(radius)
-        tube.SetNumberOfSides(24)
+        tube.SetNumberOfSides(12 if self.profile == "remote" else 24)
         tube.CappingOn()
         mapper = vtkPolyDataMapper()
         mapper.SetInputConnection(tube.GetOutputPort())
@@ -349,8 +350,8 @@ class MolecularRenderer:
                 for dimension in range(3):
                     second = first ^ (1 << dimension)
                     if second > first:
-                        self._tube(vertices[first], vertices[second], 0.018,
-                                   (0.58, 0.64, 0.71), 0.7)
+                        self._tube(vertices[first], vertices[second], 0.045,
+                                   (0.34, 0.42, 0.50), 1.0)
         self.renderer.ResetCameraClippingRange()
 
     def set_interaction_quality(self, enabled):
@@ -358,15 +359,24 @@ class MolecularRenderer:
         if enabled == self.interacting:
             return
         self.interacting = enabled
-        self.sphere_source.SetThetaResolution(16 if enabled else 32)
-        self.sphere_source.SetPhiResolution(12 if enabled else 24)
-        self.renderer.SetUseSSAO(not enabled)
+        if self.profile == "remote":
+            self.sphere_source.SetThetaResolution(12 if enabled else 20)
+            self.sphere_source.SetPhiResolution(10 if enabled else 16)
+        else:
+            self.sphere_source.SetThetaResolution(16 if enabled else 32)
+            self.sphere_source.SetPhiResolution(12 if enabled else 24)
+        self.renderer.SetUseSSAO(not enabled and self.profile != "remote")
 
     def focus(self, target="adsorbate", view="isometric"):
         indices = sorted(self.adsorbate) if target == "adsorbate" and self.adsorbate else self.visible_indices
         points = self.coords[indices]
         if target != "adsorbate" and self.image_spheres:
             points = np.vstack((points, [item["coordinate"] for item in self.image_spheres]))
+        if target != "adsorbate" and self.show_cell:
+            cell = np.asarray(self.scene["cell"], dtype=float)
+            vertices = [np.array([a, b, c]) @ cell
+                        for a in (0, 1) for b in (0, 1) for c in (0, 1)]
+            points = np.vstack((points, vertices))
         low, high = points.min(axis=0), points.max(axis=0)
         center = (low + high) / 2
         span = max(float(np.max(high - low)) + 2.0, 5.5 if target == "adsorbate" else 7.0)
@@ -379,7 +389,18 @@ class MolecularRenderer:
         camera.SetFocalPoint(*center)
         camera.SetPosition(*(center + direction * span * 2.5))
         camera.SetViewUp(*(np.array([0, 1, 0]) if view == "top" else np.array([0, 0, 1])))
-        camera.SetParallelScale(span * 0.62)
+        up = np.asarray(camera.GetViewUp(), dtype=float)
+        right = np.cross(camera.GetDirectionOfProjection(), up)
+        right /= np.linalg.norm(right)
+        up = np.cross(right, camera.GetDirectionOfProjection())
+        width, height = self.window.GetSize()
+        aspect = width / height if width > 0 and height > 0 else 1.
+        vertical = float(np.ptp(points @ up))
+        horizontal = float(np.ptp(points @ right))
+        # Fit the projected cell and atom radii, including narrow viewports
+        # when the settings panel is open.
+        padding = max(self._atom_radius(index) for index in indices) + .3
+        camera.SetParallelScale(max(vertical / 2 + padding, (horizontal / 2 + padding) / aspect, 2.5))
         camera.SetViewAngle(30)
         self.renderer.ResetCameraClippingRange()
 
@@ -454,12 +475,13 @@ def render_png(scene, destination, size=(1400, 1000), view="isometric"):
         window.Finalize()
 
 
-def create_window(scene, title="吸附构型 · 三维预览"):
+def create_window(scene, title="吸附构型 · 三维预览", *, on_close=None, render_profile="desktop"):
     """Construct a native window after QApplication has been created."""
     from PySide6 import QtCore, QtGui, QtWidgets
 
     class NativeCanvas(QtWidgets.QWidget):
         atomSelected = QtCore.Signal(int)
+        expandRequested = QtCore.Signal()
 
         def __init__(self, parent):
             super().__init__(parent)
@@ -468,12 +490,13 @@ def create_window(scene, title="吸附构型 · 三维预览"):
             self.setMouseTracking(True)
             window = vtkRenderWindow()
             window.SetOffScreenRendering(True)
-            self.drawing = MolecularRenderer(scene, window)
+            self.drawing = MolecularRenderer(scene, window, profile=render_profile)
             self.image = None
             self.pending = False
             self.ready = False
             self.rendering = False
             self.interacting = False
+            self.viewport_aspect = None
             self.last_position = None
             self.start_position = None
             self.render_timer = QtCore.QTimer(self)
@@ -492,9 +515,21 @@ def create_window(scene, title="吸附构型 · 三维预览"):
             try:
                 self.drawing.set_interaction_quality(self.interacting)
                 width, height = max(100, self.width()), max(100, self.height())
-                limit_x, limit_y = (600, 450) if self.interacting else (1200, 900)
+                if self.drawing.profile == "remote":
+                    limit_x, limit_y = (400, 300) if self.interacting else (720, 540)
+                else:
+                    limit_x, limit_y = (600, 450) if self.interacting else (1200, 900)
                 scale = min(1.0, limit_x / width, limit_y / height)
                 self.drawing.window.SetSize(int(width * scale), int(height * scale))
+                aspect = width / height
+                if self.viewport_aspect is None:
+                    owner = self.window()
+                    self.drawing.focus(owner.focus_target, owner.view_name)
+                elif self.drawing.renderer.GetActiveCamera().GetParallelProjection():
+                    factor = min(self.viewport_aspect, 1.) / min(aspect, 1.)
+                    camera = self.drawing.renderer.GetActiveCamera()
+                    camera.SetParallelScale(camera.GetParallelScale() * factor)
+                self.viewport_aspect = aspect
                 self.drawing.renderer.ResetCameraClippingRange()
                 self.drawing.window.Render()
                 capture = vtkWindowToImageFilter()
@@ -606,12 +641,17 @@ def create_window(scene, title="吸附构型 · 三维预览"):
             self.detail_timer.start(150)
             event.accept()
 
+        def mouseDoubleClickEvent(self, event):
+            self.expandRequested.emit()
+            event.accept()
+
     class ViewerWindow(QtWidgets.QMainWindow):
         def __init__(self):
             super().__init__()
             self.setWindowTitle(title)
             self.resize(1180, 820)
             self.setMinimumSize(850, 600)
+            self.scene = scene
             self.focus_target = "whole"
             self.view_name = "isometric"
             root = QtWidgets.QWidget(self)
@@ -620,7 +660,13 @@ def create_window(scene, title="吸附构型 · 三维预览"):
             row.setSpacing(0)
             self.setCentralWidget(root)
             panel = QtWidgets.QWidget()
-            panel.setFixedWidth(242)
+            panel.setMinimumWidth(220)
+            scroll = QtWidgets.QScrollArea()
+            scroll.setWidgetResizable(True)
+            scroll.setFixedWidth(260)
+            scroll.setFrameShape(QtWidgets.QFrame.Shape.NoFrame)
+            scroll.setWidget(panel)
+            self.controls_panel = scroll
             panel.setStyleSheet(
                 "QWidget { background: #f7f9fc; color: #263849; }"
                 "QGroupBox { font-weight: 600; border: 1px solid #d9e1e9;"
@@ -629,6 +675,7 @@ def create_window(scene, title="吸附构型 · 三维预览"):
                 "QPushButton { padding: 6px 8px; }"
             )
             controls = QtWidgets.QVBoxLayout(panel)
+            controls.setSizeConstraint(QtWidgets.QLayout.SizeConstraint.SetMinimumSize)
             controls.setContentsMargins(14, 18, 14, 14)
             heading = QtWidgets.QLabel("分子球棍预览")
             heading.setStyleSheet("font-size: 18px; font-weight: 700; color: #19364d;")
@@ -649,14 +696,16 @@ def create_window(scene, title="吸附构型 · 三维预览"):
             self.substrate = QtWidgets.QComboBox()
             side_label = {"top": "上表面", "bottom": "下表面", "both": "双面"}.get(scene.get("surface_side"), "吸附侧")
             self.substrate.addItems([f"基底：{side_label}两层（≤2000）", "基底：全部层（≤2000）"])
+            self.substrate.setCurrentIndex(1)
             self.substrate.setToolTip("基底超过2000个原子时，只预览距离吸附物最近的2000个原子。POSCAR保持完整。")
             self.substrate.currentIndexChanged.connect(self.update_display)
             form.addWidget(self.substrate)
             self.labels = QtWidgets.QCheckBox("显示吸附物原子编号")
-            self.labels.setChecked(True)
+            self.labels.setChecked(False)
             self.labels.toggled.connect(self.update_display)
             form.addWidget(self.labels)
             self.cell = QtWidgets.QCheckBox("显示晶胞边框")
+            self.cell.setChecked(True)
             self.cell.toggled.connect(self.update_display)
             form.addWidget(self.cell)
             self.contacts = QtWidgets.QCheckBox("显示预期/几何接触（虚线）")
@@ -714,7 +763,11 @@ def create_window(scene, title="吸附构型 · 三维预览"):
             export = QtWidgets.QPushButton("导出 PNG")
             export.clicked.connect(self.save_png)
             controls.addWidget(export)
-            row.addWidget(panel)
+            for button in panel.findChildren(QtWidgets.QPushButton):
+                button.setMinimumHeight(32)
+            for combo in panel.findChildren(QtWidgets.QComboBox):
+                combo.setMinimumHeight(30)
+            row.addWidget(scroll)
             self.vtk_widget = NativeCanvas(root)
             row.addWidget(self.vtk_widget, 1)
             self.drawing = self.vtk_widget.drawing
@@ -729,7 +782,8 @@ def create_window(scene, title="吸附构型 · 三维预览"):
             close_action.triggered.connect(self.close)
             self.addAction(close_action)
             self._initialized = False
-            self.update_counts()
+            self.update_display()
+            self.drawing.focus("whole")
 
         def update_counts(self):
             total = len(self.drawing.coords) - len(self.drawing.adsorbate)
@@ -737,14 +791,42 @@ def create_window(scene, title="吸附构型 · 三维预览"):
             self.counts.setText(
                 f"吸附物 {len(self.drawing.adsorbate)} 原子"
                 f"\n基底显示 {shown} / {total} 原子"
-                + f"\n候选侧别：{ {'top': '上表面', 'bottom': '下表面', 'both': '双面'}.get(scene.get('surface_side'), '按吸附物邻近侧推断')}"
+                + f"\n候选侧别：{ {'top': '上表面', 'bottom': '下表面', 'both': '双面'}.get(self.scene.get('surface_side'), '按吸附物邻近侧推断')}"
                 + ("\n大结构仅预览吸附物邻近区域。" if total > 2000 else "")
                 + (f"\n接触镜像球 {len(self.drawing.image_spheres)} 个。" if self.drawing.image_spheres else "")
                 + (f"\n另有 {self.drawing.omitted_image_sphere_count} 个镜像端点超出显示上限。"
                    if self.drawing.omitted_image_sphere_count else "")
                 + (f"\n编号显示 {len(self.drawing.label_indices)} / {len(self.drawing.adsorbate)}。"
                    if len(self.drawing.adsorbate) > self.drawing.max_labels else "")
+                + ("\n" + self.scene["cell_representation"]["note"] if self.scene.get("cell_representation") else "")
             )
+
+        def set_scene(self, value, camera=None):
+            """Reuse the GL window and controls when browsing another candidate."""
+            canvas = self.vtk_widget
+            canvas.stop()
+            canvas.image = None
+            old = self.drawing
+            old.window.RemoveRenderer(old.renderer)
+            self.scene = value
+            self.drawing = canvas.drawing = MolecularRenderer(value, old.window, profile=old.profile)
+            self.contact_source_label.setText("表面接触来源：" + (
+                "候选生成器的预期接触假设" if value.get("contact_source") == "expected_contact" else "按当前坐标推断的几何近邻"))
+            self.bond_source_label.setText("分子键：" + value.get("bond_source_label", "来源未记录"))
+            self.atom_info.setText("点击原子可查看元素和 POSCAR 编号。")
+            self.update_display()
+            self.update_projection(self.perspective.isChecked())
+            if camera:
+                from .preview_worker import _restore_camera
+                _restore_camera(self.drawing.renderer.GetActiveCamera(), camera)
+            else:
+                self.drawing.focus(self.focus_target, self.view_name)
+            canvas.ready = True
+            canvas.schedule_refresh()
+
+        def camera_state(self):
+            from .preview_worker import _camera_state
+            return _camera_state(self.drawing.renderer.GetActiveCamera())
 
         def initialize(self):
             if not self._initialized:
@@ -804,6 +886,13 @@ def create_window(scene, title="吸附构型 · 三维预览"):
                 self.statusBar().showMessage(f"已保存：{path}", 7000)
 
         def closeEvent(self, event):
+            if on_close is not None:
+                try:
+                    on_close(self)
+                except (OSError, ValueError) as error:
+                    QtWidgets.QMessageBox.warning(self, "浏览状态未保存", str(error))
+                    event.ignore()
+                    return
             self.vtk_widget.stop()
             event.accept()
             QtCore.QCoreApplication.quit()
@@ -829,6 +918,7 @@ def main(argv=None):
     scene = build_scene(
         Path(args.poscar).expanduser().resolve(),
         Path(args.metadata).expanduser().resolve() if args.metadata else None,
+        center_adsorbate=True,
     )
     if args.anchor is not None:
         if not 1 <= args.anchor <= len(scene["coords"]):

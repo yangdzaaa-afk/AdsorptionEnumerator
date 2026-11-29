@@ -24,6 +24,7 @@ from adsorption_support.sites import enumerate_periodic_sites
 from adsorption_support.identity import identity_text, with_identity
 from adsorption_support.poscar_writer import CandidatePoscarWriter
 from adsorption_support.provenance import file_identity, generation_provenance
+from adsorption_support.runtime_budget import current_budget, resource_limited
 from adsorption_support.surface_input import inspect_surface, preflight_text, read_surface_structure
 
 
@@ -148,6 +149,7 @@ def _cancelled_preparation(output, source, sampling):
     return {**report, "files": [], "plot": None, "output": str(run), "stats": stats}
 
 
+@resource_limited
 def generate_periodic(poscar, adsorbate, output, *, sampling, site_types, repeat,
                       offline, seed, optimize, make_plot, log, cancel_event,
                       progress, resolver, formula, plotter, backend=None):
@@ -325,6 +327,12 @@ def generate_periodic(poscar, adsorbate, output, *, sampling, site_types, repeat
             if cancel_event is not None and cancel_event.is_set():
                 stats["status"] = "cancelled"
                 break
+            if current_budget() is not None:
+                try:
+                    current_budget().wait_for_room()
+                except InterruptedError:
+                    stats["status"] = "cancelled"
+                    break
             si = active.popleft()
             current = coverage[si]
             if current["sampled"] >= current["allocation"]:
@@ -492,6 +500,7 @@ def generate_periodic(poscar, adsorbate, output, *, sampling, site_types, repeat
     metadata = {
         **source, "schema_version": "adsorption-enumerator-3.2",
         "scientific_defaults_version": scientific_version,
+        "runtime_resources": current_budget().summary() if current_budget() is not None else None,
         "formula": formula(molecule), "poscar": str(poscar), "seed": seed,
         "molecular_charge": source["identity"]["molecular_charge"],
         "molecular_spin_multiplicity": source["identity"]["spin_multiplicity"],
@@ -557,6 +566,9 @@ def generate_periodic(poscar, adsorbate, output, *, sampling, site_types, repeat
               "output": str(run), "stats": stats, "membership": str(membership_path)}
     if backend is not None and backend.postprocess and stats["status"] not in {"cancelled", "no_valid_candidates"}:
         from .refinement import refine_result
+        # Postprocessing reopens the durable ledger. Do not retain the full
+        # generation bookkeeping and equivalence index beside the ML model.
+        del rows, rejections, memberships, streams, strict, approximate, coverage, metadata
         report_stage("SOAP与模型选样", counts=stats)
         result["backend"] = refine_result(run, backend, cancel_event=cancel_event, log=say)
     return result

@@ -106,6 +106,38 @@ def test_double_and_triple_bonds_are_parallel_separated_real_geometry():
     assert color_rgb("#FF0000") == (1.0, 0.0, 0.0)
 
 
+def test_cell_has_twelve_opaque_continuous_edges_and_fits_whole_view():
+    drawing = MolecularRenderer(simple_scene())
+    try:
+        drawing.show_cell = True
+        drawing.rebuild()
+        edges = [actor for actor in drawing.renderer.GetActors()
+                 if np.allclose(actor.GetProperty().GetColor(), (.34, .42, .50))]
+        assert len(edges) == 12
+        assert all(actor.GetProperty().GetOpacity() == 1 for actor in edges)
+        for actor in edges:
+            tube = actor.GetMapper().GetInputConnection(0, 0).GetProducer()
+            assert tube.GetRadius() >= .04
+            assert tube.GetInputConnection(0, 0).GetProducer().IsA("vtkLineSource")
+        drawing.focus("whole")
+        # The atom coordinates stop at z=6, but the complete cell reaches 16.
+        assert drawing.renderer.GetActiveCamera().GetFocalPoint()[2] == 8
+        drawing.window.SetOffScreenRendering(True)
+        drawing.window.SetSize(320, 600)
+        drawing.focus("whole")
+        drawing.window.Render()
+        for a in (0, 1):
+            for b in (0, 1):
+                for c in (0, 1):
+                    vertex = np.array([a, b, c]) @ np.asarray(drawing.scene["cell"])
+                    drawing.renderer.SetWorldPoint(*vertex, 1)
+                    drawing.renderer.WorldToDisplay()
+                    x, y, _ = drawing.renderer.GetDisplayPoint()
+                    assert 0 < x < 320 and 0 < y < 600
+    finally:
+        drawing.window.Finalize()
+
+
 def test_renderer_defaults_separate_molecular_bonds_and_surface_contacts():
     drawing = MolecularRenderer(simple_scene())
     assert len(drawing.visible_indices) == 5

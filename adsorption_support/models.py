@@ -16,6 +16,7 @@ from ase.calculators.calculator import Calculator, all_changes
 import numpy as np
 
 from .backend_config import BackendOptions
+from .runtime_budget import current_budget
 
 
 class LocalModelCalculator(Calculator):
@@ -24,7 +25,15 @@ class LocalModelCalculator(Calculator):
     def __init__(self, config, *, cancel_event=None):
         super().__init__()
         self.cancel_event = cancel_event
+        self.calls = 0
+        self.current_threads = 1
+        self.tuning = None
+        self.last_thread_check = 0.
+        self.last_tuning_time = 0.
         self.config = BackendOptions.from_dict({"models": [config]}).models[0]
+        if current_budget() is not None:
+            self.config["threads"] = 1
+        self.current_threads = self.config.get("threads", 1)
         path = Path(self.config["path"]).expanduser()
         if not path.is_file():
             raise ValueError(f"模型权重不存在：{path}；请先离线安装。")
@@ -32,8 +41,8 @@ class LocalModelCalculator(Calculator):
         environment = dict(os.environ, PYTHONDONTWRITEBYTECODE="1", HF_HUB_OFFLINE="1",
                            TRANSFORMERS_OFFLINE="1", MPLBACKEND="Agg")
         environment["PYTHONPATH"] = str(Path(__file__).resolve().parents[1]) + os.pathsep + environment.get("PYTHONPATH", "")
-        for variable in ("OPENBLAS_NUM_THREADS", "OMP_NUM_THREADS"):
-            environment[variable] = str(config.get("threads", 1))
+        for variable in ("OPENBLAS_NUM_THREADS", "OMP_NUM_THREADS", "MKL_NUM_THREADS", "NUMEXPR_NUM_THREADS", "BLIS_NUM_THREADS"):
+            environment[variable] = str(self.config.get("threads", 1))
         self.process = subprocess.Popen([config.get("python") or sys.executable, "-B", "-m",
                                          "adsorption_support.model_worker"], stdin=subprocess.PIPE,
                                         stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
@@ -56,6 +65,9 @@ class LocalModelCalculator(Calculator):
             raise
 
     def _request(self, request):
+        budget = current_budget()
+        if budget is not None:
+            budget.wait_for_room(reserve=(512 if request["action"] == "load" else 128) * 2**20)
         try:
             self.process.stdin.write(json.dumps(request, allow_nan=False) + "\n")
             self.process.stdin.flush()
@@ -81,7 +93,17 @@ class LocalModelCalculator(Calculator):
                 raise ValueError(f"模型进程返回了无效协议数据：{line[:200]}") from error
             if not result.get("ok"):
                 raise ValueError("模型后端失败：" + result.get("error", "unknown"))
+            if request["action"] == "evaluate":
+                self.calls += 1
             return result
+
+    def set_threads(self, threads):
+        if threads != self.current_threads:
+            actual = self._request({"action": "set_threads", "threads": threads})["threads"]
+            if actual != threads:
+                raise ValueError("模型线程设置与请求不符。")
+            self.current_threads = actual
+            self.model_info["cpu_threads_current"] = actual
 
     def calculate(self, atoms=None, properties=("energy",), system_changes=all_changes):
         super().calculate(atoms, properties, system_changes)
@@ -90,11 +112,41 @@ class LocalModelCalculator(Calculator):
             raise ValueError("模型不覆盖结构中的全部元素。")
         if self.atoms.info.get("charge", 0) != 0 or self.atoms.info.get("spin", 1) != 1:
             raise ValueError("当前界面模型适配器不表达带电或指定磁态，保留几何结果供独立评估。")
-        result = self._request({"action": "evaluate", "symbols": self.atoms.get_chemical_symbols(),
-                                "positions": self.atoms.positions.tolist(), "cell": self.atoms.cell.array.tolist(),
-                                "pbc": self.atoms.pbc.tolist(), "tags": self.atoms.get_tags().tolist()})
+        request = {"action": "evaluate", "symbols": self.atoms.get_chemical_symbols(),
+                   "positions": self.atoms.positions.tolist(), "cell": self.atoms.cell.array.tolist(),
+                   "pbc": self.atoms.pbc.tolist(), "tags": self.atoms.get_tags().tolist()}
+        budget = current_budget()
+        if budget is not None and self.config.get("device", "cpu") == "cpu":
+            if self.tuning is None:
+                from .cpu_tuning import tune
+                result = tune(self, request, budget)
+                self.model_info["cpu_tuning"] = self.tuning
+                self.last_tuning_time = time.monotonic()
+            else:
+                if time.monotonic() - self.last_thread_check >= 10:
+                    cap = budget.available_cpu_budget()
+                    tested = self.tuning.get("tested_cap", budget.cpu_max)
+                    if (cap > tested and cap >= min(budget.cpu_max, max(2, tested * 2))
+                            and time.monotonic() - self.last_tuning_time >= 60
+                            and budget.expected_evaluations - self.calls >= 32):
+                        from .cpu_tuning import tune
+                        self.model_info.setdefault("cpu_tuning_history", []).append(self.tuning)
+                        result = tune(self, request, budget)
+                        self.model_info["cpu_tuning"] = self.tuning
+                        self.last_tuning_time = time.monotonic()
+                        self.last_thread_check = time.monotonic()
+                        self.results = {"energy": float(result["energy"]), "forces": np.asarray(result["forces"], dtype=float)}
+                        return
+                    desired = min(self.tuning["selected_threads"], cap)
+                    if desired != self.current_threads:
+                        self.set_threads(desired)
+                        budget.selected_threads = desired
+                        budget.log(f"资源调度：按节点负载调整为 {desired} 核。")
+                    self.last_thread_check = time.monotonic()
+                result = self._request(request)
+        else:
+            result = self._request(request)
         self.results = {"energy": float(result["energy"]), "forces": np.asarray(result["forces"], dtype=float)}
-        self.calls = getattr(self, "calls", 0) + 1
 
     def close(self):
         if self.process.poll() is None:

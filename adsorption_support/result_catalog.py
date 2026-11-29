@@ -11,6 +11,7 @@ import hashlib
 import json
 from pathlib import Path, PurePosixPath, PureWindowsPath
 
+from .result_labels import label
 
 VIEWS = {"recommended": "推荐结构", "original": "全部几何初态", "endpoints": "模型终点",
          "review": "待检查", "all": "全部结构"}
@@ -53,6 +54,9 @@ def _mapped_contact(edge, metadata):
 
 
 def _annotate(row, state="original", refinement=None):
+    for key, default in (("recommendations", []), ("events", []), ("model_agreement", None), ("single_point_scores", {})):
+        if key in row:
+            row[key] = decoded(row[key], default)
     row.update(structure_id=structure_id(row["file"]), structure_state=state,
                refinement_id=refinement, recommended=False)
     row.setdefault("candidate_id", Path(row["file"]).stem)
@@ -63,7 +67,7 @@ def _annotate(row, state="original", refinement=None):
 def augment_catalog(root, rows, metadata):
     """Add every recorded refinement, including partially completed rounds."""
     root = Path(root).resolve()
-    rows = [_annotate(dict(row)) for row in rows]
+    rows = [_annotate(dict(row), row.get("structure_state") or "original", row.get("refinement_id") or None) for row in rows]
     originals = {str(row["candidate_id"]): row for row in rows}
     rounds, warnings = [], []
     manifests = set(root.glob("refinement_*/backend.json"))
@@ -81,11 +85,28 @@ def augment_catalog(root, rows, metadata):
                 raise ValueError("backend.json 必须为对象")
             rid = manifest.parent.name
             rounds.append({"id": rid, "manifest": manifest.relative_to(root).as_posix(),
+                           "model_mode": record.get("model_mode", "relax"),
                            "status": record.get("status"), "phase": record.get("phase"),
                            "error": record.get("error") or record.get("model_skip_reason"),
-                           "models": record.get("models", []), "counts": record.get("counts", {})})
+                           "models": record.get("models", []), "counts": record.get("counts", {}),
+                           "requested_model_count": len(record.get("settings", {}).get("models", [])),
+                           "recommended_directory": manifest.parent.relative_to(root).as_posix() + "/selected",
+                           "recommended_count": len(record.get("recommended", []))})
             endpoints = {}
             for item in record.get("candidates", []):
+                if record.get("model_mode") == "single_point":
+                    original = originals.get(str(item.get("candidate_id")))
+                    if original is not None:
+                        original.setdefault("single_point_scores", {})[rid] = {
+                            "model_status": "single_point_evaluated" if item["status"] == "evaluated" else item["status"],
+                            "model_energy_eV": item.get("energy_eV"),
+                            "relative_model_energy_eV": (item["energy_eV"] - record["relative_energy_reference_eV"])
+                                if item.get("energy_eV") is not None and record.get("relative_energy_reference_eV") is not None else None,
+                            "max_force_eV_per_angstrom": item.get("max_force_eV_per_angstrom"),
+                            "model_mode": "single_point", "numerical_converged": None,
+                            "energy_quantity": "same_system_single_point;not_adsorption_energy",
+                            "models": record.get("models", [])}
+                    continue
                 if not item.get("file"):
                     continue
                 cid = str(item.get("candidate_id", ""))
@@ -126,7 +147,7 @@ def augment_catalog(root, rows, metadata):
                 _annotate(row, "pre_relaxed", rid)
                 endpoints[cid] = row
                 rows.append(row)
-            for selected in record.get("recommended", []):
+            for order, selected in enumerate(record.get("recommended", [])):
                 cid = str(selected.get("candidate_id", ""))
                 origin = selected.get("state", "original")
                 row = endpoints.get(cid) if origin == "pre_relaxed" else originals.get(cid)
@@ -135,7 +156,7 @@ def augment_catalog(root, rows, metadata):
                     row = _annotate({**selected, "file": file}, origin, rid)
                     rows.append(row)
                 row.setdefault("recommendations", []).append({"refinement_id": rid, "file": file,
-                    "reason": selected.get("selection_reason"), "state": origin})
+                    "reason": selected.get("selection_reason"), "state": origin, "order": order})
                 row["recommended"] = True
                 row["selection_reason"] = selected.get("selection_reason")
                 # Relative energies are meaningful only inside this round's
@@ -149,18 +170,66 @@ def augment_catalog(root, rows, metadata):
     # Default recommendations come from the declared active round. Older
     # rounds remain discoverable instead of being silently overwritten.
     for row in rows:
+        if active in row.get("single_point_scores", {}):
+            row.update(row["single_point_scores"][active])
         row["active_recommended"] = any(r["refinement_id"] == active for r in row.get("recommendations", []))
         row["needs_review"] = bool(decoded(row.get("flags"), []) or row.get("events")
                                    or (row.get("model_agreement") or {}).get("rank_span", 0))
     return rows, {"refinement_runs": rounds, "active_refinement": active,
                   "catalog_warnings": warnings,
-                  "default_view": "recommended" if any(r["active_recommended"] for r in rows) else "original"}
+                  "default_view": "all" if metadata.get("exported_selection") else
+                                  "recommended" if any(r["active_recommended"] for r in rows) else "original"}
+
+
+def screening_summary(result, rows):
+    """Explain the active shortlist and actual model use without reading poses."""
+    original_count = result.get("stats", {}).get("accepted", 0)
+    active = next((item for item in result.get("refinement_runs", [])
+                   if item["id"] == result.get("active_refinement")), None)
+    if result.get("stats", {}).get("status") == "exported_subset":
+        endpoints = sum(row.get("structure_state") == "pre_relaxed" for row in rows)
+        return [f"独立选样集合 {len(rows)} 个，可直接浏览；其中模型终点 {endpoints} 个，原始几何 {len(rows) - endpoints} 个。"]
+    if active is None:
+        return [f"候选库 {original_count} 个；尚无推荐选样记录。"]
+    count = active.get("recommended_count", 0)
+    counts = active.get("counts", {})
+    attempts = counts.get("model_relaxation_attempts", 0)
+    if active.get("models"):
+        models = "、".join(item.get("name") or item.get("kind", "未命名模型") for item in active["models"])
+        evaluations = counts.get("model_energy_force_evaluations")
+        if evaluations == 0:
+            ml = f"ML 模型已加载：{models}；成功能量/力计算 0 次，尚无有效 ML 评估。"
+        else:
+            calls = f"；成功能量/力计算 {evaluations} 次" if evaluations is not None else "；成功计算次数未记录"
+            state = "ML 已执行" if evaluations is not None else "ML 模型已加载"
+            if active.get("model_mode") == "single_point":
+                ml = (f"ML 单点已执行：{models}；成功 {counts.get('model_single_point_successes', 0)}"
+                      f"/{counts.get('original_candidates', 0)} 个；失败 {counts.get('model_single_point_failures', 0)} 个{calls}；坐标未改变。")
+            else:
+                ml = f"{state}：{models}；预弛豫尝试 {attempts} 个，数值收敛 {counts.get('numerical_converged', 0)} 个{calls}。"
+    elif active.get("requested_model_count"):
+        ml = "ML 请求未完成：" + (active.get("error") or label(active.get("status"), "未记录原因"))
+    else:
+        ml = "ML 未启用；本轮推荐依据为 SOAP 几何多样性，未计算模型能量。"
+    lines = [f"重点查看：推荐 {count} 个；候选库 {original_count} 个用于追溯。", ml,
+             f"推荐 POSCAR 目录：{Path(result['output']) / active['recommended_directory']}"]
+    recommended = view_rows(rows, "recommended", active=result.get("active_refinement"))
+    endpoints = sum(row.get("structure_state") == "pre_relaxed" for row in recommended)
+    if endpoints:
+        lines.append(f"推荐集合包含 {endpoints} 个模型终点和 {len(recommended) - endpoints} 个原始几何探索起点；状态分别标明。")
+    elif recommended and active.get("model_mode") == "single_point":
+        lines.append("推荐均为已计算单点能量/力的原始几何；未做预优化，不表示优化收敛。")
+    elif recommended:
+        lines.append("本轮推荐均为原始几何结构，按 SOAP 多样性选择；没有模型终点入选。")
+    if active.get("status") != "completed":
+        lines.append(f"后处理状态：{label(active.get('status'))}；{active.get('error') or '可查看已保存结果。'}")
+    return lines
 
 
 def view_rows(rows, view="all", refinement=None, active=None):
     if view not in VIEWS:
         raise ValueError("结果视图：" + ", ".join(VIEWS))
-    return [row for row in rows if
+    visible = [row for row in rows if
             (not refinement or view == "original" or row.get("refinement_id") == refinement
              or any(r["refinement_id"] == refinement for r in row.get("recommendations", [])))
             and (view == "all" or view == "original" and row.get("structure_state", "original") == "original"
@@ -168,3 +237,18 @@ def view_rows(rows, view="all", refinement=None, active=None):
                  or view == "review" and row.get("needs_review")
                  or view == "recommended" and any(r["refinement_id"] == (refinement or active)
                                                    for r in row.get("recommendations", [])))]
+    target = refinement or active
+    result = []
+    for row in visible:
+        scores = row.get("single_point_scores", {})
+        if target is not None and row.get("structure_state") == "original" and scores:
+            row = dict(row)
+            for key in ("model_status", "model_energy_eV", "relative_model_energy_eV", "max_force_eV_per_angstrom",
+                        "model_mode", "numerical_converged", "energy_quantity", "models"):
+                row.pop(key, None)
+            row.update(scores.get(target, {}))
+        result.append(row)
+    if view == "recommended" and any(row.get("model_mode") == "single_point" for row in result):
+        result.sort(key=lambda row: next((item.get("order", 0) for item in row.get("recommendations", [])
+                                         if item["refinement_id"] == target), 0))
+    return result

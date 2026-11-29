@@ -15,7 +15,7 @@ from adsorption_support.backend_config import BackendOptions
 from adsorption_support.result_selection import load_run
 from adsorption_support.task_store import cli_argv
 from adsorption_support.terminal_ui import TerminalApp
-from adsorption_support.workflow import PRESET_VERSION, next_output_directory, recommended_settings, workflow_text
+from adsorption_support.workflow import PRESET_VERSION, next_output_directory, recommended_settings, screening_plan_text, workflow_text
 from adsorption_support.workflow_controls import fields, from_values
 
 
@@ -44,11 +44,23 @@ def test_profile_is_editable_and_cli_replay_keeps_enabled_steps(program, tmp_pat
     ui = fields(config["backend"], enabled=True)
     ui["selection_budget"] = 13
     ui["soap_enabled"] = False
+    ui["model_enabled"] = False
     backend = from_values(ui)
     assert backend["selection_budget"] == 13 and not backend["postprocess"]
     assert "SOAP/模型后处理：未启用" in workflow_text({"backend": backend})
     ui["backend_enabled"] = False
     assert from_values(ui) is None
+
+
+def test_single_point_workflow_text_is_distinct_from_pre_relaxation():
+    backend = BackendOptions.from_dict({'model_mode': 'single_point', 'models': [
+        {'kind': 'mace', 'path': 'test-only-local.model'}]}).as_dict()
+    text = screening_plan_text({'backend': backend})
+    assert '全库单点' in text and '坐标不变' in text
+    assert '预弛豫' not in text
+    assert '反馈补采' not in workflow_text({'backend': backend})
+    values = fields(backend, enabled=True)
+    assert from_values(values)['model_mode'] == 'single_point'
 
 
 def test_missing_model_configuration_is_explained_and_invalid_combinations_rejected():
@@ -61,6 +73,30 @@ def test_missing_model_configuration_is_explained_and_invalid_combinations_rejec
         from_values(ui)
     with pytest.raises(ValueError, match="后处理"):
         BackendOptions.from_dict({"postprocess": False, "models": [{"kind": "mace"}]})
+
+
+def test_installed_offline_model_defaults_and_explicit_override(tmp_path, monkeypatch):
+    from adsorption_support import workflow
+    package = tmp_path / "program/adsorption_support"
+    package.mkdir(parents=True)
+    installed = package.parent / ".backends/default-backend.json"
+    installed.parent.mkdir()
+    installed.write_text(json.dumps({"selection_budget": 7, "models": [
+        {"kind": "mace", "path": "models/local.model", "python": "mace-env/bin/python", "name": "installed-mace"}]}))
+    monkeypatch.setattr(workflow, "__file__", str(package / "workflow.py"))
+    monkeypatch.delenv("ADSORPTION_BACKEND_CONFIG", raising=False)
+    defaults = workflow.recommended_backend()
+    assert defaults["models"][0]["path"] == str(installed.parent / "models/local.model")
+    assert defaults["models"][0]["python"] == str(installed.parent / "mace-env/bin/python")
+    assert "installed-mace" in screening_plan_text({"backend": defaults})
+    explicit = tmp_path / "geometry.json"
+    explicit.write_text('{"selection_budget": 3}')
+    monkeypatch.setenv("ADSORPTION_BACKEND_CONFIG", str(explicit))
+    assert workflow.recommended_backend()["selection_budget"] == 3
+    saved = workflow.recommended_settings({"backend": {"models": [], "selection_budget": 11}})
+    assert saved["backend"]["models"] == [] and saved["backend"]["selection_budget"] == 11
+    assert "ML 未启用" in screening_plan_text(saved)
+    assert "均已关闭" in screening_plan_text({"backend": {"postprocess": False}})
 
 
 def test_directory_workflow_real_offline_generation_and_sibling_output(program, tmp_path, monkeypatch):

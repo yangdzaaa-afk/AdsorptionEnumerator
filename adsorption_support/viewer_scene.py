@@ -318,7 +318,8 @@ def _surface_context(candidate, metadata, coords, adsorbate_indices):
     return ("both" if len(sides) > 1 else next(iter(sides))), "nearest_substrate_fallback"
 
 
-def build_scene(poscar_path: Path, metadata_path: Path | None = None, *, candidate=None) -> dict:
+def build_scene(poscar_path: Path, metadata_path: Path | None = None, *, candidate=None,
+                center_adsorbate=False) -> dict:
     """Read a POSCAR and prepare one surface-frame ball-and-stick scene.
 
     Saved metadata indices are 1-based POSCAR indices; scene indices are
@@ -360,6 +361,11 @@ def build_scene(poscar_path: Path, metadata_path: Path | None = None, *, candida
     omitted = []
     candidate = (dict(candidate) if candidate is not None else
                  _candidate_record(poscar_path, metadata_path, metadata) if metadata is not None else None)
+    representation = None
+    if center_adsorbate:
+        from .cell_representation import centered_structure
+        structure, candidate, representation = centered_structure(structure, metadata, candidate)
+        coords = np.asarray(structure.cart_coords, dtype=float)
     if metadata is None:
         bonds = _nearby_bonds(coords, list(range(len(structure))), radii)
         bond_source = "geometric_inferred"
@@ -406,6 +412,7 @@ def build_scene(poscar_path: Path, metadata_path: Path | None = None, *, candida
     surface_side, side_source = _surface_context(candidate, metadata, display_coords, adsorbate_indices)
     return {
         "coords": display_coords.tolist(),
+        "cell_representation": representation,
         "surface_side": surface_side,
         "surface_side_source": side_source,
         "symbols": symbols,

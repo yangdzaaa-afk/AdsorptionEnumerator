@@ -9,12 +9,16 @@ from __future__ import annotations
 from copy import deepcopy
 from dataclasses import asdict
 import json
+import os
 from pathlib import Path
 import re
 import signal
+import shutil
+import sys
 import tempfile
 import threading
 import time
+import unicodedata
 
 from .binding import _graph, enumerate_binding_modes
 from .chemistry import apply_chemistry_policy
@@ -22,11 +26,12 @@ from .conformers import build_conformers
 from .geometry import SamplingOptions, select_anchors
 from .identity import identity_text, with_identity
 from .molecule_io import inspect_molecular_cif
+from .result_labels import label as status_text
 from .surface_input import inspect_surface, preflight_text, read_surface_structure
 from .task_store import TaskStore, atomic_json, cli_command, default_task_name, reuse_settings
 from .tasks import run_queue
 from .terminal_results import ResultBrowser
-from .workflow import STARTUP_NOTICE, next_output_directory, recommended_backend, recommended_settings, workflow_text
+from .workflow import STARTUP_NOTICE, next_output_directory, recommended_backend, recommended_settings, screening_plan_text, workflow_text
 
 
 class Back(Exception):
@@ -35,6 +40,95 @@ class Back(Exception):
 
 class Cancel(Exception):
     pass
+
+
+class ProgressLine:
+    """Overwrite one TTY line while keeping redirected logs free of escapes."""
+
+    def __init__(self, write=print, stream=None):
+        self.write = write
+        self.stream = stream
+        self.active = False
+
+    def update(self, text):
+        if self.stream is None or not self.stream.isatty():
+            self.write(text)
+            return
+        available = max(1, shutil.get_terminal_size(fallback=(80, 24)).columns - 1)
+        visible, width = [], 0
+        for character in text:
+            size = 0 if unicodedata.combining(character) else 2 if unicodedata.east_asian_width(character) in "WF" else 1
+            if width + size > available:
+                break
+            visible.append(character)
+            width += size
+        self.stream.write("\r\x1b[2K" + "".join(visible))
+        self.stream.flush()
+        self.active = True
+
+    def finish(self):
+        if self.active:
+            self.stream.write("\n")
+            self.stream.flush()
+            self.active = False
+
+    def log(self, text):
+        self.finish()
+        self.write(text)
+
+
+class RunLog:
+    """Keep complete diagnostics on disk; surface only actionable run updates."""
+
+    def __init__(self, display):
+        self.display = display
+        self.handle = tempfile.TemporaryFile(mode="w+", encoding="utf-8")
+        self.last_model_progress = None
+
+    def write(self, text):
+        self.handle.write(str(text) + "\n")
+        if str(text).startswith("ML 优化进度 "):
+            now = time.monotonic()
+            if self.last_model_progress is None or now - self.last_model_progress >= 2:
+                self.display.update(str(text))
+                self.last_model_progress = now
+        elif str(text).startswith("ML 单点进度 "):
+            now = time.monotonic()
+            if self.last_model_progress is None or now - self.last_model_progress >= 2:
+                self.display.update(str(text))
+                self.last_model_progress = now
+        elif str(text).startswith("ML 预弛豫 "):
+            self.last_model_progress = None
+            self.display.update(str(text).split("：", 1)[0])
+        elif str(text).startswith(("预选阶段：", "资源调度：")):
+            self.display.update(str(text).split("：", 1)[1])
+        elif str(text).startswith("SOAP 几何多样性"):
+            self.display.update("正在按结构差异选取代表构型…")
+        elif str(text).startswith("ML 模型已加载"):
+            self.display.update("模型已加载，开始预弛豫…")
+        elif str(text).startswith("正在加载本地 ML"):
+            self.display.update(text)
+        elif any(word in str(text) for word in ("警告：", "失败：", "错误：")):
+            self.display.log(text)
+
+    def save(self, output):
+        try:
+            root = Path(output)
+            root.mkdir(parents=True, exist_ok=True)
+            self.handle.seek(0)
+            with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=root,
+                                             prefix="session-", suffix=".log", delete=False) as saved:
+                shutil.copyfileobj(self.handle, saved)
+                return Path(saved.name)
+        finally:
+            self.handle.close()
+
+
+def short_path(value):
+    try:
+        return os.path.relpath(value)
+    except ValueError:
+        return str(value)
 
 
 def indices(text, maximum):
@@ -54,9 +148,10 @@ def indices(text, maximum):
 
 
 class TerminalApp:
-    def __init__(self, generate, resolver, formula, initial, *, store_path=None, read=input, write=print):
+    def __init__(self, generate, resolver, formula, initial, *, store_path=None, read=input, write=print, surface_hint=None):
         self.generate, self.resolver, self.formula = generate, resolver, formula
         self.read, self.write = read, write
+        self.surface_hint = surface_hint
         self.store = TaskStore(store_path)
         self.draft_path = self.store.path.with_name("terminal-draft.json")
         self.library_path = self.store.path.with_name("species.json")
@@ -167,9 +262,10 @@ class TerminalApp:
             if self.choice("是否显式使用特殊几何 manual 模式", ("y", "n"), "n") != "y":
                 raise ValueError("请先提供有真空的表面，或返回选择其他文件。")
             diagnostic = inspect_surface(slab, mode="manual")
-        self.write(preflight_text(diagnostic))
+        if edit:
+            self.write(preflight_text(diagnostic))
         fixed = sum(not any(v) for v in slab.site_properties.get("selective_dynamics", []))
-        self.write(f"基底 {slab.composition.reduced_formula}；{len(slab)} 原子；完全固定 {fixed} 个。")
+        self.write(f"表面 {Path(path).name}：{slab.composition.reduced_formula}，{len(slab)} 原子，固定 {fixed} 个；优化收敛：未核实。")
         options["geometry_mode"] = diagnostic["mode"]
         if edit:
             options["surface_side"] = self.choice("吸附侧", ("top", "bottom", "both"), options["surface_side"])
@@ -179,7 +275,8 @@ class TerminalApp:
             raise ValueError("面内扩胞需要两个正整数，例如 2 2。")
         self.config.update(poscar=path, repeat=[*counts, 1])
         self.slab = slab
-        self.write(f"扩胞后 {len(slab) * counts[0] * counts[1]} 原子；选区编号仍对应原始输入。")
+        if edit or counts != [1, 1]:
+            self.write(f"扩胞后 {len(slab) * counts[0] * counts[1]} 原子；选区编号仍对应原始输入。")
 
     def molecule_step(self, raw=None, *, edit=True):
         raw = self.ask("2/5 分子（名称/CAS/SMILES/本地文件）", self.config.get("adsorbate", "")) if raw is None else raw
@@ -211,10 +308,10 @@ class TerminalApp:
             self.config = reuse_settings(self.config, change="molecule", value=raw)
         molecule, source = self.resolve(raw, self.cache, seed=self.config["seed"])
         options = self.config["options"]
-        self.write(identity_text(molecule, source, self.formula(molecule)))
-        self.write(f"电荷来源 {source['identity']['charge_source']}；"
-                   f"多重度来源 {source['identity']['multiplicity_source']}。")
         if edit:
+            self.write(identity_text(molecule, source, self.formula(molecule)))
+            self.write(f"电荷来源 {source['identity']['charge_source']}；"
+                       f"多重度来源 {source['identity']['multiplicity_source']}。")
             options["molecular_charge"] = self.optional_number("分子电荷覆盖", options["molecular_charge"])
             options["molecular_multiplicity"] = self.optional_number("分子多重度覆盖", options["molecular_multiplicity"])
         molecule, source = with_identity(molecule, source, charge=options["molecular_charge"],
@@ -289,6 +386,7 @@ class TerminalApp:
                    f"每层最多 {options['budget_per_stratum']}；总起点最多 {options['max_candidates']}。")
         self.write("准确位点/分层数将在枚举后报告；预算不足会明确报错。每轮结果另建目录。")
         self.write("实际流程：" + workflow_text(self.config))
+        self.write(screening_plan_text(self.config))
         self.write("等价 CLI：" + cli_command(self.config, platform="posix"))
         return self.choice("y 开始生成；e 返回修改；s 保存草稿返回", ("y", "e", "s"), "y")
 
@@ -310,7 +408,7 @@ class TerminalApp:
             if not backend["postprocess"]:
                 backend["models"] = []
             elif backend.get("models"):
-                if self.choice("启用配置中的本地模型预弛豫", ("y", "n"), "y") == "n":
+                if self.choice("启用配置中的本地模型计算", ("y", "n"), "y") == "n":
                     backend["models"] = []
                 elif len(backend["models"]) > 1 and self.choice("启用额外模型复核", ("y", "n"), "y") == "n":
                     backend["models"] = backend["models"][:1]
@@ -318,9 +416,11 @@ class TerminalApp:
                 backend["selection_budget"] = self.number("每个中间体最终推荐上限", backend["selection_budget"])
                 backend["descriptor_budget"] = self.number("SOAP 候选池上限", backend["descriptor_budget"])
             if backend.get("models"):
-                backend["relaxation_budget"] = self.number("模型预弛豫总起点上限", backend["relaxation_budget"])
-                backend["relaxation"]["max_steps"] = self.number("每个起点模型预弛豫最大步数", backend["relaxation"].get("max_steps", 50), minimum=0)
-                backend["adaptive_rounds"] = self.number("反馈补采轮数（0 关闭；计入总预算）", backend["adaptive_rounds"], minimum=0)
+                backend["model_mode"] = self.choice("模型模式：single_point 全库单点；relax 预优化", ("single_point", "relax"), backend.get("model_mode", "relax"))
+                if backend["model_mode"] == "relax":
+                    backend["relaxation_budget"] = self.number("模型预弛豫总起点上限", backend["relaxation_budget"])
+                    backend["relaxation"]["max_steps"] = self.number("每个起点模型预弛豫最大步数", backend["relaxation"].get("max_steps", 50), minimum=0)
+                    backend["adaptive_rounds"] = self.number("反馈补采轮数（0 关闭；计入总预算）", backend["adaptive_rounds"], minimum=0)
             self.config["backend"] = BackendOptions.from_dict(backend).as_dict()
         options = self.config["options"]
         options["joint_torsions"] = self.choice("启用实验柔性扭转联合拟合", ("y", "n"),
@@ -330,17 +430,19 @@ class TerminalApp:
 
     def directory_task(self, *, resume=False):
         """The daily entry: current directory, one/list of molecules, summary."""
-        self.write(f"\n当前目录：{Path.cwd()}")
         self._directory_draft = True
         sources = [path for name in ("CONTCAR", "POSCAR") if (path := Path.cwd() / name).is_file()]
-        for index, path in enumerate(sources, 1):
+        hint, self.surface_hint = self.surface_hint, None
+        for index, path in enumerate(sources if not hint and not resume else [], 1):
             try:
                 structure = read_surface_structure(path)
                 detail = f"{len(structure)} 原子；{structure.composition.reduced_formula}；优化收敛：未核实"
             except (ValueError, OSError) as error:
                 detail = f"读取失败：{error}"
             self.write(f"{index}. {path.name} — {detail}")
-        raw = self.config["poscar"] if resume else self.ask("选择文件编号，或输入 POSCAR/CONTCAR 路径", "1" if len(sources) == 1 else "")
+        raw = self.config["poscar"] if resume else hint or self.ask("选择表面编号或路径（0 返回）", "1" if len(sources) == 1 else "")
+        if raw == "0":
+            return
         if raw.isdecimal() and 1 <= int(raw) <= len(sources):
             raw = str(sources[int(raw) - 1])
         self.surface_step(raw, edit=False)
@@ -349,7 +451,7 @@ class TerminalApp:
             self.config["output"] = str(next_output_directory(self.config["poscar"]))
         inputs = list(self._directory_inputs) if resume else []
         self._directory_inputs = inputs
-        self.write("中间体一行一个；可输入名称、SMILES、本地库 CAS 或分子文件。空行或 - 结束清单。")
+        self.write("输入中间体；一行一个，空行结束。支持名称、SMILES 或分子文件。")
         while not resume or not inputs:
             value = self.ask("中间体", self.config.get("adsorbate", "") if not inputs else "")
             if value in {"", "-"}:
@@ -366,13 +468,13 @@ class TerminalApp:
             self.config = reuse_settings(self.config, change="molecule", value=inputs[0])
         while True:
             options = self.config["options"]
-            self.write(f"\n表面：{self.config['poscar']}\n中间体清单：{inputs}\n"
-                       f"吸附侧：{options['surface_side']}；扩胞：{self.config['repeat']}；"
-                       f"表面区域：{options['surface_region_indices'] or '全表面'}（{options['surface_region_rule']}）\n"
-                       f"构象最多 {options['conformers']}；每层起点 {options['budget_per_stratum']}；"
-                       f"总原始起点上限 {options['max_candidates']} / 中间体\n"
-                       f"实际流程：{workflow_text(self.config)}\n同级输出根目录：{self.config['output']}")
-            action = self.choice("y 生成；1 表面/区域；2 采样参数；3 流程开关/推荐预算；4 输出；s 保存草稿", ("y", "1", "2", "3", "4", "s"), "y")
+            self.write(f"\n任务：{Path(self.config['poscar']).name} ＋ {'、'.join(inputs)}；"
+                       f"{status_text(options['surface_side'])}，{options['surface_region_indices'] or '全表面'}。")
+            self.write(self.brief_plan(self.config))
+            self.write(f"保存到：{short_path(self.config['output'])}")
+            action = self.choice("y 开始；1 表面；2 采样；3 预选方案；4 输出；d 详细参数；s 草稿；0 返回", ("y", "1", "2", "3", "4", "d", "s", "0"), "y")
+            if action == "0":
+                return
             if action == "s":
                 self.save_draft()
                 return
@@ -392,6 +494,10 @@ class TerminalApp:
                 self.workflow_step()
             elif action == "4":
                 self.config["output"] = str(Path(self.ask("输出根目录", self.config["output"])).expanduser().resolve())
+            elif action == "d":
+                self.write("实际流程：" + workflow_text(self.config))
+                self.write(screening_plan_text(self.config))
+                self.write(f"构象 {options['conformers']}；每层 {options['budget_per_stratum']}；起点上限 {options['max_candidates']}。")
             else:
                 self.config["options"] = asdict(SamplingOptions.from_dict(self.config["options"]))
                 from .workflow import validate_runtime
@@ -400,7 +506,6 @@ class TerminalApp:
                 except ValueError as error:
                     self.write(str(error))
                     continue
-                self.write("等价 CLI：" + cli_command(self.config, platform="posix"))
                 if len(inputs) > 1:
                     self.execute(deepcopy(self.config), inputs=inputs)
                     self.write("各子任务结果目录已列出；可在主页打开继续筛选。")
@@ -410,6 +515,17 @@ class TerminalApp:
                     if result and (Path(result["output"]) / "manifest.csv").is_file():
                         self.browse(result["output"])
                 return
+
+    @staticmethod
+    def brief_plan(config):
+        from .backend_config import BackendOptions
+        if not config.get("backend"):
+            return "预选：仅生成几何候选；自动推荐未启用。"
+        backend = BackendOptions.from_dict(config["backend"])
+        if not backend.postprocess:
+            return "预选：仅生成几何候选；自动推荐已关闭。"
+        mode = ("ML 全库单点＋SOAP（坐标不变）" if backend.model_mode == "single_point" else "ML 预弛豫＋SOAP") if backend.models else "SOAP 几何多样性（ML 未启用）"
+        return f"预选：{mode}；每个中间体推荐最多 {backend.selection_budget} 个。参数可调整。"
 
     def wizard(self):
         self._directory_draft = False
@@ -442,20 +558,29 @@ class TerminalApp:
     def execute(self, config, *, inputs=None):
         cancel = threading.Event()
         previous = {}
+        display = ProgressLine(self.write, sys.stdout if self.write is print else None)
+        run_log = RunLog(display)
+        run_log.handle.write("重放命令：" + cli_command(config, platform="posix") + "\n")
+        result = None
+        started = time.monotonic()
         def stop(signum, frame):
             cancel.set()
-            self.write("收到停止请求，正在保存已有结果…")
+            display.log("收到停止请求，正在保存已有结果…")
         def progress(done, total, counts):
             stage = counts.get("stage", "生成候选")
             now = time.monotonic()
             if stage != previous.get("stage") or done == total or now - previous.get("time", 0) > 2:
-                count_text = f"{done}/{total}" if total is not None else str(done)
-                self.write(f"[{stage}] 原始起点 {count_text}；已保留 {counts.get('accepted', 0)}")
+                if total:
+                    text = f"[{stage}] {done}/{total}（{min(100, done * 100 // total)}%）；保留 {counts.get('accepted', 0)}"
+                else:
+                    text = f"正在{stage}…"
+                display.update(text)
+                run_log.handle.write(text + "\n")
                 previous.update(stage=stage, time=now)
         def generate_callback(**kwargs):
-            return self.generate(**kwargs, log=self.write, progress=progress,
+            return self.generate(**kwargs, log=run_log.write, progress=progress,
                                  resolver_callback=self.resolve)
-        self.write("生成中；Ctrl+C / SIGTERM = 停止并保留已有结果。")
+        self.write("开始处理；Ctrl+C 停止并保留已有结果。")
         handlers = {}
         if threading.current_thread() is threading.main_thread():
             for name in (signal.SIGINT, signal.SIGTERM):
@@ -463,20 +588,25 @@ class TerminalApp:
         try:
             if inputs is not None:
                 result = run_queue(inputs, config, generate_callback, cancel_event=cancel,
-                                   on_update=lambda item: self.write(f"队列状态：{item.get('name', '')} {item['status']}"))
+                                   on_update=lambda item: display.log(f"队列状态：{item.get('name', '')} {status_text(item['status'])}"))
                 for item in result["items"]:
-                    self.write(f"{item['index']}. {item['name']}：{item['status']} {item.get('error') or ''}")
+                    self.write(f"{item['index']}. {item['name']}：{status_text(item['status'])} {item.get('error') or ''}")
                     if item.get("output"):
                         self.store.remember_run(item["output"], item["name"], item["settings"])
-                self.write(f"队列记录：{result['queue_record']}")
+                self.write(f"队列记录：{short_path(result['queue_record'])}")
                 return None
             result = generate_callback(**config, cancel_event=cancel)
         finally:
+            display.finish()
             for name, handler in handlers.items():
                 signal.signal(name, handler)
+            run_log.save(result.get("output", config["output"]) if result else config["output"])
         if result.get("output"):
             self.store.remember_run(result["output"], default_task_name(config), config)
-        self.write(f"完成状态：{result['stats'].get('status')}；输出 {result.get('output')}")
+        self.write(f"{status_text(result['stats'].get('status'))}，用时 {time.monotonic() - started:.0f} 秒。结果：{short_path(result['output'])}")
+        backend = result.get("backend", {})
+        if backend and backend.get("status") != "completed":
+            self.write(f"预选状态：{status_text(backend.get('status'))}；{backend.get('error') or backend.get('model_skip_reason') or '详情见任务日志。'}")
         if result["stats"].get("status") == "no_valid_candidates":
             self.write("原因计数：" + json.dumps(result["stats"], ensure_ascii=False))
             self.write("零结果。请检查 metadata.json/rejections.csv 的原因计数；可返回修改扩胞、选区或预算。")
@@ -491,15 +621,19 @@ class TerminalApp:
         from .refinement import refine_result
         cancel = threading.Event()
         handlers = {}
+        display = ProgressLine(self.write, sys.stdout if self.write is print else None)
+        run_log = RunLog(display)
         if threading.current_thread() is threading.main_thread():
             for name in (signal.SIGINT, signal.SIGTERM):
                 handlers[name] = signal.signal(name, lambda *_: cancel.set())
         try:
-            self.write("新一轮后处理中；Ctrl+C 停止并保留已写结果。")
-            return refine_result(path, backend, cancel_event=cancel, log=self.write)
+            self.write("开始重新预选；Ctrl+C 停止并保留已写结果。")
+            return refine_result(path, backend, cancel_event=cancel, log=run_log.write)
         finally:
+            display.finish()
             for name, handler in handlers.items():
                 signal.signal(name, handler)
+            run_log.save(path)
 
     def recent(self):
         tasks = self.store.load()["recent_tasks"]
@@ -586,20 +720,21 @@ class TerminalApp:
         self.new_task()
 
     def run(self):
-        self.write("AdsorptionEnumerator · 离线终端版\n无图形显示即可运行；不连接网络。")
-        self.write(STARTUP_NOTICE)
+        self.write("AdsorptionEnumerator · 离线终端版 · 参数/流程可调整")
         try:
             while True:
-                self.write("\n1 用当前目录的表面生成（一个或一批中间体）\n"
-                           "2 打开已有结果 / 继续筛选\n3 最近任务 / 沿用设置\n4 更多设置、草稿与示例\n0 退出")
+                if not self.surface_hint:
+                    self.write("\n1 新建任务　2 打开结果　3 最近任务　4 更多设置　0 退出")
                 try:
-                    action = self.choice("选择", tuple("01234"), "1")
+                    action = "1" if self.surface_hint else self.choice("选择", tuple("01234"), "1")
                     if action == "0":
                         return 0
                     if action == "1":
                         self.directory_task()
                     elif action == "2":
-                        self.browse(self.ask("结果目录（包含 metadata.json 和 manifest.csv）").strip("\"'"))
+                        path = self.ask("结果目录（0 返回）").strip("\"'")
+                        if path and path not in {"0", "q"}:
+                            self.browse(path)
                     elif action == "3":
                         self.recent()
                     else:
@@ -631,9 +766,10 @@ class TerminalApp:
             self._temporary.cleanup()
 
 
-def run_terminal(generate, resolver, formula, *, initial, store_path=None, read=input, write=print):
+def run_terminal(generate, resolver, formula, *, initial, store_path=None, read=input, write=print, surface_hint=None):
     try:
-        return TerminalApp(generate, resolver, formula, initial, store_path=store_path, read=read, write=write).run()
+        return TerminalApp(generate, resolver, formula, initial, store_path=store_path, read=read, write=write,
+                           surface_hint=surface_hint).run()
     except (OSError, ValueError) as error:
         write(f"终端未能完成保存/读取：{error}。可用 --task-store 指定可写的任务记录路径。")
         return 2

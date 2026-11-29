@@ -1,0 +1,193 @@
+"""Native Qt/VTK picking, camera continuity, exact exports and reopen."""
+
+import csv
+import json
+import os
+import time
+
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+from PySide6 import QtCore, QtGui, QtTest, QtWidgets  # noqa: E402
+import numpy as np  # noqa: E402
+from pymatgen.core import Lattice, Structure  # noqa: E402
+from pymatgen.io.vasp.inputs import Poscar  # noqa: E402
+import pytest  # noqa: E402
+
+from adsorption_support.native_results import create_results_window  # noqa: E402
+from adsorption_support.result_selection import load_browser_state, load_run  # noqa: E402
+
+
+@pytest.fixture(scope="module")
+def application():
+    return QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+
+
+def make_native_run(root):
+    root.mkdir()
+    rows = []
+    for index, z in enumerate((7., 7.2, 1.), 1):
+        file = f"candidate_{index}.vasp"
+        structure = Structure(Lattice.orthorhombic(6, 6, 20), ["Cu", "Cu", "O"],
+                              [[0, 0, 3], [0, 0, 5], [0, 0, z]], coords_are_cartesian=True)
+        Poscar(structure).write_file(root / file)
+        rows.append({"candidate_id": index, "file": file, "binding_mode": "single",
+                     "surface_side": "bottom" if index == 3 else "top", "flags": "[]",
+                     "min_surface_distance": 2., "anchor_poscar_indices": "[3]",
+                     "expected_contacts": json.dumps([{"molecule_poscar_index": 3,
+                         "surface_poscar_index": 1 if index == 3 else 2, "image": [0, 0, 0], "distance": 2.}])})
+    with (root / "manifest.csv").open("w", encoding="utf-8", newline="") as handle:
+        writer = csv.DictWriter(handle, fieldnames=list(rows[0]))
+        writer.writeheader()
+        writer.writerows(rows)
+    (root / "metadata.json").write_text(json.dumps({"stats": {"accepted": 3, "status": "completed"},
+        "adsorbate_poscar_indices": [3], "substrate_poscar_indices": [1, 2], "adsorbate_bonds": []}))
+    return root
+
+
+def wait(application, condition, timeout=10):
+    end = time.monotonic() + timeout
+    while time.monotonic() < end:
+        application.processEvents()
+        if condition():
+            return
+        time.sleep(.01)
+    raise AssertionError("native picker did not finish the requested update")
+
+
+@pytest.mark.parametrize("profile", ["desktop", "remote"])
+def test_native_picker_camera_keys_editing_export_and_reopen(application, tmp_path, monkeypatch, profile):
+    monkeypatch.setenv("ADSORPTION_VIEWER_PROFILE", profile)
+    root = make_native_run(tmp_path / "中文 任务")
+    window = create_results_window(root)
+    window.show()
+    window.initialize()
+    picker = window.picker
+    try:
+        wait(application, lambda: window.vtk_widget.image is not None and picker.loaded_revision == picker.revision)
+        image = window.vtk_widget.image.convertToFormat(QtGui.QImage.Format.Format_RGB888)
+        pixels = np.frombuffer(image.bits(), dtype=np.uint8).reshape(image.height(), image.bytesPerLine())
+        pixels = pixels[:, :image.width() * 3].reshape(-1, 3).astype(int)
+        assert np.count_nonzero(pixels.max(axis=1) - pixels.min(axis=1) > 40) > 100, "3D atoms were not rendered"
+        assert len(picker.model.rows) == 3
+        assert window.substrate.currentIndex() == 1
+        assert window.cell.isChecked() and not window.labels.isChecked()
+        assert not window.drawing.label_indices
+        assert picker.loaded_revision == 0  # Initial scene is rendered once.
+        assert window.drawing.profile == profile
+        camera = window.drawing.renderer.GetActiveCamera()
+        camera.Azimuth(27)
+        camera.SetParallelScale(4.321)
+        state = window.camera_state()
+        render_window = window.drawing.window
+        picker.move(1)
+        wait(application, lambda: window.vtk_widget.ready and picker.browser.current == "candidate_2.vasp")
+        np.testing.assert_allclose(window.camera_state()["position"], state["position"])
+        assert window.camera_state()["parallel_scale"] == pytest.approx(4.321)
+        assert window.drawing.window is render_window
+        assert render_window.GetRenderers().GetNumberOfItems() == 1
+        QtTest.QTest.keyClick(window.vtk_widget, QtCore.Qt.Key.Key_Space)
+        assert picker.browser.checked == {"candidate_2.vasp"}
+        picker.note.setText("保留")
+        QtTest.QTest.keyClick(picker.note, QtCore.Qt.Key.Key_Space)
+        assert picker.note.text() == "保留 " and picker.browser.checked == {"candidate_2.vasp"}
+        picker.move(1)
+        wait(application, lambda: window.vtk_widget.ready and window.scene["surface_side"] == "bottom")
+        from adsorption_support import native_results
+        with monkeypatch.context() as cached:
+            def unexpected(*args, **kwargs):
+                raise AssertionError("previously viewed structures must use the scene cache")
+            cached.setattr(native_results, "build_scene", unexpected)
+            picker.move(-1)
+            wait(application, lambda: window.vtk_widget.ready and window.scene["surface_side"] == "top")
+        assert window.drawing.profile == profile
+        if profile == "remote":
+            assert not window.drawing.renderer.GetUseSSAO()
+            assert window.drawing.window.GetMultiSamples() == 0
+            assert max(window.drawing.window.GetSize()) <= 720
+        assert window.camera_state()["parallel_scale"] == pytest.approx(4.321)
+        picker.accept_scene(picker.revision - 1, {"invalid": "old request"}, None)
+        assert window.scene["symbols"] == ["Cu", "Cu", "O"]
+        picker.toggle_expand()
+        assert picker.expanded and picker.dock.isHidden()
+        QtTest.QTest.keyClick(window.vtk_widget, QtCore.Qt.Key.Key_Escape)
+        assert not picker.expanded
+        picker.search.setText("no such candidate")
+        assert not picker.model.rows and picker.browser.checked == {"candidate_2.vasp"}
+        picker.search.clear()
+        wait(application, lambda: window.vtk_widget.ready)
+        destination = tmp_path / "exports"
+        destination.mkdir()
+        monkeypatch.setattr(QtWidgets.QFileDialog, "getExistingDirectory", lambda *a: str(destination))
+        picker.export()
+        wait(application, lambda: any(destination.glob("*/selection.json")))
+        selected = next(destination.glob("*/selection.json"))
+        copied, copied_rows, _ = load_run(selected.parent)
+        assert len(copied_rows) == 1 and copied["default_view"] == "all"
+        original = Structure.from_file(root / "candidate_2.vasp")
+        centered = Structure.from_file(copied["files"][0])
+        np.testing.assert_allclose(centered.distance_matrix, original.distance_matrix, atol=1e-10)
+        np.testing.assert_allclose(centered.frac_coords[2, :2], [.5, .5], atol=1e-10)
+        picker.save()
+        saved = load_browser_state(root)
+        assert saved["checked_files"] == ["candidate_2.vasp"]
+        assert saved["notes"]["candidate_2.vasp"] == "保留 "
+    finally:
+        window.close()
+        window.drawing.window.Finalize()
+    reopened = create_results_window(root)
+    try:
+        assert reopened.picker.browser.checked == {"candidate_2.vasp"}
+        assert reopened.picker.browser.current == "candidate_2.vasp"
+    finally:
+        reopened.close()
+        reopened.drawing.window.Finalize()
+
+
+def test_display_defaults_migrate_once_and_controls_scroll_without_squeezing(application, tmp_path):
+    from adsorption_support.result_selection import save_browser_state
+    root = make_native_run(tmp_path / "display defaults")
+    save_browser_state(root, [], "candidate_1.vasp",
+                       native_display={"labels": True, "cell": False, "all_substrate": False})
+    window = create_results_window(root)
+    try:
+        window.resize(1140, 600)
+        window.controls_panel.show()
+        window.show()
+        application.processEvents()
+        assert window.substrate.currentIndex() == 1
+        assert window.cell.isChecked() and not window.labels.isChecked()
+        assert isinstance(window.controls_panel, QtWidgets.QScrollArea)
+        assert window.controls_panel.verticalScrollBar().maximum() > 0
+        for button in window.controls_panel.findChildren(QtWidgets.QPushButton):
+            assert button.height() >= 32
+        window.labels.setChecked(True)
+        window.cell.setChecked(False)
+        window.substrate.setCurrentIndex(0)
+        window.picker.save()
+    finally:
+        window.close()
+        window.drawing.window.Finalize()
+    reopened = create_results_window(root)
+    try:
+        assert reopened.substrate.currentIndex() == 0
+        assert not reopened.cell.isChecked() and reopened.labels.isChecked()
+    finally:
+        reopened.close()
+        reopened.drawing.window.Finalize()
+
+
+def test_table_uses_chinese_status_flags_modes_and_search(application, tmp_path):
+    root = make_native_run(tmp_path / "Chinese table")
+    window = create_results_window(root)
+    try:
+        picker = window.picker
+        row = picker.model.rows[0]
+        row["flags"] = '["additional_close_contact", "rigid_repair"]'
+        assert picker.model.data(picker.model.index(0, 2)) == "单齿"
+        assert picker.model.data(picker.model.index(0, 4)) == "额外近距离接触、已作刚体几何修复"
+        tip = picker.model.data(picker.model.index(0, 4), QtCore.Qt.ItemDataRole.ToolTipRole)
+        assert "几何初态" in tip and "original" not in tip
+        picker.search.setText("刚体几何修复")
+        assert len(picker.model.rows) == 1
+    finally:
+        window.close()
+        window.drawing.window.Finalize()

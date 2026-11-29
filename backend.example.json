@@ -1,6 +1,7 @@
 {
   "site_backends": ["native", "voronoi", "catkit"],
   "selection_budget": 20,
+  "model_mode": "single_point",
   "relaxation_budget": 40,
   "descriptor_budget": 2000,
   "adaptive_rounds": 1,

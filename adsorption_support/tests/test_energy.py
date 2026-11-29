@@ -81,8 +81,10 @@ def test_bounded_pre_relax_converges_numerically_without_qualifying_science(slab
     coords = np.array([[0.0, 0.0, 3.0]])
     calculator = HarmonicCalculator([[4, 0, 0], [0, 0, 2]])
     declaration = {**MODEL, "qualified": True, "validation_evidence": ["caller supplied external record"]}
+    progress = []
     result = pre_relax(slab, coords, ["O"], calculator, optimizer=optimizer, max_steps=150,
-                      fmax=0.01, maxstep=0.2, model_info=declaration)
+                      fmax=0.01, maxstep=0.2, model_info=declaration,
+                      progress=lambda *values: progress.append(values))
     assert result["status"] == "converged"
     assert result["numerical_converged"]
     assert result["steps"] <= 150
@@ -95,6 +97,8 @@ def test_bounded_pre_relax_converges_numerically_without_qualifying_science(slab
     np.testing.assert_allclose(result["adsorbate_coords"], [[0, 0, 2]], atol=0.02)
     np.testing.assert_array_equal(coords, [[0, 0, 3]])
     assert len(result["trajectory"]) == result["steps"] + 1
+    assert progress == [(frame["step"], 150, frame["energy_eV"], frame["max_force_eV_per_angstrom"])
+                        for frame in result["trajectory"]]
     json.dumps(result, allow_nan=False)
 
 

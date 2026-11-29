@@ -655,7 +655,8 @@ def cli(argv: list[str] | None = None) -> int:
         if not args.offline:
             parser().error("终端向导仅支持离线运行，请去掉 --online。")
         from adsorption_support.terminal_ui import run_terminal
-        return run_terminal(generate, resolve, formula, initial=cli_settings(args), store_path=args.task_store)
+        return run_terminal(generate, resolve, formula, initial=cli_settings(args), store_path=args.task_store,
+                            surface_hint=terminal_surface_argument(args))
     if args.gui:
         gui()
         return 0
@@ -677,6 +678,14 @@ def cli(argv: list[str] | None = None) -> int:
     return 0
 
 
+def terminal_surface_argument(args):
+    """In the interactive entry, `adsorb POSCAR` names the surface."""
+    value = args.adsorbate or ""
+    if args.tui and Path(value).name.upper().startswith(("POSCAR", "CONTCAR")):
+        return value
+    return None
+
+
 def cli_settings(args):
     """One configuration mapping for batch CLI and the terminal editor."""
     settings = {"poscar": str(Path(args.poscar).expanduser().resolve()),
@@ -694,6 +703,10 @@ def cli_settings(args):
                             "energy_prune", "molecular_charge", "molecular_multiplicity", "surface_region_indices",
                             "surface_region_rule", "binding_kinds", "required_anchor_indices", "joint_torsions",
                             "experimental_multidentate", "torsion_max_evaluations", "workflow_preset")}}}
+    surface = terminal_surface_argument(args)
+    if surface:
+        settings["poscar"] = str(Path(surface).expanduser().resolve())
+        settings["adsorbate"] = args.adsorbate_option or ""
     if args.backend_json:
         settings["backend"] = json.loads(args.backend_json)
     elif args.backend_config:
@@ -708,6 +721,16 @@ def gui() -> None:
 
 
 def main() -> int:
+    arguments = sys.argv[1:]
+    if arguments[:1] == ["--tui"]:
+        arguments = arguments[1:]
+    if arguments[:1] == ["view"]:
+        from adsorption_support.native_launcher import view_command
+        try:
+            return view_command(arguments[1:])
+        except (OSError, ValueError, ImportError) as error:
+            print(f"无法打开三维勾选：{error}", file=sys.stderr)
+            return 2
     if len(sys.argv) == 1:
         try:
             gui()

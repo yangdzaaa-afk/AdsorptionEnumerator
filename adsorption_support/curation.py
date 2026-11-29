@@ -20,6 +20,7 @@ from pymatgen.core import Lattice, Molecule, Structure
 
 from adsorption_support.geometry import SurfaceDeduplicator
 from adsorption_support.equivalence import ContactEquivalence
+from adsorption_support.cell_representation import source_frame
 from adsorption_support.reporting import write_reports
 
 
@@ -111,6 +112,7 @@ def curate_run(source, tolerance=.2, output=None, log=None,
     if len(sources) != len(set(sources)):
         raise ValueError("源 manifest 包含重复文件条目。")
     reference = Structure.from_file(sources[0])
+    reference, _ = source_frame(reference, source_rows[0])
     substrate_indices, adsorbate_indices = _role_indices(source_metadata, len(reference))
     slab = Structure.from_sites([reference[index] for index in substrate_indices],
                                 to_unit_cell=False)
@@ -155,10 +157,12 @@ def curate_run(source, tolerance=.2, output=None, log=None,
             stats["status"] = "cancelled"
             break
         structure = Structure.from_file(source_file)
+        structure, matching_row = source_frame(structure, row)
         _same_substrate(reference, structure, substrate_indices, lattice)
         coordinates = np.array([structure[index].coords for index in adsorbate_indices])
         if contact_aware:
-            contacts = json.loads(row.get("expected_contacts") or "[]")
+            contacts = matching_row.get("expected_contacts") or []
+            contacts = json.loads(contacts) if isinstance(contacts, str) else contacts
             similar = selector.is_duplicate(coordinates, contacts,
                                             side=row.get("surface_side", "top"))
         else:
