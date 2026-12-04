@@ -108,6 +108,15 @@ def _write_pose(root, name, slab, symbols, candidate, order):
 
 @resource_limited
 def refine_result(run, options=None, *, cancel_event=None, log=None, calculator_factory=None):
+    from .model_routing import attach_routing, route_options
+    settings = options if isinstance(options, BackendOptions) else BackendOptions.from_dict(options)
+    routed, report = route_options(run, settings, injected=calculator_factory is not None, log=log)
+    result = _refine_result(run, routed, cancel_event=cancel_event, log=log, calculator_factory=calculator_factory,
+                            routing=report)
+    return attach_routing(result, report)
+
+
+def _refine_result(run, options=None, *, cancel_event=None, log=None, calculator_factory=None, routing=None):
     """Reopenable postprocessing; original candidates and reports stay intact.
 
     ``calculator_factory`` is an injection point for independent ASE engines
@@ -134,6 +143,7 @@ def refine_result(run, options=None, *, cancel_event=None, log=None, calculator_
               "settings": settings.as_dict(), "candidates": [], "models": [], "recommended": [],
               "scientific_result_qualified": False, "adsorption_energy_calculated": False,
               "DFT_basin_recall_measured": False, "source": "../metadata.json"}
+    record["model_routing"] = routing or {}
     say = log or (lambda message: None)
     started = time.perf_counter()
     last_publish = started
@@ -222,7 +232,9 @@ def refine_result(run, options=None, *, cancel_event=None, log=None, calculator_
         check_cancel()
         say(f"SOAP 几何多样性：候选库 {shortlist['source_count']} 个，本轮描述符池 {len(candidates)} 个；最终推荐上限 {settings.selection_budget} 个。")
         if not settings.models:
-            say("ML 未启用：没有本地模型配置。本轮仅按 SOAP 几何多样性选样，不计算模型能量或力。")
+            say("ML 已跳过：已注册模型均不符合当前输入的适用域。本轮按 SOAP 几何多样性选样。"
+                if (routing or {}).get("requested_count") else
+                "ML 未启用：没有本地模型配置。本轮仅按 SOAP 几何多样性选样，不计算模型能量或力。")
         store = resources.enter_context(FeatureStore(directory, cache_bytes=min(256 * 2**20, budget.limit // 20))) if budget else None
         features, descriptor = interface_features(slab, symbols, candidates, **settings.soap,
                                                    cancel_event=cancel_event, feature_store=store)
@@ -254,6 +266,7 @@ def refine_result(run, options=None, *, cancel_event=None, log=None, calculator_
             publish()
             say("正在加载本地 ML 模型…")
             with factory(settings.models[0]) as calculator:
+                calculator.adsorption_identity = metadata.get("identity", {})
                 record["models"].append(calculator.model_info)
                 say(f"ML 模型已加载：{calculator.model_info.get('name', settings.models[0]['kind'])}；"
                     f"设备 {calculator.model_info.get('device', '未记录')}；预弛豫总预算 {settings.relaxation_budget} 个起点。")
@@ -343,7 +356,7 @@ def refine_result(run, options=None, *, cancel_event=None, log=None, calculator_
                         publish()
         check_cancel()
         record["phase"] = "endpoint_groups"
-        say("预选阶段：检查模型终点并合并严格相近的结构…")
+        say("预选阶段：检查模型终点并合并严格相近的结构…" if settings.models else "预选阶段：核对几何代表并合并严格相近的结构…")
         groups, _ = _groups(slab, molecule, endpoints) if endpoints else ([], [])
         representatives = [min(members, key=lambda i: (not endpoints[i]["numerical_converged"], energies[i])) for members in groups]
         record["endpoint_groups"] = [[endpoints[i]["candidate_id"] for i in members] for members in groups]
@@ -363,6 +376,8 @@ def refine_result(run, options=None, *, cancel_event=None, log=None, calculator_
                         atoms = Atoms([str(s.specie) for s in slab] + symbols,
                                       positions=np.vstack((row["slab_coords"], row["coords"])),
                                       cell=slab.lattice.matrix, pbc=True, calculator=calculator)
+                        atoms.set_tags([1] * len(slab) + [2] * len(symbols))
+                        atoms.info["adsorption_identity"] = metadata.get("identity", {})
                         try:
                             evaluations.append({"candidate_id": row["candidate_id"], "energy_eV": float(atoms.get_potential_energy()),
                                                 "max_force_eV_per_angstrom": float(np.linalg.norm(atoms.get_forces(), axis=1).max()),
@@ -382,7 +397,8 @@ def refine_result(run, options=None, *, cancel_event=None, log=None, calculator_
             record["model_agreement"] = compare_model_rankings(
                 [primary, *(item["evaluations"] for item in record["secondary_evaluations"])])
         record["phase"] = "recommendation"
-        say("预选阶段：综合接触类别、能量和结构差异形成推荐…")
+        say("预选阶段：综合接触类别、能量和结构差异形成推荐…" if settings.models else
+            "预选阶段：按接触类别和结构差异形成几何推荐…")
         count = min(settings.selection_budget, len(candidates))
         bypass_count = min(max(0, count - 1), math.ceil(count * settings.bypass_fraction)) if endpoints else count
         bypass_plan = select_diverse(candidates, features, max(1, bypass_count))

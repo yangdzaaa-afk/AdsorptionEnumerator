@@ -27,14 +27,22 @@ def clear_calculator_cache(calculator):
 
 
 def load_model(config):
-    import torch
-
     path = Path(config["path"]).expanduser().resolve(strict=True)
     if not path.is_file():
         raise ValueError("model path must be a local checkpoint file")
-    torch.set_num_threads(int(config.get("threads", 1)))
-    torch.set_num_interop_threads(1)
+    checksum = hashlib.sha256()
+    with path.open("rb") as stream:
+        for block in iter(lambda: stream.read(1024 * 1024), b""):
+            checksum.update(block)
+    digest = checksum.hexdigest()
+    if config.get("expected_sha256") and digest != config["expected_sha256"]:
+        raise ValueError("checkpoint checksum differs from registry")
     kind = config["kind"]
+    if kind in {"mace", "uma", "chgnet"}:
+        import torch
+        torch.set_num_threads(int(config.get("threads", 1)))
+        if torch.get_num_interop_threads() != 1:
+            torch.set_num_interop_threads(1)
     device = config.get("device", "cpu")
     if kind == "mace":
         from mace.calculators import MACECalculator
@@ -59,11 +67,39 @@ def load_model(config):
         predictor = load_predict_unit(path=str(path), device=device, inference_settings="default")
         calculator = FAIRChemCalculator(predictor, task_name=task)
         head, numbers, package = task, None, "fairchem-core"
+    elif kind == "chgnet":
+        from chgnet.model.model import CHGNet
+        from chgnet.model.dynamics import CHGNetCalculator
+
+        # Never call CHGNet.load() or let the ASE adapter select defaults.
+        version = config.get("checkpoint_version")
+        compatibility = {"version": version, "mlp_out_bias": version == "0.2.0"} if version else {}
+        model = CHGNet.from_file(str(path), **compatibility)
+        calculator = CHGNetCalculator(model=model, use_device=device)
+        dtype = str(next(model.parameters()).dtype).removeprefix("torch.")
+        head, numbers, package = None, list(range(1, 95)), "chgnet"
+    elif kind == "nep":
+        from calorine.calculators import CPUNEP
+        from ase.data import atomic_numbers
+
+        with path.open(encoding="utf-8") as stream:
+            header = stream.readline().split()
+        if (not header or header[0] not in {"nep3", "nep4", "nep3_zbl", "nep4_zbl"}
+                or len(header) != int(header[1]) + 2):
+            raise ValueError("only NEP energy potentials are supported; dipole/polarizability models are excluded")
+        calculator = CPUNEP(str(path))
+        head, numbers, package = None, [atomic_numbers[s] for s in header[2:]], "calorine"
+    elif kind == "deepmd":
+        from deepmd.calculator import DP
+        from ase.data import atomic_numbers
+
+        calculator = DP(model=str(path), head=config.get("head"))
+        head, numbers, package = config.get("head"), [atomic_numbers[s] for s in calculator.type_dict], "deepmd-kit"
     else:
-        raise ValueError("model kind must be mace or uma")
+        raise ValueError("unsupported local model kind")
     dispersion_info = "checkpoint_as_supplied; no additional correction"
     if config.get("dispersion"):
-        if kind != "mace" or str(head).lower() in {"omol", "spice_wb97m", "matpes_r2scan"}:
+        if kind != "mace" or head not in {"omat_pbe", "mp_pbe_refit_add", "oc20_usemppbe"}:
             raise ValueError("PBE D3(BJ) requires a compatible PBE model head")
         dispersion = config["dispersion"]
         default_path = Path(__file__).resolve().parents[1] / ".backends" / "dispersion"
@@ -77,17 +113,20 @@ def load_model(config):
         calculator = SumCalculator([calculator, DFTD3(**parameters)])
         dispersion_info = {"method": "DFTD3", "package_version": importlib.metadata.version("dftd3"),
                            **parameters, "additional_correction_explicitly_requested": True}
-    with path.open("rb") as handle:
-        digest = hashlib.file_digest(handle, "sha256").hexdigest()
     identity = {"name": config.get("name", path.name), "kind": kind,
                 "checkpoint": str(path), "checkpoint_sha256": digest,
                 "package": package, "package_version": importlib.metadata.version(package),
-                "head_or_task": head, "device": device, "dtype": config.get("dtype", "float64"),
+                "head_or_task": head, "device": device,
+                "dtype": dtype if kind == "chgnet" else "float64" if kind == "nep" else
+                    "model-defined" if kind == "deepmd" else config.get("dtype", "float64"),
                 "atomic_numbers": numbers, "energy_units": "eV", "force_units": "eV/angstrom",
                 "energy_quantity": config.get("energy_quantity", "model_energy_with_model_specific_reference"),
                 "dispersion": dispersion_info,
                 "charge_spin_conditioned": False, "offline": True,
                 "scope": config.get("scope", "unqualified interface prescreening"),
+                "profile": config.get("profile"), "applicability": config.get("applicability"),
+                "checkpoint_version": config.get("checkpoint_version"),
+                "supports_thread_tuning": kind in {"mace", "uma", "chgnet"},
                 "qualified": False, "validation_evidence": []}
     return calculator, identity
 

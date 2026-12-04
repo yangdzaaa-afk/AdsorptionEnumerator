@@ -1,0 +1,74 @@
+# 模型适用域与输入分流（3.9）
+
+`model-applicability-1.0` 在全库单点、代表预优化和旧预弛豫流程之前逐模型检查用途。程序仍是独立离线应用，不调用 Chem Compute，也不自动下载模型。管理员公共目录只读，各模型保留自己的兼容 Python 环境。
+
+## 执行规则
+
+1. 从原始 POSCAR 原子映射读取表面与吸附物元素，并核对分子图、原子组成、净电荷和多重度。没有分子图、未知净电荷、自由基、指定非单重态或复合体系磁态时，当前模型通道跳过。多重度未指定且有闭壳层分子图时，可以作未指定磁态的探索性计算；记录仍保留“未知”，不把它改成已知单重态。
+2. 只有明确声明 `system=adsorption` 的适用域可以进入界面计算。支持全部元素、成功导入 Python 包、权重能加载，都不能代替这一检查。
+3. 核对表面元素清单、吸附物元素与完整 SMILES 清单、原子数上限、权重文件和解释器。提供 `expected_sha256` 时必须相符。
+4. 按配置顺序取首个匹配模型作主筛选；其余匹配且参考方法相同的模型可复核。不同参考方法不混入同一轮能量筛选。相同权重、head/task 和色散设置合并，避免重复计算。
+5. 无匹配模型时完成几何／SOAP 选样，保持全部原始结构。模型加载或推理失败仍记录实际错误，不把运行失败伪装成适用域排除。
+6. ASE 适配器在每次计算之前再次检查实际元素、角色和电子态，避免其他调用路径绕开入口检查。续接记录包含分流代码与模型运行库版本的散列；代码或模型变化拒绝复用。
+
+结果 `backend.json` 中的 `model_routing` 记录注册数、适用数、输入身份，以及每个模型的 `primary/reviewer/excluded` 决定、中文原因、文件存在状态、本轮加载状态和权重散列。终端 `summary` 与桌面结果摘要读取同一记录。软件测试注入的非物理计算器另记 `test_injection`，不作为真实模型验证。
+
+## 内置配置档
+
+| profile | 用途与处理 |
+|---|---|
+| `mace-mh1-oc20-pbe` | MH-1 的 `oc20_usemppbe` 表面 head。保守运行清单为 CO、CO₂、H₂O、NH₃、N₂、CH₄、H₂；表面元素限 Ag/Au/Cu/Pd/Pt/Al/Zn/Cd；最多 2000 原子。此清单是程序的保守工程边界，不是 OC20 训练集全集，也不表示这些界面已经通过独立 DFT 精度验证。 |
+| `mace-mh1-omat-pbe` | `omat_pbe` 材料用途；跳过吸附界面。 |
+| `mace-mh1-omol` | `omol` 纯分子用途；跳过周期表面。 |
+| `chgnet-mptrj` | MPtrj 材料势，适用于随包 0.2.0／0.3.0；跳过吸附界面。 |
+| `chgnet-r2scan` | r2SCAN 材料势；跳过吸附界面。 |
+| `nep89-unqualified` | 已发现 NEP89 权重，界面用途与参考方法未核实；不自动参与吸附排序。 |
+| `deepmd-water` | CP2K 随附的水示例势；不用于金属吸附界面。 |
+
+因此 **Ag＋吡啶目前不会因 Ag/C/H/N 元素齐全而自动启用这些模型**。吡啶超出内置表面配置的保守分子清单；程序给出几何多样性候选，而不是宣称存在可靠模型能量排序。
+
+内置档绑定 kind 和精确 head，不能用同一条配置的自定义声明扩大其用途。配置档描述计算用途，不决定权重真实性；部署清单还应绑定实际 SHA256。MACE-MH-1 同一权重包含多个 head，并不需要复制成多个模型文件。
+
+## 自定义经过核对的界面模型
+
+未知权重默认排除。确有自己的微调界面模型时，省略 `profile`，提供完整 `applicability`，并记录实际证据来源。例如以下**配置格式示例**不是已经验收的模型：
+
+```json
+{
+  "kind": "mace",
+  "path": "/path/to/local-interface.model",
+  "python": "/path/to/model-env/bin/python",
+  "head": "explicit_interface_head",
+  "device": "cpu",
+  "threads": 1,
+  "applicability": {
+    "system": "adsorption",
+    "reference": "PBE",
+    "evidence": "/path/to/independent-interface-validation",
+    "substrate_elements": ["Ag"],
+    "adsorbate_elements": ["C", "H", "N"],
+    "adsorbate_smiles": ["c1ccncc1"],
+    "max_atoms": 500
+  }
+}
+```
+
+`evidence` 是配置者的来源声明，程序不把它自动认证为精度合格。带电或指定磁态的输入仍由当前运行时拒绝。已有 UMA 接口保留，但需要精确 task 和自定义适用域；不从 `oc20/omat` 这个名字推断任意权重的训练方法。
+
+## 适配器与安装状态
+
+| kind | 显式加载接口 | 备注 |
+|---|---|---|
+| `mace` | `MACECalculator(model_paths=[path], head=...)` | 指定 head 不存在就失败；可显式加入兼容的 PBE D3(BJ)。 |
+| `uma` | 本地 `load_predict_unit` 与明确 task | 不下载权重。 |
+| `chgnet` | `CHGNet.from_file(path)` → `CHGNetCalculator(model=...)` | 不调用默认模型加载器；使用实际参数 dtype。旧 0.2.0 需显式 `checkpoint_version="0.2.0"`，按官方加载器传入 `mlp_out_bias=True`；0.3.0／r2scan 也可显式声明版本。 |
+| `nep` | `calorine.calculators.CPUNEP(path)` | CPU 内存接口；只接收 NEP3/4 能量势，拒绝 dipole/polarizability 等性质模型。 |
+| `deepmd` | `deepmd.calculator.DP(model=path, head=...)` | 显式文件；具体 checkpoint 后端和运行库还需逐项实测。 |
+
+可加载的接口不等于每套集群都有相应包。无权重的包、训练示例、测试夹具和同一势的多个拷贝不计成多个可用吸附模型。NequIP／Allegro 的 CP2K 水／硅示例没有自动转换或作为金属吸附模型接入。
+
+参考：
+
+- [MACE-MH-1 官方模型卡](https://huggingface.co/mace-foundations/mace-mh-1)：head、训练用途与参考方法。
+- [CHGNet 官方仓库](https://github.com/CederGroupHub/chgnet)：MPtrj 与 r2SCAN 材料模型；部署时同时核对实际安装的源码和随包 README。
+- [Calorine 官方 ASE 接口](https://calorine.materialsmodeling.org/reference/calculators.html)：CPUNEP 的显式文件加载和 CPU 能力。

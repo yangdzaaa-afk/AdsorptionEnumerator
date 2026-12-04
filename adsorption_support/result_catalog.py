@@ -89,6 +89,7 @@ def augment_catalog(root, rows, metadata):
                            "status": record.get("status"), "phase": record.get("phase"),
                            "error": record.get("error") or record.get("model_skip_reason"),
                            "models": record.get("models", []), "counts": record.get("counts", {}),
+                           "model_routing": record.get("model_routing", {}),
                            "requested_model_count": len(record.get("settings", {}).get("models", [])),
                            "recommended_directory": manifest.parent.relative_to(root).as_posix() + "/selected",
                            "recommended_count": len(record.get("recommended", []))})
@@ -240,6 +241,13 @@ def screening_summary(result, rows):
         ml = "ML 未启用；本轮推荐依据为 SOAP 几何多样性，未计算模型能量。"
     lines = [f"重点查看：推荐 {count} 个；候选库 {original_count} 个用于追溯。", ml,
              f"推荐 POSCAR 目录：{Path(result['output']) / active['recommended_directory']}"]
+    routing = active.get("model_routing", {})
+    if routing.get("decisions"):
+        lines.append(f"模型分流：注册 {routing['requested_count']} 个，适用 {routing['selected_count']} 个。"
+                     + ("本体系无匹配模型，已改为几何多样性选样。" if routing.get("fallback") else ""))
+        for item in routing["decisions"]:
+            state = {"excluded": "跳过", "primary": "主筛选", "reviewer": "复核"}[item["decision"]]
+            lines.append(f"  {item['name']}：{state}；" + "；".join(item["reasons"]))
     recommended = view_rows(rows, "recommended", active=result.get("active_refinement"))
     endpoints = sum(row.get("structure_state") == "pre_relaxed" for row in recommended)
     if endpoints:

@@ -71,7 +71,9 @@ python adsorption-C.py --cli name:CO2 \
       "kind": "mace",
       "path": "/path/to/mace-mh-1.model",
       "python": "/path/to/mace-env/bin/python",
-      "head": "omat_pbe",
+      "head": "oc20_usemppbe",
+      "profile": "mace-mh1-oc20-pbe",
+      "expected_sha256": "a522eb7f59c7879963d41586528f4980baf33e086c94aa92e3eafdeccad3be47",
       "device": "cpu",
       "threads": 1,
       "dispersion": {"functional": "pbe", "damping": "d3bj", "three_body": false}
@@ -81,7 +83,7 @@ python adsorption-C.py --cli name:CO2 \
 }
 ```
 
-该示例声明 PBE D3(BJ)。生产模型、head 和色散应与目标参考设置一并验证。已有 MACE-MP/MPA 权重也通过同一 `kind=mace` 接口加载；单计算头模型可省略 `head`。多模型用 `models` 列表追加，第一项执行预弛豫，其余项复核相同终点代表。
+该示例声明 PBE D3(BJ)，使用明确的表面 head，并受内置保守分子／表面清单限制。生产模型、head 和色散应与目标参考设置一并验证。已有 MACE-MP/MPA 权重也可通过 `kind=mace` 加载，但体相模型不会自动用于吸附界面。多模型用 `models` 列表追加，先逐项核对适用域，再按配置顺序选择首个匹配模型作主模型，其余同参考方法模型作独立复核；相同权重/head/色散不重复计算。没有匹配模型时保留几何选样。详见[模型分流](MODEL_ROUTING.zh-CN.md)。
 
 三个预算分别表示推荐结构数、总预弛豫起点数（包含补采）和最多计算 SOAP 的原始候选数。台账采用两遍流式读取，按接触环境×构象分层作有种子的蓄水池选样，完整坐标记录的内存上限为 `descriptor_budget`。没有分到名额的分层数量会写入记录。原始候选文件保持可用。
 

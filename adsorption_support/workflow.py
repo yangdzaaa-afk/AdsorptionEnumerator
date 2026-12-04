@@ -8,8 +8,8 @@ from pathlib import Path
 from .backend_config import BackendOptions, load_backend_config
 
 
-PRESET_VERSION = "balanced-offline-3.8.0"
-STARTUP_NOTICE = ("推荐基线：balanced-offline-3.8.0。所有参数和流程开关都可以修改，并非固定不变；"
+PRESET_VERSION = "balanced-offline-3.9.0"
+STARTUP_NOTICE = ("推荐基线：balanced-offline-3.9.0。所有参数和流程开关都可以修改，并非固定不变；"
                   "加载或修改设置后，以开始前显示的实际步骤、预算与输出位置为准。")
 
 
@@ -50,13 +50,14 @@ def workflow_text(config):
         if not single_point and not staged:
             steps.append(f"SOAP 多样性选样（推荐上限 {settings.selection_budget}）" if settings.postprocess else "SOAP/模型后处理：未启用")
         if settings.models:
+            steps.append("按输入核对模型适用域（无匹配则几何选样）")
             steps.append("全库单点初筛 → 不同组代表预优化 → 身份/接触审核 → 终点分组推荐" if staged else
                          "ML 全库单点能量/力筛选（坐标不变）" if settings.model_mode == "single_point" else
                          f"本地模型预弛豫（总起点上限 {settings.relaxation_budget}，最多 {settings.relaxation.get('max_steps', 50)} 步）")
             if single_point:
                 steps.append(f"实际几何分组＋组内低能代表（上限 {settings.selection_budget}，不凑满）")
             if len(settings.models) > 1:
-                steps.append(f"额外 {len(settings.models) - 1} 个模型复核")
+                steps.append(f"注册 {len(settings.models)} 个模型，适用者才参与复核")
             if settings.adaptive_rounds and settings.model_mode == "relax":
                 steps.append(f"反馈补采 {settings.adaptive_rounds} 轮（计入总预算）")
         else:
@@ -78,13 +79,15 @@ def screening_plan_text(config):
     if not options.models:
         return "筛选模式：SOAP 几何多样性；ML 未启用，不计算模型能量或力。" + target
     names = "、".join(model.get("name") or model.get("kind", "未命名") for model in options.models)
+    routing = (f"已注册 {len(options.models)} 个模型，按输入核对适用域；无匹配时使用几何多样性选样。"
+               if len(options.models) > 1 else f"模型 {names}，计算前核对适用域；无匹配时使用几何多样性选样。")
     if options.model_mode == "screen_relax":
-        return (f"筛选模式：全库单点初筛＋代表预优化；模型 {names}；"
+        return (f"筛选模式：全库单点初筛＋代表预优化；{routing}"
                 f"最多预优化 {options.relaxation_budget} 个起点，每个最多 {options.relaxation.get('max_steps', 50)} 步；"
                 "只推荐数值收敛、身份与终点审核通过的组代表，不补满。" + target)
     if options.model_mode == "single_point":
-        return (f"筛选模式：ML 全库单点＋SOAP；模型 {names}；所有有效候选逐个计算能量和力，坐标不变。" + target)
-    return (f"筛选模式：ML 预弛豫＋SOAP 多样性；模型 {names}；"
+        return (f"筛选模式：ML 全库单点＋SOAP；{routing}适用时所有有效候选逐个计算能量和力，坐标不变。" + target)
+    return (f"筛选模式：ML 预弛豫＋SOAP 多样性；{routing}"
             f"最多预弛豫 {options.relaxation_budget} 个起点，每个最多 {options.relaxation.get('max_steps', 50)} 步。" + target)
 
 
@@ -110,10 +113,7 @@ def validate_runtime(config):
         local = Path(options.catkit_path) if options.catkit_path else None
         if not (local and (local / "catkit/__init__.py").is_file()) and importlib.util.find_spec("catkit") is None:
             missing.append("CatKit 未安装：按 docs/BACKEND.zh-CN.md 安装 CatKit 0.5.4，或在流程设置修改位点来源")
-    for model in options.models:
-        if not Path(model.get("path", "")).expanduser().is_file():
-            missing.append(f"本地模型文件不存在：{model.get('path')}")
-        if model.get("python") and not Path(model["python"]).is_file():
-            missing.append(f"模型解释器不存在：{model['python']}")
+    # Model readiness belongs to input-aware routing. One optional missing
+    # model must not block geometry generation or another matching model.
     if missing:
         raise ValueError("；".join(missing) + "。已填写的设置保留，可修改流程后重试。")

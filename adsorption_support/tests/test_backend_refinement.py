@@ -185,7 +185,9 @@ def test_failed_model_keeps_core_and_cancel_saves_state(program, tmp_path, slab)
     result = small_run(program, tmp_path, slab)
     refined = refine_result(result["output"], {"site_backends": ["native"],
                             "models": [{"kind": "mace", "path": "/missing/checkpoint"}]})
-    assert refined["status"] == "failed"
+    assert refined["status"] == "completed"
+    assert refined["model_routing"]["fallback"] == "geometry_only"
+    assert not refined["models"]
     assert Path(result["metadata"]).is_file() and all(Path(p).is_file() for p in result["files"])
     stop = threading.Event()
     stop.set()

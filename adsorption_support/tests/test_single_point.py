@@ -22,6 +22,19 @@ from adsorption_support.single_point import reselect_result
 ROOT = Path(__file__).resolve().parents[2]
 
 
+@pytest.fixture(autouse=True)
+def independent_mechanics_routing(monkeypatch):
+    # These tests intentionally reuse nonphysical injected scores with no
+    # checkpoint. Applicability itself is exercised in test_model_routing.
+    from adsorption_support import model_routing
+    original = model_routing.route_options
+    def route(run, settings, **kwargs):
+        if settings.models and all(m['path'] in {'test-injection', 'different-model'} for m in settings.models):
+            kwargs['injected'] = True
+        return original(run, settings, **kwargs)
+    monkeypatch.setattr(model_routing, 'route_options', route)
+
+
 class CoordinateScore(Calculator):
     implemented_properties = ['energy', 'forces']
     model_info = {'name': 'nonphysical-coordinate-test', 'qualified': False}

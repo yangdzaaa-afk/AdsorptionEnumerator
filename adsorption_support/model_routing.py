@@ -1,0 +1,215 @@
+"""Conservative, versioned applicability checks before any model inference.
+
+Profiles describe permitted exploratory use, never independent accuracy validation.
+Element coverage alone cannot admit an adsorption interface.
+"""
+
+from copy import deepcopy
+from collections import Counter
+from dataclasses import replace
+import hashlib
+import json
+from pathlib import Path
+
+import numpy as np
+
+
+VERSION = "model-applicability-1.0"
+MACE_SOURCE = "https://huggingface.co/mace-foundations/mace-mh-1"
+CHGNET_SOURCE = "https://github.com/CederGroupHub/chgnet"
+PROFILES = {
+    "mace-mh1-omat-pbe": {"kind": "mace", "head": "omat_pbe", "system": "bulk",
+        "reference": "PBE/PBE+U", "evidence": MACE_SOURCE},
+    "mace-mh1-oc20-pbe": {"kind": "mace", "head": "oc20_usemppbe", "system": "adsorption",
+        "reference": "PBE", "evidence": MACE_SOURCE,
+        # A deliberately small operational allowlist, not the OC20 training
+        # inventory or a claim of DFT accuracy for every matching interface.
+        "adsorbate_smiles": ["[C-]#[O+]", "O=C=O", "O", "N", "N#N", "C", "[H][H]"],
+        "adsorbate_elements": ["H", "C", "N", "O"],
+        "substrate_elements": ["Ag", "Au", "Cu", "Pd", "Pt", "Al", "Zn", "Cd"],
+        "max_atoms": 2000},
+    "mace-mh1-omol": {"kind": "mace", "head": "omol", "system": "molecule",
+        "reference": "wB97M-V", "evidence": MACE_SOURCE},
+    "chgnet-mptrj": {"kind": "chgnet", "system": "bulk", "reference": "PBE/PBE+U",
+        "evidence": CHGNET_SOURCE},
+    "chgnet-r2scan": {"kind": "chgnet", "system": "bulk", "reference": "r2SCAN",
+        "evidence": CHGNET_SOURCE},
+    "nep89-unqualified": {"kind": "nep", "system": "unqualified",
+        "reference": "unverified", "evidence": "installed GPUMD nep89_20250409; interface scope unverified"},
+    "deepmd-water": {"kind": "deepmd", "system": "bulk", "reference": "unverified",
+        "evidence": "installed CP2K DeePMD/water_dpa2.pth; water example, not an adsorption potential"},
+}
+
+
+def checkpoint_digest(path):
+    with Path(path).open("rb") as stream:
+        return hashlib.file_digest(stream, "sha256").hexdigest()
+
+
+def profile_for(config):
+    name = config.get("profile")
+    if name:
+        if name not in PROFILES:
+            raise ValueError(f"未知模型适用域 profile：{name}")
+        if config.get("applicability"):
+            raise ValueError("内置 profile 不可同时用 applicability 扩大适用域。")
+        profile = deepcopy(PROFILES[name])
+        if profile["kind"] != config["kind"] or (profile.get("head") and profile["head"] != config.get("head")):
+            raise ValueError("模型种类／head 与适用域声明不匹配。")
+        return profile
+    profile = config.get("applicability")
+    if profile is None:
+        return None
+    required = {"system", "reference", "evidence", "substrate_elements", "adsorbate_elements", "adsorbate_smiles", "max_atoms"}
+    if not isinstance(profile, dict) or set(profile) != required:
+        raise ValueError("自定义 applicability 需要 system/reference/evidence/substrate_elements/adsorbate_elements/adsorbate_smiles/max_atoms。")
+    if profile["system"] not in {"adsorption", "bulk", "molecule", "unqualified"}:
+        raise ValueError("未知模型体系用途。")
+    if any(not isinstance(profile[k], str) or not profile[k].strip() for k in ("reference", "evidence")):
+        raise ValueError("模型适用域必须记录参考方法和证据。")
+    from ase.data import atomic_numbers
+    for key in ("substrate_elements", "adsorbate_elements"):
+        if not isinstance(profile[key], list) or not profile[key] or any(e not in atomic_numbers for e in profile[key]):
+            raise ValueError(f"{key} 必须为非空元素列表。")
+    if not isinstance(profile["adsorbate_smiles"], list) or not profile["adsorbate_smiles"]:
+        raise ValueError("自定义界面模型需要明确的吸附物 SMILES 清单。")
+    for smiles in profile["adsorbate_smiles"]:
+        canonical_smiles(smiles)
+    if isinstance(profile["max_atoms"], bool) or not isinstance(profile["max_atoms"], int) or profile["max_atoms"] < 1:
+        raise ValueError("模型 max_atoms 必须为正整数。")
+    return deepcopy(profile)
+
+
+def canonical_smiles(smiles):
+    from rdkit import Chem
+    graph = Chem.MolFromSmiles(smiles) if isinstance(smiles, str) else None
+    if graph is None:
+        raise ValueError("分子图缺失或 SMILES 无效。")
+    return Chem.MolToSmiles(Chem.RemoveHs(graph), isomericSmiles=True)
+
+
+def context_from_atoms(atoms):
+    """Require explicit atom roles and molecular identity for interface calls."""
+    tags = atoms.get_tags()
+    identity = atoms.info.get("adsorption_identity", {})
+    return {"system": "adsorption", "atom_count": len(atoms),
+        "periodic": bool(np.any(atoms.pbc)), "roles_known": bool(np.any(tags == 2) and np.any(tags != 2)),
+        "substrate_elements": sorted(set(np.array(atoms.get_chemical_symbols())[tags != 2])),
+        "adsorbate_elements": sorted(set(np.array(atoms.get_chemical_symbols())[tags == 2])),
+        "adsorbate_composition": dict(Counter(np.array(atoms.get_chemical_symbols())[tags == 2])),
+        "identity": deepcopy(identity),
+        "magnetic_state_requested": bool(np.any(atoms.get_initial_magnetic_moments())) or
+            identity.get("combined_system_magnetic_state") is not None,
+        "charge_requested": atoms.info.get("charge", 0), "spin_requested": atoms.info.get("spin", 1)}
+
+
+def applicability_reasons(config, context):
+    profile = profile_for(config)
+    if profile is None:
+        return ["缺少训练用途与适用域声明；元素覆盖不能代替界面适用性。"]
+    reasons = []
+    if profile["system"] != context["system"]:
+        return [{"bulk": "体相材料模型，未声明适用于吸附界面。", "molecule": "纯分子模型，不能用于周期金属表面。"}.get(
+            profile["system"], "尚未核实吸附界面适用域。")]
+    if not context["periodic"] or not context["roles_known"]:
+        reasons.append("缺少周期表面／吸附物原子角色。")
+    for key in ("substrate_elements", "adsorbate_elements"):
+        missing = set(context[key]) - set(profile[key])
+        if missing:
+            reasons.append(("表面" if key.startswith("substrate") else "吸附物") + "元素超出声明：" + ", ".join(sorted(missing)))
+    if context["atom_count"] > profile["max_atoms"]:
+        reasons.append("体系原子数超过此模型配置的处理范围。")
+    identity = context["identity"]
+    if (identity.get("molecular_charge") != 0 or identity.get("spin_multiplicity") not in {None, 1}
+            or context["magnetic_state_requested"] or context["charge_requested"] != 0 or context["spin_requested"] != 1):
+        reasons.append("电荷未知、带电或指定磁态／多重度；当前适配器不表达该电子态。")
+    try:
+        smiles = canonical_smiles(identity.get("canonical_smiles"))
+        if smiles not in {canonical_smiles(s) for s in profile["adsorbate_smiles"]}:
+            reasons.append("吸附物分子图不在此模型的保守适用清单中。")
+        from rdkit import Chem
+        graph = Chem.MolFromSmiles(smiles)
+        if dict(Counter(a.GetSymbol() for a in Chem.AddHs(graph).GetAtoms())) != context["adsorbate_composition"]:
+            reasons.append("吸附物原子组成与分子图不一致。")
+        if any(a.GetNumRadicalElectrons() for a in graph.GetAtoms()):
+            reasons.append("自由基需要经核实的电子态模型。")
+    except ValueError:
+        reasons.append("缺少可核对的吸附物分子图。")
+    if config.get("dispersion") and profile["reference"] not in {"PBE", "PBE/PBE+U"}:
+        reasons.append("附加 PBE 色散修正与模型参考方法不匹配。")
+    return reasons
+
+
+def route_options(run, settings, *, injected=False, log=None):
+    """Filter each model independently, preserving configured order among matches."""
+    if injected or not settings.models:
+        return settings, {"version": VERSION, "decisions": [], "test_injection": injected}
+    from pymatgen.io.vasp.inputs import Poscar
+    from .single_point import accepted_rows, safe_source, scoring_atoms
+    run = Path(run).resolve()
+    metadata = json.loads((run / "metadata.json").read_text(encoding="utf-8"))
+    row = next(accepted_rows(run / Path(metadata.get("candidate_ledger", "candidate_ledger.jsonl")).name), None)
+    context = None
+    if row:
+        structure = Poscar.from_file(safe_source(run, row["file"]), check_for_potcar=False).structure
+        context = context_from_atoms(scoring_atoms(structure, metadata, None))
+    decisions, selected, seen = [], [], set()
+    primary_reference = None
+    for config in settings.models:
+        reasons = applicability_reasons(config, context) if context else ["没有可计算的候选结构。"]
+        path = Path(config["path"]).expanduser()
+        present = path.is_file()
+        if not present:
+            reasons.append("本地权重缺失。")
+        if config.get("python") and not Path(config["python"]).is_file():
+            reasons.append("模型专用解释器缺失。")
+        actual_hash = checkpoint_digest(path) if present and not reasons else None
+        if actual_hash and config.get("expected_sha256") and actual_hash != config["expected_sha256"]:
+            reasons.append("权重散列与注册记录不同。")
+        reference = (profile_for(config) or {}).get("reference")
+        dispersion = config.get("dispersion")
+        correction = {"functional": dispersion["functional"], "damping": dispersion.get("damping", "d3bj"),
+            "three_body": dispersion.get("three_body", False)} if dispersion else None
+        reference_signature = (reference, json.dumps(correction, sort_keys=True))
+        key = (actual_hash, config.get("head"), config.get("task"), reference_signature[1])
+        if not reasons and key in seen:
+            reasons.append("与已选模型使用相同权重、head 和色散设置，不重复计算。")
+        if not reasons and primary_reference is not None and reference_signature != primary_reference:
+            reasons.append("参考方法与主模型不同，不混入同一轮能量筛选。")
+        if not reasons:
+            selected.append(config)
+            seen.add(key)
+            primary_reference = reference_signature
+        decision = {"name": config.get("name", path.name), "kind": config["kind"], "path": str(path),
+            "profile": config.get("profile"), "reference": reference,
+            "head_or_task": config.get("head") or config.get("task"), "dispersion": correction,
+            "file_present": present, "load_verified_this_run": False,
+            "decision": "excluded" if reasons else "primary" if len(selected) == 1 else "reviewer",
+            "reasons": reasons or ["符合已声明的保守适用域；本轮仍为探索性模型筛选。"],
+            "checkpoint_sha256": actual_hash}
+        decisions.append(decision)
+        if log:
+            log(f"模型分流：{decision['name']} → " + {"excluded": "跳过", "primary": "主筛选", "reviewer": "独立复核"}[decision["decision"]]
+                + "；" + "；".join(decision["reasons"]))
+    report = {"version": VERSION, "input": context, "decisions": decisions,
+        "requested_count": len(settings.models), "selected_count": len(selected),
+        "fallback": "geometry_only" if not selected else None, "accuracy_validated": False}
+    return replace(settings, models=tuple(selected)), report
+
+
+def attach_routing(result, report):
+    """Keep the full decision trace beside every result, including fallback."""
+    from .task_store import atomic_json
+    result["model_routing"] = report
+    loaded = {(m.get("checkpoint_sha256"), m.get("head_or_task")) for m in result.get("models", [])}
+    for decision in report.get("decisions", []):
+        decision["load_verified_this_run"] = bool(decision.get("checkpoint_sha256") and
+            (decision.get("checkpoint_sha256"), decision.get("head_or_task")) in loaded and decision["decision"] != "excluded")
+    path = Path(result["manifest"])
+    atomic_json(path, {k: v for k, v in result.items() if k != "manifest"})
+    recommendations = path.parent.parent / "recommendations.json"
+    if recommendations.is_file():
+        data = json.loads(recommendations.read_text(encoding="utf-8"))
+        if data.get("manifest") == str(path.relative_to(path.parent.parent)):
+            atomic_json(recommendations, {**data, "model_routing": report})
+    return result

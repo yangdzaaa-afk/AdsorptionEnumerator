@@ -55,7 +55,7 @@ def input_identity(run, metadata, settings, injected=False):
         path = Path(model["path"]).expanduser()
         weights.append(digest(path) if path.is_file() else "injected_test_model" if injected else None)
         if not injected:
-            code = ("import importlib.metadata as m,json;names=['torch','ase','mace-torch','fairchem-core','dftd3'];"
+            code = ("import importlib.metadata as m,json;names=['torch','ase','mace-torch','fairchem-core','dftd3','chgnet','calorine','deepmd-kit'];"
                     "print(json.dumps({d.metadata['Name']:d.version for d in m.distributions() "
                     "if d.metadata['Name'].lower() in names},sort_keys=True))")
             response = subprocess.run([model.get("python") or sys.executable, "-c", code],
@@ -64,7 +64,7 @@ def input_identity(run, metadata, settings, injected=False):
     if None in weights:
         raise ValueError("本地模型权重缺失，不能建立可复用的阶段记录。")
     implementation = {name: digest(Path(__file__).with_name(name + ".py")) for name in
-                      ("staged_screening", "endpoint_review", "single_point", "selection_groups", "descriptors", "energy", "models", "model_worker")}
+                      ("staged_screening", "endpoint_review", "single_point", "selection_groups", "descriptors", "energy", "models", "model_worker", "model_routing")}
     packages = {name: importlib.metadata.version(name) for name in ("numpy", "scipy", "ase", "dscribe", "rdkit")}
     data = {"version": VERSION, "review_version": REVIEW_VERSION, "settings": settings.as_dict(),
             "ledger_sha256": digest(ledger), "source_sha256": sources, "roles": roles, "model_sha256": weights,
@@ -158,6 +158,13 @@ def _save_stage(run, record, key, path, data):
 
 def screen_relax(run, settings, *, cancel_event=None, log=None, calculator_factory=None, resume=None):
     from .refinement import _endpoint, _write_pose
+    from .model_routing import route_options, attach_routing
+    settings, routing = route_options(run, settings, injected=calculator_factory is not None)
+    if not settings.models:
+        if resume:
+            raise ValueError("当前输入已无匹配模型，拒绝续接旧模型计算；可以新建几何选样轮次。")
+        from .refinement import _refine_result
+        return attach_routing(_refine_result(run, settings, cancel_event=cancel_event, log=log, routing=routing), routing)
     run = Path(run).expanduser().resolve(strict=True)
     metadata_path = run / "metadata.json"
     metadata = json.loads(metadata_path.read_text(encoding="utf-8"))
@@ -290,6 +297,7 @@ def screen_relax(run, settings, *, cancel_event=None, log=None, calculator_facto
         publish()
         if pending:
             with factory(settings.models[0]) as calculator:
+                calculator.adsorption_identity = metadata.get("identity", {})
                 for row in pending:
                     check_cancel()
                     say(f"ML 预弛豫 {len(record['candidates']) + 1}/{len(worklist)}：候选 {row['candidate_id']}。")
@@ -331,7 +339,8 @@ def screen_relax(run, settings, *, cancel_event=None, log=None, calculator_facto
         admitted = [i for i in record["candidates"] if i["admitted"]]
         if admitted and "endpoint_scores" not in record:
             record["phase"] = "endpoint_model_review"
-            say("正在对审核通过的实际终点进行额外模型复核。")
+            if len(settings.models) > 1:
+                say("正在对审核通过的实际终点进行额外模型复核。")
             publish()
             extra, _, calls = secondary_scores(directory, admitted, settings.models[1:], metadata, factory, check_cancel)
             tables = [[{"candidate_id": i["candidate_id"], "energy_eV": i["energy_eV"], "status": "evaluated"} for i in admitted], *extra]
@@ -385,7 +394,7 @@ def screen_relax(run, settings, *, cancel_event=None, log=None, calculator_facto
         record.update(status="failed", error=f"{type(error).__name__}: {error}")
     finally:
         publish()
-    return {"manifest": str(path), **record}
+    return attach_routing({"manifest": str(path), **record}, routing)
 
 
 @resource_limited

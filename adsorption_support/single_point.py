@@ -53,6 +53,7 @@ def scoring_atoms(structure, metadata, calculator):
     for index in metadata["adsorbate_poscar_indices"]:
         tags[index - 1] = 2
     atoms.set_tags(tags)
+    atoms.info["adsorption_identity"] = metadata.get("identity", {})
     return atoms
 
 
@@ -105,6 +106,13 @@ def recommendation_plan(candidates, features, limit, exploration_fraction, **kwa
 
 def screen_single_points(run, settings, *, cancel_event=None, log=None, calculator_factory=None, reuse_scores=None,
                          publish_active=True):
+    from .model_routing import route_options, attach_routing
+    settings, routing = route_options(run, settings, injected=calculator_factory is not None)
+    if not settings.models:
+        if reuse_scores:
+            raise ValueError("当前模型不适用，拒绝复用旧分数进行推荐。")
+        from .refinement import _refine_result
+        return attach_routing(_refine_result(run, settings, cancel_event=cancel_event, log=log, routing=routing), routing)
     run = Path(run).expanduser().resolve(strict=True)
     metadata_path = run / "metadata.json"
     metadata = json.loads(metadata_path.read_text(encoding="utf-8"))
@@ -118,6 +126,12 @@ def screen_single_points(run, settings, *, cancel_event=None, log=None, calculat
             raise ValueError("只能复用已经完成的 ML 单点轮次。")
         if cached.get("settings", {}).get("models") != list(settings.models):
             raise ValueError("模型配置已改变；不能复用其他模型的能量。")
+        if not routing.get("test_injection"):
+            primary = next(item for item in routing["decisions"] if item["decision"] == "primary")
+            if not cached.get("models") or primary["checkpoint_sha256"] != cached["models"][0].get("checkpoint_sha256"):
+                raise ValueError("模型权重已改变；不能复用旧权重的能量。")
+            if (cached.get("model_routing") or {}).get("input") != routing.get("input"):
+                raise ValueError("输入身份或适用域已改变；不能复用旧分数。")
         cached_by_id = {item["candidate_id"]:item for item in cached["candidates"]}
         if len(cached_by_id) != len(cached["candidates"]):
             raise ValueError("复用分数中存在重复候选编号。")
@@ -186,7 +200,7 @@ def screen_single_points(run, settings, *, cancel_event=None, log=None, calculat
         if not total:
             record["status"] = "no_valid_candidates"
             publish()
-            return {"manifest": str(path), **record}
+            return attach_routing({"manifest": str(path), **record}, routing)
         identity = metadata.get("identity", {})
         if identity.get("molecular_charge") not in {None, 0} or identity.get("spin_multiplicity") not in {None, 1}:
             raise ValueError("当前模型未验证带电或指定自旋体系；原始候选保留，未进行 ML 单点筛选。")
@@ -361,7 +375,7 @@ def screen_single_points(run, settings, *, cancel_event=None, log=None, calculat
         record.update(status="failed", error=f"{type(error).__name__}: {error}")
     finally:
         publish()
-    return {"manifest": str(path), **record}
+    return attach_routing({"manifest": str(path), **record}, routing)
 
 
 @resource_limited

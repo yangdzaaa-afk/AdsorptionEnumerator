@@ -38,11 +38,18 @@ class LocalModelCalculator(Calculator):
         if not path.is_file():
             raise ValueError(f"模型权重不存在：{path}；请先离线安装。")
         self.config["path"] = str(path.resolve())
+        from .model_routing import checkpoint_digest
+        if self.config.get("expected_sha256") and checkpoint_digest(path) != self.config["expected_sha256"]:
+            raise ValueError("模型权重散列与注册记录不同。")
         environment = dict(os.environ, PYTHONDONTWRITEBYTECODE="1", HF_HUB_OFFLINE="1",
                            TRANSFORMERS_OFFLINE="1", MPLBACKEND="Agg")
         environment["PYTHONPATH"] = str(Path(__file__).resolve().parents[1]) + os.pathsep + environment.get("PYTHONPATH", "")
         for variable in ("OPENBLAS_NUM_THREADS", "OMP_NUM_THREADS", "MKL_NUM_THREADS", "NUMEXPR_NUM_THREADS", "BLIS_NUM_THREADS"):
             environment[variable] = str(self.config.get("threads", 1))
+        if self.config["kind"] == "deepmd":
+            environment.update(CUDA_VISIBLE_DEVICES="", DP_INTER_OP_PARALLELISM_THREADS="1",
+                DP_INTRA_OP_PARALLELISM_THREADS=str(self.current_threads), TF_NUM_INTEROP_THREADS="1",
+                TF_NUM_INTRAOP_THREADS=str(self.current_threads))
         self.process = subprocess.Popen([config.get("python") or sys.executable, "-B", "-m",
                                          "adsorption_support.model_worker"], stdin=subprocess.PIPE,
                                         stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
@@ -107,6 +114,14 @@ class LocalModelCalculator(Calculator):
 
     def calculate(self, atoms=None, properties=("energy",), system_changes=all_changes):
         super().calculate(atoms, properties, system_changes)
+        from .model_routing import applicability_reasons, context_from_atoms
+        if hasattr(self, "adsorption_identity"):
+            self.atoms.info.setdefault("adsorption_identity", self.adsorption_identity)
+        # __new__-based CPU scheduling tests have no worker configuration.
+        if "kind" in self.config:
+            reasons = applicability_reasons(self.config, context_from_atoms(self.atoms))
+            if reasons:
+                raise ValueError("模型适用域不匹配：" + "；".join(reasons))
         supported = self.model_info.get("atomic_numbers")
         if supported is not None and set(self.atoms.numbers) - set(supported):
             raise ValueError("模型不覆盖结构中的全部元素。")
@@ -116,7 +131,8 @@ class LocalModelCalculator(Calculator):
                    "positions": self.atoms.positions.tolist(), "cell": self.atoms.cell.array.tolist(),
                    "pbc": self.atoms.pbc.tolist(), "tags": self.atoms.get_tags().tolist()}
         budget = current_budget()
-        if budget is not None and self.config.get("device", "cpu") == "cpu":
+        if (budget is not None and self.config.get("device", "cpu") == "cpu"
+                and self.model_info.get("supports_thread_tuning", True)):
             if self.tuning is None:
                 from .cpu_tuning import tune
                 result = tune(self, request, budget)

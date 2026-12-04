@@ -108,13 +108,23 @@ class BackendOptions:
         if result.models and not result.postprocess:
             raise ValueError("模型预弛豫需要启用 SOAP 与后处理。")
         for model in result.models:
-            known = {"kind", "path", "python", "head", "task", "device", "dtype", "threads", "timeout", "name", "scope", "energy_quantity", "dispersion"}
+            known = {"kind", "path", "python", "head", "task", "device", "dtype", "threads", "timeout", "name", "scope", "energy_quantity", "dispersion", "profile", "applicability", "expected_sha256", "checkpoint_version"}
             if set(model) - known:
                 raise ValueError(f"未知模型配置字段：{sorted(set(model) - known)}")
-            if model.get("kind") not in {"mace", "uma"}:
-                raise ValueError("模型 kind 必须是 mace 或 uma。")
+            if model.get("kind") not in {"mace", "uma", "chgnet", "nep", "deepmd"}:
+                raise ValueError("模型 kind 必须是 mace / uma / chgnet / nep / deepmd。")
             if not model.get("path"):
                 raise ValueError("模型必须指定本地 path。")
+            from .model_routing import profile_for
+            profile_for(model)
+            if "checkpoint_version" in model and (model["kind"] != "chgnet" or model["checkpoint_version"] not in {"0.2.0", "0.3.0", "r2scan"}):
+                raise ValueError("checkpoint_version 仅用于 CHGNet 0.2.0 / 0.3.0 / r2scan 的显式兼容设置。")
+            checksum = model.get("expected_sha256")
+            if checksum is not None and (not isinstance(checksum, str) or len(checksum) != 64
+                    or any(c not in "0123456789abcdef" for c in checksum)):
+                raise ValueError("expected_sha256 必须是小写 SHA256 散列。")
+            if model["kind"] in {"nep", "deepmd"} and model.get("device", "cpu") != "cpu":
+                raise ValueError("NEP／DeepMD 适配器使用 CPU，不调用登录节点 GPU。")
             if model.get("device", "cpu") not in {"cpu", "mps", "cuda"}:
                 raise ValueError("模型 device 必须为 cpu / mps / cuda。")
             if model.get("dtype", "float64") not in {"float64", "float32"}:
