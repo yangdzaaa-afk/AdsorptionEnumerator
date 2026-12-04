@@ -8,7 +8,7 @@
 
 ## 启动
 
-3.9 推荐基线升级为 `balanced-offline-3.9.0`，模型计算前执行 `model-applicability-1.0` 分流：核对明确的训练用途、表面／分子元素、吸附物分子图、电子态、参考方法和权重散列。体相、纯分子、未知用途及缺失权重跳过；无匹配模型时继续几何多样性选样。新增 CHGNet、CPU NEP、DeepMD 显式本地权重适配器，保留 MACE／UMA；可加载与适合界面是两个独立状态。旧模型配置没有适用域声明时需补充，不能再凭元素齐全进入 ML。详见[模型适用域与分流](docs/MODEL_ROUTING.zh-CN.md)。
+3.9 推荐基线为 `balanced-offline-3.9.0`，模型计算前执行 `model-applicability-1.1` 分流：核对明确的训练用途、表面／分子元素、吸附物分子图、电子态、参考方法、权重和共享适配器散列。体相、纯分子、未知用途、缺失权重及明确停用的模型跳过；无匹配模型时继续几何多样性选样。支持 MACE／UMA、CHGNet、CPU NEP、DeepMD，以及已安装 uMLPs 平台的 TACE／TECE、Nequix、Prophet、M3GNet、DPA、EquFlash ASE 接口。加载成功与适合界面分别记录；共享目录只读，兼容处理只在隔离工作进程中进行。详见[模型适用域与分流](docs/MODEL_ROUTING.zh-CN.md)与[共享通用势接入](docs/SHARED_MODELS.zh-CN.md)。
 
 推荐 Python 3.12，需带 Tcl/Tk。进入本目录安装依赖：
 

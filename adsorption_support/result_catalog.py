@@ -245,9 +245,9 @@ def screening_summary(result, rows):
     if routing.get("decisions"):
         lines.append(f"模型分流：注册 {routing['requested_count']} 个，适用 {routing['selected_count']} 个。"
                      + ("本体系无匹配模型，已改为几何多样性选样。" if routing.get("fallback") else ""))
-        for item in routing["decisions"]:
-            state = {"excluded": "跳过", "primary": "主筛选", "reviewer": "复核"}[item["decision"]]
-            lines.append(f"  {item['name']}：{state}；" + "；".join(item["reasons"]))
+        from .model_routing import routing_messages
+        messages = routing_messages(routing)
+        lines.extend(messages[1:] if len(routing["decisions"]) > 8 else messages)
     recommended = view_rows(rows, "recommended", active=result.get("active_refinement"))
     endpoints = sum(row.get("structure_state") == "pre_relaxed" for row in recommended)
     if endpoints:

@@ -153,3 +153,12 @@ def test_reselection_rejects_replaced_weights_even_without_expected_checksum(tmp
     checkpoint.write_bytes(b"changed model must not reuse old energy")
     with pytest.raises(ValueError, match="模型权重已改变"):
         reselect_result(result["output"])
+
+
+def test_large_catalog_groups_repeated_skip_messages_and_preserves_individual_decisions():
+    from adsorption_support.model_routing import routing_messages
+    decisions = [{"name": f"bulk-{i}", "decision": "excluded", "reasons": ["材料用途未声明界面适用域"]} for i in range(17)]
+    decisions.insert(0, {"name": "surface-head", "decision": "primary", "reasons": ["符合声明"]})
+    lines = routing_messages({"decisions": decisions})
+    assert len(lines) == 3 and "注册 18 个" in lines[0] and "surface-head" in lines[1]
+    assert "跳过 17 个模型" in lines[2] and len(decisions) == 18

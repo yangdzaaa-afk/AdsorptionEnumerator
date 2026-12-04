@@ -31,14 +31,16 @@ class LocalModelCalculator(Calculator):
         self.last_thread_check = 0.
         self.last_tuning_time = 0.
         self.config = BackendOptions.from_dict({"models": [config]}).models[0]
+        if not self.config.get("enabled", True):
+            raise ValueError("模型已停用：" + self.config["disabled_reason"])
         if current_budget() is not None:
             self.config["threads"] = 1
         self.current_threads = self.config.get("threads", 1)
         path = Path(self.config["path"]).expanduser()
-        if not path.is_file():
+        from .model_artifacts import checkpoint_digest, checkpoint_present
+        if not checkpoint_present(self.config):
             raise ValueError(f"模型权重不存在：{path}；请先离线安装。")
         self.config["path"] = str(path.resolve())
-        from .model_routing import checkpoint_digest
         if self.config.get("expected_sha256") and checkpoint_digest(path) != self.config["expected_sha256"]:
             raise ValueError("模型权重散列与注册记录不同。")
         environment = dict(os.environ, PYTHONDONTWRITEBYTECODE="1", HF_HUB_OFFLINE="1",
@@ -46,10 +48,13 @@ class LocalModelCalculator(Calculator):
         environment["PYTHONPATH"] = str(Path(__file__).resolve().parents[1]) + os.pathsep + environment.get("PYTHONPATH", "")
         for variable in ("OPENBLAS_NUM_THREADS", "OMP_NUM_THREADS", "MKL_NUM_THREADS", "NUMEXPR_NUM_THREADS", "BLIS_NUM_THREADS"):
             environment[variable] = str(self.config.get("threads", 1))
-        if self.config["kind"] == "deepmd":
+        if self.config["kind"] in {"deepmd", "shared_umlp"}:
             environment.update(CUDA_VISIBLE_DEVICES="", DP_INTER_OP_PARALLELISM_THREADS="1",
                 DP_INTRA_OP_PARALLELISM_THREADS=str(self.current_threads), TF_NUM_INTEROP_THREADS="1",
                 TF_NUM_INTRAOP_THREADS=str(self.current_threads))
+        if self.config["kind"] == "shared_umlp":
+            environment["TORCHDYNAMO_DISABLE"] = "1"
+            environment["TORCH_COMPILE_DISABLE"] = "1"
         self.process = subprocess.Popen([config.get("python") or sys.executable, "-B", "-m",
                                          "adsorption_support.model_worker"], stdin=subprocess.PIPE,
                                         stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,

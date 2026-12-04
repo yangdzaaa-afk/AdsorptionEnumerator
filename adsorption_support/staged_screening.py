@@ -45,6 +45,7 @@ def digest(path):
 
 
 def input_identity(run, metadata, settings, injected=False):
+    from .model_artifacts import checkpoint_digest, checkpoint_present, adapter_digest
     ledger = run / Path(metadata.get("candidate_ledger", "candidate_ledger.jsonl")).name
     sources = {row["file"]: digest(safe_source(run, row["file"])) for row in accepted_rows(ledger)}
     roles = {key: metadata.get(key) for key in ("substrate_poscar_indices", "adsorbate_poscar_indices",
@@ -53,9 +54,11 @@ def input_identity(run, metadata, settings, injected=False):
     runtimes = []
     for model in settings.models:
         path = Path(model["path"]).expanduser()
-        weights.append(digest(path) if path.is_file() else "injected_test_model" if injected else None)
+        weights.append(checkpoint_digest(path) if checkpoint_present(model) else "injected_test_model" if injected else None)
+        if model.get("kind") == "shared_umlp" and not injected:
+            weights.append(adapter_digest(model["adapter_root"]))
         if not injected:
-            code = ("import importlib.metadata as m,json;names=['torch','ase','mace-torch','fairchem-core','dftd3','chgnet','calorine','deepmd-kit'];"
+            code = ("import importlib.metadata as m,json;names=['torch','ase','mace-torch','fairchem-core','dftd3','chgnet','calorine','deepmd-kit','tace','nequix','prophet-mlip','matgl','equflash'];"
                     "print(json.dumps({d.metadata['Name']:d.version for d in m.distributions() "
                     "if d.metadata['Name'].lower() in names},sort_keys=True))")
             response = subprocess.run([model.get("python") or sys.executable, "-c", code],
@@ -64,7 +67,7 @@ def input_identity(run, metadata, settings, injected=False):
     if None in weights:
         raise ValueError("本地模型权重缺失，不能建立可复用的阶段记录。")
     implementation = {name: digest(Path(__file__).with_name(name + ".py")) for name in
-                      ("staged_screening", "endpoint_review", "single_point", "selection_groups", "descriptors", "energy", "models", "model_worker", "model_routing")}
+                      ("staged_screening", "endpoint_review", "single_point", "selection_groups", "descriptors", "energy", "models", "model_worker", "model_routing", "model_artifacts", "shared_models", "nequix_io", "equflash_cpu")}
     packages = {name: importlib.metadata.version(name) for name in ("numpy", "scipy", "ase", "dscribe", "rdkit")}
     data = {"version": VERSION, "review_version": REVIEW_VERSION, "settings": settings.as_dict(),
             "ledger_sha256": digest(ledger), "source_sha256": sources, "roles": roles, "model_sha256": weights,

@@ -30,6 +30,9 @@ for variable in DISPLAY WAYLAND_DISPLAY XAUTHORITY XDG_RUNTIME_DIR; do
 done
 
 binds=(--bind /public/apps:/public/apps:ro)
+if [ -d /public/software ]; then
+    binds+=(--bind /public/software:/public/software:ro)
+fi
 # Qt's X11 platform queries D-Bus while constructing a window. The minimal
 # image has no machine ID, which makes the host D-Bus library abort outright.
 if [ -r /etc/machine-id ]; then

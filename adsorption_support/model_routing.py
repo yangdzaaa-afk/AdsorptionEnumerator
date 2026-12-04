@@ -7,14 +7,15 @@ Element coverage alone cannot admit an adsorption interface.
 from copy import deepcopy
 from collections import Counter
 from dataclasses import replace
-import hashlib
 import json
 from pathlib import Path
 
 import numpy as np
 
+from .model_artifacts import adapter_digest, checkpoint_digest, checkpoint_present
 
-VERSION = "model-applicability-1.0"
+
+VERSION = "model-applicability-1.1"
 MACE_SOURCE = "https://huggingface.co/mace-foundations/mace-mh-1"
 CHGNET_SOURCE = "https://github.com/CederGroupHub/chgnet"
 PROFILES = {
@@ -38,12 +39,21 @@ PROFILES = {
         "reference": "unverified", "evidence": "installed GPUMD nep89_20250409; interface scope unverified"},
     "deepmd-water": {"kind": "deepmd", "system": "bulk", "reference": "unverified",
         "evidence": "installed CP2K DeePMD/water_dpa2.pth; water example, not an adsorption potential"},
+    "deepmd-dpa31-omat": {"kind": "deepmd", "head": "Omat24", "system": "bulk", "reference": "PBE/PBE+U",
+        "evidence": "shared kb-atst DPA-3.1-3M checkpoint with explicit Omat24 head"},
 }
-
-
-def checkpoint_digest(path):
-    with Path(path).open("rb") as stream:
-        return hashlib.file_digest(stream, "sha256").hexdigest()
+for _name, _adapter, _reference in (
+    ("umlp-tece-oam", "tece", "OAM; reference unverified"),
+    ("umlp-tace-oam", "tece", "OAM; reference unverified"),
+    ("umlp-nequix-mp", "nequix", "PBE/PBE+U"),
+    ("umlp-prophet-oame", "prophet", "OAME-MBD; reference unverified"),
+    ("umlp-m3gnet-matpes-pbe", "m3gnet", "PBE"),
+    ("umlp-dpa4-mptrj", "dpa4", "PBE/PBE+U"),
+    ("umlp-dpa41-oam", "dpa4", "OAM; reference unverified"),
+    ("umlp-equflash-oam", "equflash", "OAM; reference unverified"),
+):
+    PROFILES[_name] = {"kind": "shared_umlp", "adapter": _adapter, "system": "bulk", "reference": _reference,
+        "evidence": "explicit shared uMLPs registry and installed material checkpoint; interface domain not established"}
 
 
 def profile_for(config):
@@ -56,6 +66,8 @@ def profile_for(config):
         profile = deepcopy(PROFILES[name])
         if profile["kind"] != config["kind"] or (profile.get("head") and profile["head"] != config.get("head")):
             raise ValueError("模型种类／head 与适用域声明不匹配。")
+        if profile.get("adapter") and profile["adapter"] != config.get("adapter"):
+            raise ValueError("共享模型 adapter 与适用域声明不匹配。")
         return profile
     profile = config.get("applicability")
     if profile is None:
@@ -157,12 +169,22 @@ def route_options(run, settings, *, injected=False, log=None):
     primary_reference = None
     for config in settings.models:
         reasons = applicability_reasons(config, context) if context else ["没有可计算的候选结构。"]
+        if not config.get("enabled", True):
+            reasons.insert(0, "已停用：" + config["disabled_reason"])
         path = Path(config["path"]).expanduser()
-        present = path.is_file()
+        present = checkpoint_present(config)
         if not present:
             reasons.append("本地权重缺失。")
         if config.get("python") and not Path(config["python"]).is_file():
             reasons.append("模型专用解释器缺失。")
+        source_hash = None
+        if config.get("kind") == "shared_umlp":
+            try:
+                source_hash = adapter_digest(config["adapter_root"])
+                if config.get("expected_adapter_sha256") and source_hash != config["expected_adapter_sha256"]:
+                    reasons.append("共享适配器源码散列与注册记录不同。")
+            except (OSError, ValueError):
+                reasons.append("共享适配器目录缺失或不完整。")
         actual_hash = checkpoint_digest(path) if present and not reasons else None
         if actual_hash and config.get("expected_sha256") and actual_hash != config["expected_sha256"]:
             reasons.append("权重散列与注册记录不同。")
@@ -171,7 +193,7 @@ def route_options(run, settings, *, injected=False, log=None):
         correction = {"functional": dispersion["functional"], "damping": dispersion.get("damping", "d3bj"),
             "three_body": dispersion.get("three_body", False)} if dispersion else None
         reference_signature = (reference, json.dumps(correction, sort_keys=True))
-        key = (actual_hash, config.get("head"), config.get("task"), reference_signature[1])
+        key = (actual_hash, config.get("head"), config.get("task"), config.get("adapter"), reference_signature[1])
         if not reasons and key in seen:
             reasons.append("与已选模型使用相同权重、head 和色散设置，不重复计算。")
         if not reasons and primary_reference is not None and reference_signature != primary_reference:
@@ -182,19 +204,38 @@ def route_options(run, settings, *, injected=False, log=None):
             primary_reference = reference_signature
         decision = {"name": config.get("name", path.name), "kind": config["kind"], "path": str(path),
             "profile": config.get("profile"), "reference": reference,
-            "head_or_task": config.get("head") or config.get("task"), "dispersion": correction,
+            "head_or_task": config.get("head") or config.get("task") or config.get("adapter"), "dispersion": correction,
+            "adapter_sha256": source_hash,
             "file_present": present, "load_verified_this_run": False,
             "decision": "excluded" if reasons else "primary" if len(selected) == 1 else "reviewer",
             "reasons": reasons or ["符合已声明的保守适用域；本轮仍为探索性模型筛选。"],
             "checkpoint_sha256": actual_hash}
         decisions.append(decision)
-        if log:
-            log(f"模型分流：{decision['name']} → " + {"excluded": "跳过", "primary": "主筛选", "reviewer": "独立复核"}[decision["decision"]]
-                + "；" + "；".join(decision["reasons"]))
     report = {"version": VERSION, "input": context, "decisions": decisions,
         "requested_count": len(settings.models), "selected_count": len(selected),
         "fallback": "geometry_only" if not selected else None, "accuracy_validated": False}
+    if log:
+        for message in routing_messages(report):
+            log(message)
     return replace(settings, models=tuple(selected)), report
+
+
+def routing_messages(report):
+    """Bound default verbosity when a shared catalog has many excluded models."""
+    decisions = report.get("decisions", [])
+    if not decisions:
+        return []
+    labels = {"excluded": "跳过", "primary": "主筛选", "reviewer": "独立复核"}
+    def describe(item):
+        return f"模型分流：{item['name']} → {labels[item['decision']]}；" + "；".join(item["reasons"])
+    if len(decisions) <= 8:
+        return [describe(item) for item in decisions]
+    excluded = [item for item in decisions if item["decision"] == "excluded"]
+    messages = [f"模型分流：注册 {len(decisions)} 个，适用 {len(decisions)-len(excluded)} 个，跳过 {len(excluded)} 个。"]
+    messages.extend(describe(item) for item in decisions if item["decision"] != "excluded")
+    for reasons, count in Counter("；".join(item["reasons"]) for item in excluded).items():
+        messages.append(f"跳过 {count} 个模型：{reasons}")
+    return messages
 
 
 def attach_routing(result, report):

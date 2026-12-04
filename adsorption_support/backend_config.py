@@ -108,23 +108,36 @@ class BackendOptions:
         if result.models and not result.postprocess:
             raise ValueError("模型预弛豫需要启用 SOAP 与后处理。")
         for model in result.models:
-            known = {"kind", "path", "python", "head", "task", "device", "dtype", "threads", "timeout", "name", "scope", "energy_quantity", "dispersion", "profile", "applicability", "expected_sha256", "checkpoint_version"}
+            known = {"kind", "path", "python", "head", "task", "device", "dtype", "threads", "timeout", "name", "scope", "energy_quantity", "dispersion", "profile", "applicability", "expected_sha256", "checkpoint_version", "adapter", "adapter_root", "expected_adapter_sha256", "enabled", "disabled_reason"}
             if set(model) - known:
                 raise ValueError(f"未知模型配置字段：{sorted(set(model) - known)}")
-            if model.get("kind") not in {"mace", "uma", "chgnet", "nep", "deepmd"}:
-                raise ValueError("模型 kind 必须是 mace / uma / chgnet / nep / deepmd。")
+            if model.get("kind") not in {"mace", "uma", "chgnet", "nep", "deepmd", "shared_umlp"}:
+                raise ValueError("模型 kind 必须是 mace / uma / chgnet / nep / deepmd / shared_umlp。")
             if not model.get("path"):
                 raise ValueError("模型必须指定本地 path。")
+            if not isinstance(model.get("enabled", True), bool):
+                raise ValueError("模型 enabled 必须为布尔值。")
+            if model.get("enabled") is False and (not isinstance(model.get("disabled_reason"), str) or not model["disabled_reason"].strip()):
+                raise ValueError("停用模型需要明确 disabled_reason。")
+            if model.get("disabled_reason") is not None and model.get("enabled", True):
+                raise ValueError("disabled_reason 仅用于明确停用的模型。")
             from .model_routing import profile_for
             profile_for(model)
             if "checkpoint_version" in model and (model["kind"] != "chgnet" or model["checkpoint_version"] not in {"0.2.0", "0.3.0", "r2scan"}):
                 raise ValueError("checkpoint_version 仅用于 CHGNet 0.2.0 / 0.3.0 / r2scan 的显式兼容设置。")
-            checksum = model.get("expected_sha256")
-            if checksum is not None and (not isinstance(checksum, str) or len(checksum) != 64
-                    or any(c not in "0123456789abcdef" for c in checksum)):
-                raise ValueError("expected_sha256 必须是小写 SHA256 散列。")
-            if model["kind"] in {"nep", "deepmd"} and model.get("device", "cpu") != "cpu":
-                raise ValueError("NEP／DeepMD 适配器使用 CPU，不调用登录节点 GPU。")
+            for field_name in ("expected_sha256", "expected_adapter_sha256"):
+                checksum = model.get(field_name)
+                if checksum is not None and (not isinstance(checksum, str) or len(checksum) != 64
+                        or any(c not in "0123456789abcdef" for c in checksum)):
+                    raise ValueError(f"{field_name} 必须是小写 SHA256 散列。")
+            if model["kind"] in {"nep", "deepmd", "shared_umlp"} and model.get("device", "cpu") != "cpu":
+                raise ValueError("NEP／DeepMD／共享 uMLPs 适配器使用 CPU，不调用登录节点 GPU。")
+            if model["kind"] == "shared_umlp":
+                from .shared_models import ADAPTERS
+                if model.get("adapter") not in ADAPTERS or not model.get("adapter_root"):
+                    raise ValueError("shared_umlp 需要明确的 adapter 别名及本地 adapter_root。")
+            elif any(key in model for key in ("adapter", "adapter_root", "expected_adapter_sha256")):
+                raise ValueError("共享适配器字段仅用于 shared_umlp。")
             if model.get("device", "cpu") not in {"cpu", "mps", "cuda"}:
                 raise ValueError("模型 device 必须为 cpu / mps / cuda。")
             if model.get("dtype", "float64") not in {"float64", "float32"}:
@@ -153,7 +166,7 @@ def load_backend_config(path):
             value = Path(data[name]).expanduser()
             data[name] = str(value if value.is_absolute() else path.parent / value)
     for model in data.get("models", []):
-        for name in ("path", "python"):
+        for name in ("path", "python", "adapter_root"):
             if model.get(name):
                 value = Path(model[name]).expanduser()
                 # Keep venv Python symlinks intact; resolving those can bypass

@@ -1,6 +1,6 @@
 # 模型适用域与输入分流（3.9）
 
-`model-applicability-1.0` 在全库单点、代表预优化和旧预弛豫流程之前逐模型检查用途。程序仍是独立离线应用，不调用 Chem Compute，也不自动下载模型。管理员公共目录只读，各模型保留自己的兼容 Python 环境。
+`model-applicability-1.1` 在全库单点、代表预优化和旧预弛豫流程之前逐模型检查用途。程序仍是独立离线应用，不调用 Chem Compute，也不自动下载模型。管理员公共目录只读，各模型保留自己的兼容 Python 环境。
 
 ## 执行规则
 
@@ -10,6 +10,7 @@
 4. 按配置顺序取首个匹配模型作主筛选；其余匹配且参考方法相同的模型可复核。不同参考方法不混入同一轮能量筛选。相同权重、head/task 和色散设置合并，避免重复计算。
 5. 无匹配模型时完成几何／SOAP 选样，保持全部原始结构。模型加载或推理失败仍记录实际错误，不把运行失败伪装成适用域排除。
 6. ASE 适配器在每次计算之前再次检查实际元素、角色和电子态，避免其他调用路径绕开入口检查。续接记录包含分流代码与模型运行库版本的散列；代码或模型变化拒绝复用。
+7. 已定位但运行兼容性未通过的权重可以保留登记，明确设 `enabled=false` 与 `disabled_reason`。分流和计算器入口均拒绝调用。共享 MatGL 目录的三份模型文件联合散列，共享 uMLPs 注册表／后端／vendor 源码另行绑定散列。超过八个模型时，默认日志按跳过原因合并；完整逐模型决定仍保留在 `backend.json`。
 
 结果 `backend.json` 中的 `model_routing` 记录注册数、适用数、输入身份，以及每个模型的 `primary/reviewer/excluded` 决定、中文原因、文件存在状态、本轮加载状态和权重散列。终端 `summary` 与桌面结果摘要读取同一记录。软件测试注入的非物理计算器另记 `test_injection`，不作为真实模型验证。
 
@@ -24,6 +25,8 @@
 | `chgnet-r2scan` | r2SCAN 材料势；跳过吸附界面。 |
 | `nep89-unqualified` | 已发现 NEP89 权重，界面用途与参考方法未核实；不自动参与吸附排序。 |
 | `deepmd-water` | CP2K 随附的水示例势；不用于金属吸附界面。 |
+| `deepmd-dpa31-omat` | DPA-3.1-3M 的明确 `Omat24` head；登记为材料用途。 |
+| `umlp-*` | 已核实的共享 TECE/TACE、Nequix-MP-PFT、Prophet-OAME、M3GNet-MatPES、DPA-MPtrj/OAM、EquFlash-OAM 材料权重；绑定精确 adapter，默认不扩大到有机分子／金属吸附界面。 |
 
 因此 **Ag＋吡啶目前不会因 Ag/C/H/N 元素齐全而自动启用这些模型**。吡啶超出内置表面配置的保守分子清单；程序给出几何多样性候选，而不是宣称存在可靠模型能量排序。
 
@@ -64,6 +67,7 @@
 | `chgnet` | `CHGNet.from_file(path)` → `CHGNetCalculator(model=...)` | 不调用默认模型加载器；使用实际参数 dtype。旧 0.2.0 需显式 `checkpoint_version="0.2.0"`，按官方加载器传入 `mlp_out_bias=True`；0.3.0／r2scan 也可显式声明版本。 |
 | `nep` | `calorine.calculators.CPUNEP(path)` | CPU 内存接口；只接收 NEP3/4 能量势，拒绝 dipole/polarizability 等性质模型。 |
 | `deepmd` | `deepmd.calculator.DP(model=path, head=...)` | 显式文件；具体 checkpoint 后端和运行库还需逐项实测。 |
+| `shared_umlp` | 明确的本地 uMLPs 注册表和 `build_calculator(model=..., model_path=...)` | 只调用 ASE 构造器，不执行其优化 CLI 或提交脚本。支持六个已核实别名，详见[共享接入](SHARED_MODELS.zh-CN.md)。 |
 
 可加载的接口不等于每套集群都有相应包。无权重的包、训练示例、测试夹具和同一势的多个拷贝不计成多个可用吸附模型。NequIP／Allegro 的 CP2K 水／硅示例没有自动转换或作为金属吸附模型接入。
 
