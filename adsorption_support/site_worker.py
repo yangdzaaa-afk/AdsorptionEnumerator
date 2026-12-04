@@ -72,6 +72,8 @@ def catkit_sites(request):
 
 
 def main():
+    from .text_protocol import configure_utf8_stdio
+    configure_utf8_stdio()
     try:
         request = json.load(sys.stdin)
         with contextlib.redirect_stdout(sys.stderr):

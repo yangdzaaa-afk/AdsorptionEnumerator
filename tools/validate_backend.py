@@ -99,7 +99,7 @@ def main(argv=None):
                                                        "budget_per_stratum": 2, "max_candidates": 3000,
                                                        "distance_scales": [1.], "free_orientations": 1})
                     info = result.get("backend", {})
-                    metadata = json.loads(Path(result["metadata"]).read_text())
+                    metadata = json.loads(Path(result["metadata"]).read_text(encoding="utf-8"))
                     row.update(status=info.get("status", result["stats"]["status"]),
                                stats=result["stats"], site_counts=metadata["site_counts"],
                                site_backends=metadata["site_backends"],

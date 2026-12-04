@@ -91,7 +91,7 @@ def test_co2_pipeline_counts_grouping_role_map_and_constraints(program, slab_inp
     parsed = Poscar.from_file(first_file, check_for_potcar=False)
     structure = parsed.structure
     # POSCAR species blocks are unique rather than the old repeated O C O.
-    species_line = first_file.read_text().splitlines()[5].split()
+    species_line = first_file.read_text(encoding="utf-8").splitlines()[5].split()
     assert len(species_line) == len(set(species_line))
     assert [structure[i].specie.symbol for i in adsorbate_indices] == ["O", "C", "O"]
     # Supercell construction may wrap existing atoms by lattice a/b. Their

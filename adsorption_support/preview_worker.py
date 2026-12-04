@@ -570,6 +570,8 @@ def _run(output_dir):
 
 
 def main(argv=None):
+    from .text_protocol import configure_utf8_stdio
+    configure_utf8_stdio()
     argv = list(sys.argv[1:] if argv is None else argv)
     if len(argv) != 1:
         print("usage: preview_worker.py OUTPUT_DIRECTORY", file=sys.stderr)

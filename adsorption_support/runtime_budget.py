@@ -26,20 +26,20 @@ def process_tree_usage(pid=None, proc=Path("/proc")):
         seen.add(current)
         path = proc / str(current)
         try:
-            raw = (path / "stat").read_text()
+            raw = (path / "stat").read_text(encoding="utf-8", errors="replace")
             fields = raw[raw.rfind(")") + 2:].split()
             rss += int(fields[21]) * os.sysconf("SC_PAGE_SIZE")
             ticks += int(fields[11]) + int(fields[12])
             for children in path.glob("task/*/children"):
                 try:
-                    pending.extend(int(value) for value in children.read_text().split())
+                    pending.extend(int(value) for value in children.read_text(encoding="utf-8").split())
                 except OSError:
                     continue
         except (OSError, ValueError, IndexError):
             continue
     available = None
     try:
-        values = dict(line.split(":", 1) for line in (proc / "meminfo").read_text().splitlines())
+        values = dict(line.split(":", 1) for line in (proc / "meminfo").read_text(encoding="utf-8").splitlines())
         available = int(values["MemAvailable"].split()[0]) * 1024
     except (OSError, ValueError, KeyError):
         pass
@@ -116,10 +116,19 @@ class RuntimeBudget:
                 "peak_observed_tree_rss_bytes": self.peak_rss, "wait_checks": self.wait_count}
 
     def available_cpu_budget(self):
+        getloadavg = getattr(os, "getloadavg", None)
+        if getloadavg is None:
+            return 1
+        try:
+            load = float(getloadavg()[0])
+        except (OSError, AttributeError, IndexError, TypeError, ValueError):
+            return 1
+        if not math.isfinite(load):
+            return 1
         total = len(self.cpu_pool) if self.cpu_pool else len(os.sched_getaffinity(0)) if hasattr(os, "sched_getaffinity") else os.cpu_count() or 1
         machine = os.cpu_count() or total
         own = self.snapshot()["cpu_percent_one_core"] / 100
-        external = max(0., os.getloadavg()[0] - own)
+        external = max(0., load - own)
         idle = max(1, int(machine - external - max(1, math.ceil(machine * .10))))
         return min(self.cpu_max, total, max(1, machine // 2), idle)
 
@@ -128,7 +137,7 @@ class RuntimeBudget:
         import fcntl
 
         self.directory.mkdir(parents=True, exist_ok=True)
-        with (self.directory / "heavy-task.lock").open("a+") as lock:
+        with (self.directory / "heavy-task.lock").open("a+", encoding="utf-8") as lock:
             while True:
                 if self.cancel.is_set():
                     raise InterruptedError("已取消排队；已有结果保留。")

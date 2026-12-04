@@ -56,7 +56,7 @@ def test_atomic_store_write_failure_keeps_old_json_and_removes_temporary(tmp_pat
             store.save_defaults({"seed": 2})
     assert store.path.read_bytes() == old
     assert list(tmp_path.iterdir()) == [store.path]
-    store.path.write_text("not JSON")
+    store.path.write_text("not JSON", encoding="utf-8")
     assert store.load()["store_error"]
 
 

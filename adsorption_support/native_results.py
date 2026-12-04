@@ -452,6 +452,8 @@ def create_results_window(output):
 
 
 def main(argv=None):
+    from .text_protocol import configure_utf8_stdio
+    configure_utf8_stdio()
     parser = argparse.ArgumentParser(description="集群原生三维构型勾选；关闭窗口返回终端")
     parser.add_argument("--output", required=True)
     args = parser.parse_args(argv)

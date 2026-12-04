@@ -77,7 +77,7 @@ def test_zero_valid_cli_returns_nonzero_and_records_all_work(program, tmp_path):
                         "--distance-scales", "1", "--off-symmetry", "0", "--free-orientations", "0",
                         "--budget-per-stratum", "1"])
     assert code == 3
-    data = json.loads(next((tmp_path / "out").glob("*/metadata.json")).read_text())
+    data = json.loads(next((tmp_path / "out").glob("*/metadata.json")).read_text(encoding="utf-8"))
     assert data["stats"]["status"] == "no_valid_candidates"
     assert data["stats"]["attempted"] == 10 * data["stats"]["sampled"]
     assert data["stats"]["repair_attempted"] == data["stats"]["repair_failed"] == 9 * data["stats"]["sampled"]

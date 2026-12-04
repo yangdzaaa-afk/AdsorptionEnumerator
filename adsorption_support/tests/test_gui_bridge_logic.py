@@ -40,7 +40,7 @@ def test_drop_uses_tcl_list_parsing_so_spaces_and_braces_are_preserved(tmp_path)
                           _can_accept_drop=lambda: True, notebook=Mock(), basic_tab="basic", status=Mock())
     path = tmp_path / "中文 目录" / "{原始} 表面"
     path.parent.mkdir()
-    path.write_text("POSCAR content checked by background preflight")
+    path.write_text("POSCAR content checked by background preflight", encoding="utf-8")
     app.root.tk.splitlist.return_value = (str(path),)
     event = SimpleNamespace(data="Tcl list encoded by the native drop provider")
     assert gui.AdsorptionApp._drop_files(app, event) == "copy"

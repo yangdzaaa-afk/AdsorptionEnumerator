@@ -70,7 +70,7 @@ def test_export_and_view_agree_preserve_source_and_reopen_contact_images(tmp_pat
     source = tmp_path / "source"
     source.mkdir()
     Poscar(structure).write_file(source / record["file"])
-    (source / "metadata.json").write_text(json.dumps(metadata))
+    (source / "metadata.json").write_text(json.dumps(metadata), encoding="utf-8")
     before = (source / record["file"]).read_bytes()
     scene = build_scene(source / record["file"], source / "metadata.json", candidate=record, center_adsorbate=True)
     exported = export_selected(source, [record], tmp_path / "exports", layout="directories")
@@ -124,7 +124,7 @@ def test_curation_of_exported_candidates_recovers_common_substrate(tmp_path, cas
     near = structure.copy()
     near.translate_sites([3, 4], [.01, 0, 0], frac_coords=False, to_unit_cell=False)
     Poscar(near).write_file(source/second["file"])
-    (source/"metadata.json").write_text(json.dumps(metadata))
+    (source/"metadata.json").write_text(json.dumps(metadata), encoding="utf-8")
     exported = export_selected(source, [first, second], tmp_path/"exports")
     selected = curate_run(exported["output"], tolerance=.1, output=tmp_path/"curated", log=lambda _:None)
     assert len(selected["files"]) == 1

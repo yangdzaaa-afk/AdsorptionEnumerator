@@ -22,7 +22,7 @@ def settings(tmp_path):
 def test_pairs_are_full_product_with_identifiable_names_and_no_input_mutation(tmp_path):
     source = settings(tmp_path)
     other = tmp_path / "Second POSCAR"
-    other.write_text("input")
+    other.write_text("input", encoding="utf-8")
     before = deepcopy(source)
     pairs = make_pairs("CO2\n\nname:CO\n", f"{source['poscar']}\n{other}", source)
     assert [(item["poscar"], item["adsorbate"]) for item in pairs] == [

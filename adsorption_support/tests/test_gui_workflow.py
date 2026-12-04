@@ -61,7 +61,7 @@ def test_model_views_keep_original_and_endpoint_checks_and_actual_preview_path(u
     from adsorption_support.tests.test_gui_real_flow import wait_for
     wait_for(ui_root, lambda: not app._selection_busy)
     selection = next((tmp_path / "export").glob("*/selection.json"))
-    exported = json.loads(selection.read_text())
+    exported = json.loads(selection.read_text(encoding="utf-8"))
     assert {r["structure_state"] for r in exported["candidates"]} == {"original", "pre_relaxed"}
     for item in exported["candidates"]:
         assert (selection.parent / item["file"]).read_bytes() == (root / item["source_file"]).read_bytes()

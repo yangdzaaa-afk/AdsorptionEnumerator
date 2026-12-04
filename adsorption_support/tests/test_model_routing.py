@@ -16,6 +16,11 @@ from adsorption_support.result_selection import load_run
 from adsorption_support.tests.test_single_point import geometric_run
 
 
+@pytest.fixture
+def requires_real_soap():
+    pytest.importorskip("dscribe", reason="真实 SOAP fallback 集成测试需要 requirements-backend.txt")
+
+
 def model(path="unused"):
     return {"kind": "mace", "path": str(path), "head": "oc20_usemppbe", "profile": "mace-mh1-oc20-pbe"}
 
@@ -100,6 +105,7 @@ def test_per_model_routing_excludes_duplicates_checks_hashes_and_references(tmp_
 
 
 @pytest.mark.parametrize("mode", ["single_point", "screen_relax", "relax"])
+@pytest.mark.usefixtures("requires_real_soap")
 def test_no_applicable_model_preserves_sources_and_publishes_chinese_fallback(tmp_path, monkeypatch, mode):
     result = geometric_run(tmp_path / "source")
     original = {p: Path(p).read_bytes() for p in result["files"]}
@@ -115,7 +121,7 @@ def test_no_applicable_model_preserves_sources_and_publishes_chinese_fallback(tm
     assert any("ML 已跳过" in message for message in messages)
     assert not any("没有本地模型配置" in message for message in messages)
     assert original == {p: Path(p).read_bytes() for p in result["files"]}
-    saved = json.loads(Path(record["manifest"]).read_text())
+    saved = json.loads(Path(record["manifest"]).read_text(encoding="utf-8"))
     assert saved["model_routing"] == record["model_routing"]
     reopened, rows, _ = load_run(result["output"])
     assert "本体系无匹配模型" in "\n".join(screening_summary(reopened, rows))
@@ -131,6 +137,7 @@ def test_calculator_rechecks_actual_input_before_any_evaluate_request():
         calculator.calculate(Atoms("AgCO", cell=[8, 8, 20], pbc=True))
 
 
+@pytest.mark.usefixtures("requires_real_soap")
 def test_reselection_rejects_replaced_weights_even_without_expected_checksum(tmp_path, monkeypatch):
     from contextlib import contextmanager
     from adsorption_support.model_routing import checkpoint_digest

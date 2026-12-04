@@ -17,8 +17,8 @@ from adsorption_support.shared_models import build_shared
 def shared(tmp_path):
     root = tmp_path / "shared-code"
     (root / "umlp/backends").mkdir(parents=True)
-    (root / "umlp/registry.py").write_text("# explicitly configured test adapter\n")
-    (root / "umlp/backends/base.py").write_text("# test backend\n")
+    (root / "umlp/registry.py").write_text("# explicitly configured test adapter\n", encoding="utf-8")
+    (root / "umlp/backends/base.py").write_text("# test backend\n", encoding="utf-8")
     weight = tmp_path / "explicit.pt"
     weight.write_bytes(b"not a scientific checkpoint")
     return {"kind": "shared_umlp", "adapter": "tece", "adapter_root": str(root),
@@ -63,13 +63,13 @@ def test_shared_builder_uses_only_given_weight_cpu_and_safe_backend_flags(shared
 
 def test_shared_adapter_hash_detects_modified_registry_and_vendor_code(shared, monkeypatch):
     config = {**shared, "expected_adapter_sha256": adapter_digest(shared["adapter_root"])}
-    (Path(shared["adapter_root"]) / "umlp/registry.py").write_text("# changed upstream code\n")
+    (Path(shared["adapter_root"]) / "umlp/registry.py").write_text("# changed upstream code\n", encoding="utf-8")
     with pytest.raises(ValueError, match="源码已改变"):
         build_shared(config)
     before = adapter_digest(shared["adapter_root"])
     vendor = Path(shared["adapter_root"]) / "vendor-prophet/prophet"
     vendor.mkdir(parents=True)
-    (vendor / "calculator.py").write_text("# explicit vendor implementation\n")
+    (vendor / "calculator.py").write_text("# explicit vendor implementation\n", encoding="utf-8")
     assert adapter_digest(shared["adapter_root"]) != before
 
 
@@ -114,6 +114,6 @@ def test_shared_configuration_paths_profiles_and_checksums(shared, tmp_path):
         BackendOptions.from_dict({"models": [{**config, "expected_adapter_sha256": "wrong"}]})
     file = tmp_path / "backend.json"
     config.update(adapter_root="shared-code", path="explicit.pt")
-    file.write_text(json.dumps({"models": [config]}))
+    file.write_text(json.dumps({"models": [config]}), encoding="utf-8")
     restored = load_backend_config(file)
     assert restored.models[0]["adapter_root"] == str(tmp_path / "shared-code")

@@ -11,6 +11,8 @@ from pymatgen.core import Lattice
 from pymatgen.symmetry.analyzer import SpacegroupAnalyzer
 from scipy.optimize import linear_sum_assignment
 
+from .contact_distances import resolve_distance_policy
+
 
 @dataclass
 class SamplingOptions:
@@ -54,10 +56,7 @@ class SamplingOptions:
     @classmethod
     def from_dict(cls, data=None, height=2.0):
         values = dict(data or {})
-        # Old serialized configurations always contain their distance scales.
-        # Replaying them must not silently select the new radius channel.
-        if "distance_scales" in values and "distance_policy" not in values:
-            values["distance_policy"] = "legacy"
+        values["distance_policy"] = resolve_distance_policy(values)
         if values.get("heights") is None:
             values["heights"] = (height,)
         result = cls(**values)

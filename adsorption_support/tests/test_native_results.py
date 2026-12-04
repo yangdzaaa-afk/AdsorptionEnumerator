@@ -39,7 +39,7 @@ def make_native_run(root):
         writer.writeheader()
         writer.writerows(rows)
     (root / "metadata.json").write_text(json.dumps({"stats": {"accepted": 3, "status": "completed"},
-        "adsorbate_poscar_indices": [3], "substrate_poscar_indices": [1, 2], "adsorbate_bonds": []}))
+        "adsorbate_poscar_indices": [3], "substrate_poscar_indices": [1, 2], "adsorbate_bonds": []}), encoding="utf-8")
     return root
 
 
@@ -209,7 +209,7 @@ def test_native_group_view_expands_members_and_keeps_recommendation_explanation(
             'recommended':[{'candidate_id':i,'state':'original_scored','file':f'../candidate_{i}.vasp',
                 'selection_reason':'group_low_energy_diversity','selection_tier':'primary',
                 'similarity_group_id':f'G{i}','selection_explanation':'本组最低能量代表。'} for i in (1,3)]}
-    (directory/'backend.json').write_text(json.dumps(record))
+    (directory/'backend.json').write_text(json.dumps(record), encoding="utf-8")
     window=create_results_window(root)
     window.show()
     window.initialize()

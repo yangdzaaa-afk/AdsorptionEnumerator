@@ -136,6 +136,8 @@ def load_model(config):
 
 
 def main():
+    from .text_protocol import configure_utf8_stdio
+    configure_utf8_stdio()
     # No model convenience downloader is invoked. Enforce that invariant at
     # the OS-network entry points as well as the explicit local-path contract.
     socket.create_connection = _deny_network

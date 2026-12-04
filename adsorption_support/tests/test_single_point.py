@@ -22,6 +22,12 @@ from adsorption_support.single_point import reselect_result
 ROOT = Path(__file__).resolve().parents[2]
 
 
+@pytest.fixture
+def requires_real_soap():
+    # Injecting an energy calculator does not inject a SOAP implementation.
+    pytest.importorskip("dscribe", reason="真实 SOAP 集成测试需要 requirements-backend.txt")
+
+
 @pytest.fixture(autouse=True)
 def independent_mechanics_routing(monkeypatch):
     # These tests intentionally reuse nonphysical injected scores with no
@@ -126,7 +132,7 @@ def test_cancel_preserves_partial_score_ledger_and_originals(tmp_path):
     assert record['counts']['model_single_point_successes'] == 1
     assert not record['recommended']
     saved = Path(record['manifest']).parent / record['score_ledger']
-    assert len(saved.read_text().splitlines()) == 1
+    assert len(saved.read_text(encoding="utf-8").splitlines()) == 1
     assert all(Path(path).is_file() for path in result['files'])
 
 
@@ -144,6 +150,7 @@ def test_failed_model_scores_are_never_recommended(tmp_path):
     assert record['counts']['model_energy_force_evaluations'] == 0
 
 
+@pytest.mark.usefixtures("requires_real_soap")
 def test_round_specific_energies_do_not_mix(tmp_path):
     result = geometric_run(tmp_path / 'source')
     first = refine_result(result['output'], options(), calculator_factory=model_factory)
@@ -166,6 +173,7 @@ def test_round_specific_energies_do_not_mix(tmp_path):
         assert row['model_energy_eV'] == pytest.approx(before[str(row['candidate_id'])] + 100)
 
 
+@pytest.mark.usefixtures("requires_real_soap")
 def test_secondary_failure_is_recorded_without_mislabeling_primary_scores(tmp_path):
     result = geometric_run(tmp_path / 'source')
     settings = options()
@@ -192,6 +200,7 @@ def test_single_point_mode_validation_and_legacy_default():
         BackendOptions.from_dict({'model_mode': 'unknown'})
 
 
+@pytest.mark.usefixtures("requires_real_soap")
 def test_no_model_stays_geometry_only_even_with_single_point_mode(tmp_path):
     result = geometric_run(tmp_path / 'source')
     record = refine_result(result['output'], {**options(), 'models': []})
@@ -218,6 +227,7 @@ def test_energy_not_generation_id_drives_minimum_with_diverse_coverage():
     assert json.dumps(plan)
 
 
+@pytest.mark.usefixtures("requires_real_soap")
 def test_reselection_checks_all_source_hashes_and_never_loads_model(tmp_path, monkeypatch):
     result = geometric_run(tmp_path/'source')
     original = refine_result(result['output'], options(), calculator_factory=model_factory)
@@ -247,20 +257,22 @@ def test_reselection_checks_all_source_hashes_and_never_loads_model(tmp_path, mo
     assert browser.visible() and all(row['similarity_group_id']==recommended[0]['similarity_group_id'] for row in browser.visible())
 
 
+@pytest.mark.usefixtures("requires_real_soap")
 def test_reselection_refuses_changed_inputs_and_keeps_active_round(tmp_path):
     result = geometric_run(tmp_path/'source')
     old = refine_result(result['output'], options(), calculator_factory=model_factory)
     root = Path(result['output'])
-    metadata = json.loads((root/'metadata.json').read_text())
+    metadata = json.loads((root/'metadata.json').read_text(encoding="utf-8"))
     path = Path(result['files'][0])
-    path.write_text(path.read_text()+'\n')
+    path.write_text(path.read_text(encoding="utf-8")+'\n', encoding="utf-8")
     record = reselect_result(root)
     assert record['status'] == 'failed' and '拒绝复用' in record['error']
     assert record['counts']['model_energy_force_evaluations'] == 0
-    assert json.loads((root/'metadata.json').read_text())['backend_refinement'] == metadata['backend_refinement']
+    assert json.loads((root/'metadata.json').read_text(encoding="utf-8"))['backend_refinement'] == metadata['backend_refinement']
     assert Path(old['manifest']).is_file()
 
 
+@pytest.mark.usefixtures("requires_real_soap")
 def test_reselection_rejects_different_model_configuration(tmp_path):
     result = geometric_run(tmp_path/'source')
     refine_result(result['output'], options(), calculator_factory=model_factory)
@@ -270,16 +282,17 @@ def test_reselection_rejects_different_model_configuration(tmp_path):
         reselect_result(result['output'], changed)
 
 
+@pytest.mark.usefixtures("requires_real_soap")
 def test_reselection_rejects_ledger_coordinate_drift_without_replacing_active_round(tmp_path):
     result=geometric_run(tmp_path/'source')
     refine_result(result['output'],options(),calculator_factory=model_factory)
     root=Path(result['output'])
-    metadata=json.loads((root/'metadata.json').read_text())
+    metadata=json.loads((root/'metadata.json').read_text(encoding="utf-8"))
     ledger=root/'candidate_ledger.jsonl'
-    records=[json.loads(line) for line in ledger.read_text().splitlines()]
+    records=[json.loads(line) for line in ledger.read_text(encoding="utf-8").splitlines()]
     candidate=next(row for row in records if row.get('file') and row.get('reason') is None)
     candidate['coords'][0][2]+=.2
-    ledger.write_text(''.join(json.dumps(row)+'\n' for row in records))
+    ledger.write_text(''.join(json.dumps(row)+'\n' for row in records), encoding="utf-8")
     record=reselect_result(root)
     assert record['status']=='failed' and '台账坐标' in record['error']
-    assert json.loads((root/'metadata.json').read_text())['backend_refinement']==metadata['backend_refinement']
+    assert json.loads((root/'metadata.json').read_text(encoding="utf-8"))['backend_refinement']==metadata['backend_refinement']

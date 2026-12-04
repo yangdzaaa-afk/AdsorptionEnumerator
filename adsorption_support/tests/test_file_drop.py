@@ -22,13 +22,13 @@ def file_list(tcl, *paths):
 @pytest.mark.parametrize("name", ["POSCAR", "CONTCAR", "表面结构", "{原始} 表面.vasp", "有 空格[1];$特殊结构"])
 def test_drop_decodes_exact_single_filename(tcl, tmp_path, name):
     path = tmp_path / name
-    path.write_text("structure")
+    path.write_text("structure", encoding="utf-8")
     assert dropped_file(tcl, file_list(tcl, path)) == path.resolve()
 
 
 def test_local_file_url_is_decoded_once(tcl, tmp_path):
     path = tmp_path / "中文 空格 %20 结构"
-    path.write_text("structure")
+    path.write_text("structure", encoding="utf-8")
     assert dropped_file(tcl, file_list(tcl, path.as_uri())) == path.resolve()
 
 
@@ -54,7 +54,7 @@ def test_failed_drop_does_not_replace_existing_input(tcl, tmp_path):
 
 def test_surface_target_uses_content_independently_of_extension(tcl, tmp_path):
     path = tmp_path / "surface.xyz"
-    path.write_text("valid POSCAR may have a custom extension")
+    path.write_text("valid POSCAR may have a custom extension", encoding="utf-8")
     app = SimpleNamespace(root=SimpleNamespace(tk=tcl), _can_accept_drop=lambda: True,
                           values={"poscar": Mock(), "adsorbate": Mock()}, status=Mock(),
                           notebook=Mock(), basic_tab="basic")

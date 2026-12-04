@@ -216,12 +216,12 @@ def test_small_pipeline_persists_policy_contact_plans_and_replay_tokens(tmp_path
                                        "max_denticity": 1, "binding_kinds": ["single", "free"],
                                        "azimuths": [0.], "tilts": [0.], "rolls": [0.], "off_symmetry": 0,
                                        "free_orientations": 1, "budget_per_stratum": 1, "max_candidates": 500})
-    metadata = json.loads(Path(result["metadata"]).read_text())
+    metadata = json.loads(Path(result["metadata"]).read_text(encoding="utf-8"))
     assert result["files"]
     assert metadata["contact_distance_policy"]["policy"] == "auto"
-    assert metadata["contact_distance_policy"]["version"] == "contact-distance-2.0"
-    assert metadata["scientific_defaults_version"] != "periodic-contact-3.4.0"
-    ledger = [json.loads(line) for line in Path(metadata["candidate_ledger"]).read_text().splitlines()]
+    assert metadata["contact_distance_policy"]["version"] == "contact-distance-2.1"
+    assert metadata["scientific_defaults_version"] == "periodic-contact-distance-3.9.2"
+    ledger = [json.loads(line) for line in Path(metadata["candidate_ledger"]).read_text(encoding="utf-8").splitlines()]
     contacts = [edge for row in ledger for edge in row["expected_contacts"]]
     assert contacts and all(edge["distance_prior"]["policy"] == "auto" for edge in contacts)
     assert any(row.get("distance_plan", {}).get("policy") == "auto" for row in ledger if row.get("distance_plan"))
@@ -255,12 +255,12 @@ def test_auto_distance_real_surface_molecule_matrix_roundtrips_without_extra_sca
                                        "max_denticity": denticity, "binding_kinds": kinds,
                                        "azimuths": [0.], "tilts": [0.], "rolls": [0.], "off_symmetry": 0,
                                        "free_orientations": 1, "budget_per_stratum": 1, "max_candidates": 5000})
-    metadata = json.loads(Path(result["metadata"]).read_text())
+    metadata = json.loads(Path(result["metadata"]).read_text(encoding="utf-8"))
     assert result["files"], f"no retained initial poses for {surface_name}/{smiles}: {result['stats']}"
-    assert metadata["contact_distance_policy"]["version"] == "contact-distance-2.0"
+    assert metadata["contact_distance_policy"]["version"] == "contact-distance-2.1"
     assert metadata["sampling"]["distance_policy"] == "auto"
     assert metadata["sampling"]["distance_scales"] == scales
-    ledger = [json.loads(line) for line in Path(metadata["candidate_ledger"]).read_text().splitlines()]
+    ledger = [json.loads(line) for line in Path(metadata["candidate_ledger"]).read_text(encoding="utf-8").splitlines()]
     assert {row["distance_scale"] for row in ledger} == set(scales)
     assert all(np.isfinite(row["coords"]).all() for row in ledger)
     for row in ledger:

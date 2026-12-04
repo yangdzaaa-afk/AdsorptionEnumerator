@@ -58,14 +58,14 @@ def test_deepmd_uses_given_checkpoint_head_and_type_map(runtime, monkeypatch):
 
 @pytest.mark.parametrize("header", ["nep4_dipole 1 H", "nep4_polarizability 1 H", "nep4 2 H"])
 def test_nep_rejects_property_models_and_malformed_element_lists(runtime, monkeypatch, header):
-    runtime.write_text(header+"\n")
+    runtime.write_text(header+"\n", encoding="utf-8")
     monkeypatch.setitem(sys.modules, "calorine.calculators", SimpleNamespace(CPUNEP=lambda path: pytest.fail("not an energy model")))
     with pytest.raises(ValueError, match="NEP energy"):
         load_model({"kind": "nep", "path": str(runtime)})
 
 
 def test_nep_energy_file_is_loaded_explicitly_without_torch_tuning(runtime, monkeypatch):
-    runtime.write_text("nep4_zbl 2 H Ag\n")
+    runtime.write_text("nep4_zbl 2 H Ag\n", encoding="utf-8")
     monkeypatch.setitem(sys.modules, "calorine.calculators", SimpleNamespace(CPUNEP=lambda path: path))
     calculator, info = load_model({"kind": "nep", "path": str(runtime)})
     assert calculator == str(runtime) and info["atomic_numbers"] == [1, 47]

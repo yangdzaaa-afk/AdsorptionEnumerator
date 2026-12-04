@@ -7,7 +7,6 @@ when all inputs, model weights and scientific settings still match.
 from dataclasses import replace
 from datetime import datetime, timezone
 import hashlib
-import importlib.metadata
 import json
 import math
 from pathlib import Path
@@ -27,6 +26,7 @@ from .endpoint_review import VERSION as REVIEW_VERSION, review_endpoint
 from .energy import compare_model_rankings, pre_relax
 from .equivalence import graph_permutations
 from .models import LocalModelCalculator
+from .provenance import package_versions
 from .runtime_budget import current_budget, resource_limited
 from .selection_groups import grouped_plan, pose_summary
 from .single_point import accepted_rows, safe_source, scoring_atoms, screen_single_points
@@ -62,13 +62,13 @@ def input_identity(run, metadata, settings, injected=False):
                     "print(json.dumps({d.metadata['Name']:d.version for d in m.distributions() "
                     "if d.metadata['Name'].lower() in names},sort_keys=True))")
             response = subprocess.run([model.get("python") or sys.executable, "-c", code],
-                                      capture_output=True, text=True, timeout=15, check=True)
+                                      capture_output=True, text=True, encoding="utf-8", timeout=15, check=True)
             runtimes.append(json.loads(response.stdout))
     if None in weights:
         raise ValueError("本地模型权重缺失，不能建立可复用的阶段记录。")
     implementation = {name: digest(Path(__file__).with_name(name + ".py")) for name in
                       ("staged_screening", "endpoint_review", "single_point", "selection_groups", "descriptors", "energy", "models", "model_worker", "model_routing", "model_artifacts", "shared_models", "nequix_io", "equflash_cpu")}
-    packages = {name: importlib.metadata.version(name) for name in ("numpy", "scipy", "ase", "dscribe", "rdkit")}
+    packages = package_versions(("numpy", "scipy", "ase", "dscribe", "rdkit"))
     data = {"version": VERSION, "review_version": REVIEW_VERSION, "settings": settings.as_dict(),
             "ledger_sha256": digest(ledger), "source_sha256": sources, "roles": roles, "model_sha256": weights,
             "implementation": implementation, "packages": packages, "model_runtimes": runtimes}

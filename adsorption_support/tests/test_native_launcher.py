@@ -32,7 +32,7 @@ def test_native_launch_keeps_virtualenv_path_and_x11_environment(tmp_path, monke
     acceleration = native_libs.parent / "acceleration"
     (acceleration / "lib").mkdir(parents=True)
     (acceleration / "lib/libOSMesa.so.8").touch()
-    (acceleration / "validated.json").write_text("{}")
+    (acceleration / "validated.json").write_text("{}", encoding="utf-8")
     monkeypatch.setattr(native_launcher, "ROOT", project)
     monkeypatch.setattr(native_launcher.sys, "platform", "linux")
     monkeypatch.setattr(native_launcher.socket, "create_connection", lambda *a, **kw: nullcontext())

@@ -45,7 +45,7 @@ class ReportingTests(unittest.TestCase):
             rejected = list(csv.DictReader(handle))
         self.assertEqual(len(rejected), 3)
         self.assertEqual(rejected[0]["reason"], "too close: 0.20 Å")
-        saved = json.loads(Path(paths["metadata"]).read_text())
+        saved = json.loads(Path(paths["metadata"]).read_text(encoding="utf-8"))
         self.assertEqual(saved["stats"]["attempted"], 4)
         self.assertEqual(saved["stats"]["accepted"], 1)
         self.assertEqual(saved["stats"]["collision"], 1)
@@ -60,7 +60,7 @@ class ReportingTests(unittest.TestCase):
         metadata = {"stats": {"attempted": 120, "accepted": 50, "status": "cancelled"}}
         with patch("adsorption_support.reporting._load_xlsxwriter", side_effect=ImportError("missing")):
             paths = write_reports(self.output, [], [], metadata)
-        saved = json.loads(Path(paths["metadata"]).read_text())
+        saved = json.loads(Path(paths["metadata"]).read_text(encoding="utf-8"))
         self.assertEqual(saved["stats"]["attempted"], 120)
         self.assertEqual(saved["stats"]["accepted"], 50)
         self.assertEqual(saved["stats"]["status"], "cancelled")
@@ -82,7 +82,7 @@ class ReportingTests(unittest.TestCase):
         def failing_export(writer, path, accepted, rejected, metadata, metadata_path):
             # These checks run inside the Excel writer: the core evidence
             # must already be readable before optional work starts.
-            saved = json.loads(metadata_path.read_text())
+            saved = json.loads(metadata_path.read_text(encoding="utf-8"))
             self.assertEqual(saved["stats"]["status"], "completed")
             self.assertEqual(saved["stats"]["accepted"], 1)
             self.assertIsNone(saved["reports"]["xlsx"])
@@ -95,7 +95,7 @@ class ReportingTests(unittest.TestCase):
              patch("adsorption_support.reporting._write_xlsx", side_effect=failing_export):
             paths = write_reports(self.output, rows, rejections, {"stats": {"status": "completed"}})
         self.assertIsNone(paths["xlsx"])
-        saved = json.loads(Path(paths["metadata"]).read_text())
+        saved = json.loads(Path(paths["metadata"]).read_text(encoding="utf-8"))
         self.assertIn("OSError: simulated workbook close failure", saved["report_error"])
         self.assertIn("retry_xlsx_export", saved["report_note"])
         self.assertFalse((self.output / "adsorption_report.xlsx").exists())
@@ -116,7 +116,7 @@ class ReportingTests(unittest.TestCase):
         self.assertEqual(Path(retried["xlsx"]).read_bytes(), b"complete workbook")
         self.assertEqual(candidate.read_bytes(), b"existing candidate coordinates")
         self.assertTrue(all(Path(paths[key]).read_bytes() == content for key, content in original_csv.items()))
-        saved = json.loads(Path(paths["metadata"]).read_text())
+        saved = json.loads(Path(paths["metadata"]).read_text(encoding="utf-8"))
         self.assertEqual(saved["reports"], retried)
         self.assertNotIn("report_error", saved)
         self.assertNotIn("report_note", saved)
@@ -154,7 +154,7 @@ class ReportingTests(unittest.TestCase):
             paths = retry_xlsx_export(self.output)
         self.assertIsNone(paths["xlsx"])
         self.assertEqual(workbook.read_bytes(), b"previous complete workbook")
-        saved = json.loads(Path(paths["metadata"]).read_text())
+        saved = json.loads(Path(paths["metadata"]).read_text(encoding="utf-8"))
         self.assertIn("RuntimeError: simulated serialization failure", saved["report_error"])
         self.assertFalse(list(self.output.glob(".adsorption-report-*")))
 
@@ -187,7 +187,7 @@ class ReportingTests(unittest.TestCase):
             for filename in archive.namelist():
                 if filename.endswith((".xml", ".rels")):
                     ET.fromstring(archive.read(filename))
-        saved = json.loads(Path(paths["metadata"]).read_text())
+        saved = json.loads(Path(paths["metadata"]).read_text(encoding="utf-8"))
         self.assertEqual(saved["reports"], paths)
 
     @unittest.skipUnless(importlib.util.find_spec("xlsxwriter"), "xlsxwriter not in this environment")
@@ -215,7 +215,7 @@ class ReportingTests(unittest.TestCase):
             self.assertEqual(cells["F2"].find("m:is/m:t", namespace).text, "=CO2")
             self.assertEqual(json.loads(cells["G2"].find("m:is/m:t", namespace).text),
                              [{"image": [-1, 0, 0]}])
-        metadata = json.loads(Path(paths["metadata"]).read_text())
+        metadata = json.loads(Path(paths["metadata"]).read_text(encoding="utf-8"))
         self.assertNotIn("report_error", metadata)
         self.assertEqual(metadata["stats"]["status"], "completed")
 

@@ -34,11 +34,11 @@ def add_round(root, name, *, status="completed", missing=False):
          "metrics": {"nearest_pair": {"molecule_index": 0, "surface_index": 1, "distance": 1.52}},
          "energy_eV": -10., "events": []}], "recommended": [
         {"candidate_id": 6, "file": "selected/0001/POSCAR", "state": "pre_relaxed", "selection_reason": "diversity"}]}
-    (directory / "backend.json").write_text(json.dumps(record))
-    metadata = json.loads((root / "metadata.json").read_text())
+    (directory / "backend.json").write_text(json.dumps(record), encoding="utf-8")
+    metadata = json.loads((root / "metadata.json").read_text(encoding="utf-8"))
     metadata.update(backend_refinement={"manifest": name + "/backend.json"},
                     adsorbate_poscar_indices=[37, 38, 39], substrate_poscar_indices=[1, 35])
-    (root / "metadata.json").write_text(json.dumps(metadata))
+    (root / "metadata.json").write_text(json.dumps(metadata), encoding="utf-8")
 
 
 def test_distinct_versions_active_recommendations_and_move(tmp_path):
@@ -81,7 +81,7 @@ def test_broken_optional_round_keeps_originals_and_explains_error(tmp_path):
     root, _ = make_run(tmp_path)
     directory = root / "refinement_broken"
     directory.mkdir()
-    (directory / "backend.json").write_text("{")
+    (directory / "backend.json").write_text("{", encoding="utf-8")
     result, rows, _ = load_run(root)
     assert len(rows) == 2 and result["catalog_warnings"]
 
@@ -107,25 +107,25 @@ def test_screening_summary_distinguishes_soap_request_failure_and_real_model_use
     root, _ = make_run(tmp_path)
     add_round(root, "refinement_one")
     path = root / "refinement_one/backend.json"
-    record = json.loads(path.read_text())
+    record = json.loads(path.read_text(encoding="utf-8"))
     record.update(models=[], counts={"model_relaxation_attempts": 0}, candidates=[])
     record["recommended"][0]["state"] = "original_diversity"
-    path.write_text(json.dumps(record))
+    path.write_text(json.dumps(record), encoding="utf-8")
     result, rows, _ = load_run(root)
     summary = "\n".join(screening_summary(result, rows))
     assert "推荐 1 个；候选库 2 个" in summary
     assert "ML 未启用" in summary and "未计算模型能量" in summary
     assert str(root / "refinement_one/selected") in summary
     record.update(status="failed", settings={"models": [{"kind": "mace"}]}, error="load failed")
-    path.write_text(json.dumps(record))
+    path.write_text(json.dumps(record), encoding="utf-8")
     result, rows, _ = load_run(root)
     assert "ML 请求未完成：load failed" in "\n".join(screening_summary(result, rows))
     record.update(models=[{"name": "test-model"}], counts={"model_energy_force_evaluations": 0})
-    path.write_text(json.dumps(record))
+    path.write_text(json.dumps(record), encoding="utf-8")
     result, rows, _ = load_run(root)
     assert "尚无有效 ML 评估" in "\n".join(screening_summary(result, rows))
     record.update(counts={"model_relaxation_attempts": 3, "model_energy_force_evaluations": 9, "numerical_converged": 2})
-    path.write_text(json.dumps(record))
+    path.write_text(json.dumps(record), encoding="utf-8")
     result, rows, _ = load_run(root)
     summary = "\n".join(screening_summary(result, rows))
     assert "成功能量/力计算 9 次" in summary and "数值收敛 2 个" in summary

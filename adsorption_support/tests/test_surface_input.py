@@ -122,7 +122,7 @@ def test_six_free_rotations_are_replayable_from_final_poscars_and_coverage(progr
 
     reference = np.array([[0., 0., 0.], [.96, 0., 0.], [-.24, .93, 0.]])
     molecule = tmp_path / "water.xyz"
-    molecule.write_text("3\nreference water\nO 0 0 0\nH .96 0 0\nH -.24 .93 0\n")
+    molecule.write_text("3\nreference water\nO 0 0 0\nH .96 0 0\nH -.24 .93 0\n", encoding="utf-8")
     poscar = tmp_path / "POSCAR"
     Poscar(Structure(Lattice(np.diag([12., 12., 24.])), ["Cu"], [[6, 6, 5]],
                      coords_are_cartesian=True)).write_file(poscar)

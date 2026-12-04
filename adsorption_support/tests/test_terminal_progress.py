@@ -49,7 +49,7 @@ def test_model_steps_are_rate_limited_on_screen_but_complete_in_log(tmp_path, mo
         now[0] = step * .6
         log.write(f"ML 优化进度 1/4；步数 {step}/50；最大力 0.300 eV/Å")
     log.write("预选阶段：检查模型终点并合并严格相近的结构…")
-    saved = log.save(tmp_path).read_text()
+    saved = log.save(tmp_path).read_text(encoding="utf-8")
     steps = [line for line in output if line.startswith("ML 优化进度")]
     assert len(steps) == 2
     assert "步数 0/50" in steps[0] and "步数 4/50" in steps[-1]
@@ -65,7 +65,7 @@ def test_single_point_progress_keeps_all_scores_in_log_without_screen_flood(tmp_
     for index in range(10):
         now[0] = index * .3
         log.write(f"ML 单点进度 {index + 1}/10；成功 {index + 1}；失败 0")
-    saved = log.save(tmp_path).read_text()
+    saved = log.save(tmp_path).read_text(encoding="utf-8")
     assert len(output) == 2 and saved.count('ML 单点进度') == 10
 
 
@@ -78,5 +78,5 @@ def test_reselection_progress_uses_the_same_rate_limited_line(tmp_path, monkeypa
     for i in range(10):
         now[0]=i*.3
         log.write(f"{prefix} {i+1}/10")
-    saved=log.save(tmp_path).read_text()
+    saved=log.save(tmp_path).read_text(encoding="utf-8")
     assert len(output)==2 and saved.count(prefix)==10

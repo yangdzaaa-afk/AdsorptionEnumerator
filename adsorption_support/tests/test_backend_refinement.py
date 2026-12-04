@@ -74,7 +74,7 @@ def test_generation_integrates_joint_sites_and_soap_preserving_original_poscars(
     result = small_run(program, tmp_path, slab, backend={"site_backends": ["native", "voronoi"], "selection_budget": 2})
     assert result["backend"]["status"] == "completed", result["backend"].get("error")
     assert len(result["backend"]["recommended"]) == 2
-    meta = json.loads(Path(result["metadata"]).read_text())
+    meta = json.loads(Path(result["metadata"]).read_text(encoding="utf-8"))
     assert meta["site_backends"]["version"] == "periodic-site-union-1.0"
     assert meta["backend_refinement"]["status"] == "completed"
     assert meta["energy_model"] is None
@@ -93,7 +93,7 @@ def test_generation_integrates_joint_sites_and_soap_preserving_original_poscars(
 def test_disabling_postprocess_preserves_joint_sites_without_soap_or_refinement(program, tmp_path, slab):
     result = small_run(program, tmp_path, slab, backend={"site_backends": ["native"], "postprocess": False})
     assert result["files"] and "backend" not in result
-    meta = json.loads(Path(result["metadata"]).read_text())
+    meta = json.loads(Path(result["metadata"]).read_text(encoding="utf-8"))
     assert "backend_refinement" not in meta
     assert meta["site_backends"]["requested"] == ["native"]
 
@@ -129,7 +129,7 @@ def test_pre_relaxation_records_actual_contacts_trajectory_and_fixed_substrate(p
     assert any("ML 预弛豫 1/3" in line for line in log)
     root = Path(refined["manifest"]).parent
     for item in refined["candidates"]:
-        trajectory = json.loads((root / item["trajectory"]).read_text())
+        trajectory = json.loads((root / item["trajectory"]).read_text(encoding="utf-8"))
         assert item["trajectory_frames"] == len(trajectory["trajectory"])
         np.testing.assert_allclose(trajectory["slab_coords"], slab.cart_coords)
         assert "actual_contacts" in item
@@ -145,7 +145,7 @@ def test_pre_relaxation_records_actual_contacts_trajectory_and_fixed_substrate(p
         assert scene["contact_source"] == "geometric_inferred"
         assert len(scene["contacts"]) == len(row["expected_contacts"])
     assert reopened["active_refinement"] == root.name
-    recommendations = json.loads((Path(result["output"]) / "recommendations.json").read_text())
+    recommendations = json.loads((Path(result["output"]) / "recommendations.json").read_text(encoding="utf-8"))
     assert recommendations["recommended_count"] == len(refined["recommended"])
     assert recommendations["model_energy_force_evaluations"] == sum(item["trajectory_frames"] for item in refined["candidates"])
     selected = view_rows(rows, "recommended", active=reopened["active_refinement"])
@@ -242,9 +242,9 @@ def test_experimental_three_anchor_mapping_reaches_written_poscar(program, tmp_p
                                        "chemistry_policy": "geometry", "conformers": 1, "off_symmetry": 0,
                                        "free_orientations": 0, "distance_scales": [1.],
                                        "budget_per_stratum": 4, "max_candidates": 100})
-    meta = json.loads(Path(result["metadata"]).read_text())
+    meta = json.loads(Path(result["metadata"]).read_text(encoding="utf-8"))
     assert meta["scientific_defaults_version"] == "periodic-contact-joint-3.6.0"
-    ledger = [json.loads(line) for line in Path(meta["candidate_ledger"]).read_text().splitlines()]
+    ledger = [json.loads(line) for line in Path(meta["candidate_ledger"]).read_text(encoding="utf-8").splitlines()]
     retained = [row for row in ledger if row["file"]]
     assert retained
     assert any(len({(c["surface_index"], tuple(c["image"])) for c in row["expected_contacts"]}) == 2 for row in retained)
@@ -259,7 +259,7 @@ def test_experimental_three_anchor_mapping_reaches_written_poscar(program, tmp_p
 
 def test_large_ledger_shortlist_has_fixed_coordinate_memory_and_keeps_strata(tmp_path):
     path = tmp_path / "ledger.jsonl"
-    with path.open("w") as handle:
+    with path.open("w", encoding="utf-8") as handle:
         for i in range(5000):
             row = candidate(i, [[0, 0, 9]], mode=f"mode_{i % 7}")
             row.update(file=f"candidate_{i}.vasp", reason=None, conformer_id=i % 3)
@@ -275,7 +275,7 @@ def test_large_ledger_shortlist_has_fixed_coordinate_memory_and_keeps_strata(tmp
 def test_backend_config_paths_are_relative_and_venv_python_symlink_is_preserved(tmp_path):
     from adsorption_support.backend_config import load_backend_config
     config = tmp_path / "backend.json"
-    config.write_text(json.dumps({"models": [{"kind": "mace", "path": "weights/model", "python": "venv/bin/python"}]}))
+    config.write_text(json.dumps({"models": [{"kind": "mace", "path": "weights/model", "python": "venv/bin/python"}]}), encoding="utf-8")
     result = load_backend_config(config)
     assert result.models[0]["path"] == str(tmp_path / "weights/model")
     assert result.models[0]["python"] == str(tmp_path / "venv/bin/python")

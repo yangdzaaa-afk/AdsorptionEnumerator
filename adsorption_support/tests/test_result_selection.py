@@ -36,9 +36,9 @@ def make_run(tmp_path):
         "schema_version": "adsorption-enumerator-3.2", "stats": {"accepted": 2, "status": "completed"},
         "reports": {"metadata": str(output / "metadata.json")},
         "output_files": [str(output / row["file"]) for row in rows],
-    }))
-    (output / "rejections.csv").write_text("status,reason\n")
-    (output / "candidate_ledger.jsonl").write_text('{"candidate_id":6}\n')
+    }), encoding="utf-8")
+    (output / "rejections.csv").write_text("status,reason\n", encoding="utf-8")
+    (output / "candidate_ledger.jsonl").write_text('{"candidate_id":6}\n', encoding="utf-8")
     return output, rows
 
 
@@ -144,7 +144,7 @@ def test_bad_browser_state_and_failed_save_preserve_previous_file(tmp_path):
             save_browser_state(output, [rows[1]["file"]], rows[1]["file"])
     assert (output / "browse_state.json").read_bytes() == original
     assert not list(output.glob(".browse_state.json-*.tmp"))
-    (output / "browse_state.json").write_text("{invalid JSON")
+    (output / "browse_state.json").write_text("{invalid JSON", encoding="utf-8")
     state = load_browser_state(output)
     assert state["checked_files"] == []
     assert "state_error" in state

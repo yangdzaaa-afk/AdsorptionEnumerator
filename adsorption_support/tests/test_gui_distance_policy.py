@@ -13,7 +13,7 @@ from adsorption_support.task_store import cli_argv
 @pytest.mark.parametrize("policy", ["auto", "legacy"])
 def test_chinese_distance_choice_parses_and_replays_as_machine_value(tmp_path, policy):
     source = tmp_path / "POSCAR"
-    source.write_text("input existence is enough for settings validation")
+    source.write_text("input existence is enough for settings validation", encoding="utf-8")
     values = {**DEFAULTS, "poscar": str(source), "adsorbate": "smiles:O",
               "output": str(tmp_path / "results"), "distance_policy": POLICIES[policy]}
     config = parse_settings(values)

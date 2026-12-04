@@ -20,6 +20,12 @@ from adsorption_support.staged_screening import resume_result, shortlist
 from adsorption_support.tests.test_single_point import CoordinateScore, geometric_run, options
 
 
+@pytest.fixture
+def requires_real_soap():
+    # The injected ASE engines below still use actual SOAP for selection.
+    pytest.importorskip("dscribe", reason="真实 SOAP 集成测试需要 requirements-backend.txt")
+
+
 @contextmanager
 def stable_model(config):
     class Stable(CoordinateScore):
@@ -34,6 +40,7 @@ def settings():
             'descriptor_budget': 20, 'relaxation': {'max_steps': 2, 'fmax': .1}}
 
 
+@pytest.mark.usefixtures("requires_real_soap")
 def test_staged_end_to_end_preserves_originals_and_exports_reviewed_endpoints(tmp_path):
     result = geometric_run(tmp_path / 'source')
     before = {p: hashlib.sha256(Path(p).read_bytes()).hexdigest() for p in result['files']}
@@ -66,6 +73,7 @@ def test_staged_end_to_end_preserves_originals_and_exports_reviewed_endpoints(tm
     assert all(r['endpoint_review']['passed'] for r in copied)
 
 
+@pytest.mark.usefixtures("requires_real_soap")
 def test_unconverged_endpoints_do_not_fill_recommendations(tmp_path):
     from adsorption_support.tests.test_single_point import model_factory
     result = geometric_run(tmp_path / 'source')
@@ -92,6 +100,7 @@ def stopped_run(tmp_path):
     return result, record
 
 
+@pytest.mark.usefixtures("requires_real_soap")
 def test_resume_reuses_completed_stages_and_keeps_round_and_source_identity(tmp_path):
     result, partial = stopped_run(tmp_path)
     old = partial['candidates'][0]
@@ -113,26 +122,27 @@ def test_resume_reuses_completed_stages_and_keeps_round_and_source_identity(tmp_
 
 
 @pytest.mark.parametrize('change', ['source', 'ledger', 'weight', 'endpoint', 'settings'])
+@pytest.mark.usefixtures("requires_real_soap")
 def test_resume_rejects_stale_inputs_or_outputs(tmp_path, change):
     result, partial = stopped_run(tmp_path)
     root, path = Path(result['output']), Path(partial['manifest'])
     if change == 'source':
         source = Path(result['files'][0])
-        source.write_text(source.read_text() + '\n')
+        source.write_text(source.read_text(encoding="utf-8") + '\n', encoding="utf-8")
     elif change == 'ledger':
         ledger = root / 'candidate_ledger.jsonl'
-        ledger.write_text(ledger.read_text() + '\n')
+        ledger.write_text(ledger.read_text(encoding="utf-8") + '\n', encoding="utf-8")
     elif change == 'weight':
         weight = tmp_path / 'weight.model'
-        weight.write_text('changed')
+        weight.write_text('changed', encoding="utf-8")
         partial['settings']['models'][0]['path'] = str(weight)
-        path.write_text(json.dumps(partial))
+        path.write_text(json.dumps(partial), encoding="utf-8")
     elif change == 'settings':
         partial['settings']['relaxation']['fmax'] = .2
-        path.write_text(json.dumps(partial))
+        path.write_text(json.dumps(partial), encoding="utf-8")
     else:
         endpoint = path.parent / partial['candidates'][0]['file']
-        endpoint.write_text(endpoint.read_text() + '\n')
+        endpoint.write_text(endpoint.read_text(encoding="utf-8") + '\n', encoding="utf-8")
     if change == 'endpoint':
         record = resume_result(root, calculator_factory=stable_model)
         assert record['status'] == 'failed' and '结构被修改' in record['error']
@@ -196,6 +206,7 @@ def test_admission_config_validation_and_staged_controls():
         BackendOptions.from_dict({'admission': {'contact_radius_ratio': float('nan')}})
 
 
+@pytest.mark.usefixtures("requires_real_soap")
 def test_secondary_model_failure_is_partial_evidence_and_does_not_remove_valid_primary_endpoints(tmp_path):
     result = geometric_run(tmp_path / 'source')
     config = settings()
@@ -210,20 +221,21 @@ def test_secondary_model_failure_is_partial_evidence_and_does_not_remove_valid_p
     assert record['status'] == 'completed_with_errors', record.get('error')
     assert record['recommended']
     assert record['model_agreement']['status'] == 'partial'
-    tables = json.loads((Path(result['output']) / record['endpoint_scores']).read_text())
+    tables = json.loads((Path(result['output']) / record['endpoint_scores']).read_text(encoding="utf-8"))
     assert all(r['status'] == 'failed' for r in tables[1])
 
 
+@pytest.mark.usefixtures("requires_real_soap")
 def test_stopping_new_round_preserves_previous_active_recommendations(tmp_path):
     result = geometric_run(tmp_path / 'source')
     complete = refine_result(result['output'], settings(), calculator_factory=stable_model)
     metadata_path = Path(result['output']) / 'metadata.json'
-    old_active = json.loads(metadata_path.read_text())['backend_refinement']
+    old_active = json.loads(metadata_path.read_text(encoding="utf-8"))['backend_refinement']
     cancel = threading.Event()
     cancel.set()
     stopped = refine_result(result['output'], settings(), cancel_event=cancel, calculator_factory=stable_model)
     assert stopped['status'] == 'cancelled'
-    assert json.loads(metadata_path.read_text())['backend_refinement'] == old_active
+    assert json.loads(metadata_path.read_text(encoding="utf-8"))['backend_refinement'] == old_active
     assert complete['status'] == 'completed'
 
 
@@ -238,6 +250,7 @@ def test_actual_contact_roles_prevent_collapsing_distinct_binding_motifs():
     assert '原子角色' in plan['selection_details'][0]['selection_explanation']
 
 
+@pytest.mark.usefixtures("requires_real_soap")
 def test_terminal_resume_command_uses_callback_and_keeps_checked_state(tmp_path):
     from adsorption_support.terminal_results import ResultBrowser
     result, partial = stopped_run(tmp_path)

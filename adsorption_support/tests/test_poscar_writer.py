@@ -58,7 +58,7 @@ def test_cached_writer_matches_pymatgen_and_preserves_raw_substrate_rows(tmp_pat
         writer.write(actual, coords)
         reference_write(slab, symbols, order, coords, comment, expected)
         assert actual.read_bytes() == expected.read_bytes()
-        lines = actual.read_text().splitlines()
+        lines = actual.read_text(encoding="utf-8").splitlines()
         start = coordinate_start(lines)
         if first_lines is None:
             first_lines = lines

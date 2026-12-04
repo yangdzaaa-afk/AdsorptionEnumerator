@@ -26,11 +26,11 @@ class Value:
 
 def test_surface_check_key_tracks_file_changes_repeat_and_mode(tmp_path):
     path = tmp_path / "中文 无扩展名"
-    path.write_text("first input")
+    path.write_text("first input", encoding="utf-8")
     original = surface_request_key(path, "1,1,1", "slab")
     assert original != surface_request_key(path, "2,2,1", "slab")
     assert original != surface_request_key(path, "1,1,1", "manual")
-    path.write_text("changed input content")
+    path.write_text("changed input content", encoding="utf-8")
     assert original != surface_request_key(path, "1,1,1", "slab")
 
 
@@ -76,7 +76,7 @@ def test_bulk_stays_viewable_but_requires_explicit_manual_mode(tmp_path):
 
 def make_app(tmp_path):
     path = tmp_path / "surface"
-    path.write_text("callback fixture")
+    path.write_text("callback fixture", encoding="utf-8")
     app = SimpleNamespace(values={"poscar": Value(str(path)), "repeat": Value("1,1,1"),
                                   "geometry_mode": Value("slab"), "adsorbate": Value("name:CO2")},
                           _surface_validation={}, _surface_preview_revision=2, _closing=False,
@@ -93,7 +93,7 @@ def test_late_surface_checks_cannot_authorize_a_different_input(tmp_path):
     gui.AdsorptionApp._accept_surface_check(app, 2, key, {"ok": False, "summary": "invalid"})
     assert app._surface_validation["status"] == "error"
     assert app._input_requested_kind == "molecule"
-    Path(app.values["poscar"].get()).write_text("different file contents")
+    Path(app.values["poscar"].get()).write_text("different file contents", encoding="utf-8")
     gui.AdsorptionApp._accept_surface_check(app, 2, key, {"ok": True})
     assert app._surface_validation["status"] == "error"
     assert gui.AdsorptionApp._surface_generation_state(app)[0] == "pending"

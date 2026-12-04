@@ -199,10 +199,10 @@ Cartesian
         count = 2050
         large = tmp_path / "large-POSCAR"
         coordinates = "\n".join(f"{index % 50 * 2.6} {index // 50 * 2.6} 4" for index in range(count))
-        large.write_text(f"large selection\n1\n130 0 0\n0 110 0\n0 0 24\nCu\n{count}\nCartesian\n{coordinates}\n")
+        large.write_text(f"large selection\n1\n130 0 0\n0 110 0\n0 0 24\nCu\n{count}\nCartesian\n{coordinates}\n", encoding="utf-8")
         large_metadata = tmp_path / "large-metadata.json"
         large_metadata.write_text(json.dumps({"adsorbate_poscar_indices": [], "adsorbate_bonds": [],
-                                              "surface_side": "top"}))
+                                              "surface_side": "top"}), encoding="utf-8")
         big = request("load", revision=2, path=str(large), metadata_path=str(large_metadata),
                       selection=[{"kind": "surface_region", "indices": list(range(1, count + 1))}],
                       size=[440, 330])

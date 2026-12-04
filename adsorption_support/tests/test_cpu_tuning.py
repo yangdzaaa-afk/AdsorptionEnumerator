@@ -29,9 +29,9 @@ def test_node_load_reduces_cpu_cap_without_changing_memory(monkeypatch, tmp_path
     budget.cpu_pool = list(range(10))
     monkeypatch.setattr("adsorption_support.runtime_budget.os.cpu_count", lambda: 32)
     monkeypatch.setattr(budget, "snapshot", lambda: {"cpu_percent_one_core": 100.})
-    monkeypatch.setattr("adsorption_support.runtime_budget.os.getloadavg", lambda: (2., 2., 2.))
+    monkeypatch.setattr("adsorption_support.runtime_budget.os.getloadavg", lambda: (2., 2., 2.), raising=False)
     assert budget.available_cpu_budget() == 10
-    monkeypatch.setattr("adsorption_support.runtime_budget.os.getloadavg", lambda: (29., 29., 29.))
+    monkeypatch.setattr("adsorption_support.runtime_budget.os.getloadavg", lambda: (29., 29., 29.), raising=False)
     assert budget.available_cpu_budget() == 1
     assert budget.limit == 20 * 10**9
 
@@ -64,7 +64,7 @@ def test_tuner_reuses_applicable_cache_and_short_tasks_skip_probes(tmp_path):
     directory = tmp_path / 'thread-tuning'
     directory.mkdir()
     cached = {'policy': 'login-adaptive-cpu-1', 'selected_threads': 8, 'tested_cap': 10}
-    (directory / (cache_key(model, request) + '.json')).write_text(json.dumps(cached))
+    (directory / (cache_key(model, request) + '.json')).write_text(json.dumps(cached), encoding="utf-8")
     responses.clear()
     tune(calculator, request, budget)
     assert responses == [4, request]

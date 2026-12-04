@@ -80,7 +80,7 @@ def test_offline_generate_pick_five_export_move_and_reopen(tmp_path, monkeypatch
             wait_for(root, lambda: not app._selection_busy)
             selections = list(tmp_path.glob("*/selection.json"))
             assert len(selections) == 1
-            manifest = json.loads(selections[0].read_text())
+            manifest = json.loads(selections[0].read_text(encoding="utf-8"))
             exported = list(selections[0].parent.glob("*/POSCAR"))
             assert len(exported) == 5
             original_hashes = {hashlib.sha256((Path(app.result["output"]) / Path(name).name).read_bytes()).hexdigest()

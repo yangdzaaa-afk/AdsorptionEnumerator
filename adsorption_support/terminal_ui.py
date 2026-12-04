@@ -7,7 +7,7 @@ Input/output callbacks also allow full scripted terminal acceptance tests.
 from __future__ import annotations
 
 from copy import deepcopy
-from dataclasses import asdict
+from dataclasses import asdict, fields
 import json
 import os
 from pathlib import Path
@@ -23,6 +23,7 @@ import unicodedata
 from .binding import _graph, enumerate_binding_modes
 from .chemistry import apply_chemistry_policy
 from .conformers import build_conformers
+from .contact_distances import resolve_distance_policy
 from .geometry import SamplingOptions, select_anchors
 from .identity import identity_text, with_identity
 from .molecule_io import inspect_molecular_cif
@@ -228,7 +229,30 @@ class TerminalApp:
         if "backend" in settings:
             self.config["backend"] = deepcopy(settings["backend"])
         self.config.update(offline=True, make_plot=False)
-        options = SamplingOptions.from_dict(self.config.get("options"))
+        # Desktop recent-task snapshots are flat, while terminal drafts and
+        # generated effective_config use nested options. Restore both forms.
+        sampling_names = {field.name for field in fields(SamplingOptions)}
+        incoming = {name: deepcopy(value) for name, value in settings.items() if name in sampling_names}
+        incoming.update(deepcopy(settings.get("options") or {}))
+        incoming["distance_policy"] = resolve_distance_policy(incoming, historical=True)
+        for name, labels in (
+            ("pipeline", {"周期接触与分层采样 v3": "periodic_contact_v3", "固定高度与角度网格 v2": "legacy_grid_v2"}),
+            ("surface_side", {"上表面": "top", "下表面": "bottom", "双面": "both"}),
+            ("geometry_mode", {"自动检查真空表面": "slab", "手动指定表面模式（记录判断依据）": "manual"}),
+            ("chemistry_policy", {"CHON 完整分子化学分析": "chon", "保留全部几何假设": "geometry"}),
+            ("surface_region_rule", {"至少一个中心在选区内": "any", "全部中心都在选区内": "all"}),
+        ):
+            if name in incoming:
+                incoming[name] = labels.get(incoming[name], incoming[name])
+        for name in ("heights", "molecular_charge", "molecular_multiplicity"):
+            if incoming.get(name) == "":
+                incoming[name] = None
+        for name, cast in (("height", float), ("seed", int)):
+            if name in self.config:
+                self.config[name] = cast(self.config[name])
+        if isinstance(self.config.get("repeat"), str):
+            self.config["repeat"] = [int(item) for item in re.split(r"[,，;；\s]+", self.config["repeat"].strip()) if item]
+        options = SamplingOptions.from_dict(incoming, height=self.config.get("height", 2.))
         options.pipeline = "periodic_contact_v3"
         self.config["options"] = asdict(options)
         self.slab = self.molecule = None

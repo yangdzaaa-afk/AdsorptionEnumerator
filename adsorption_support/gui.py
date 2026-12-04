@@ -35,7 +35,7 @@ from .result_selection import (
 from .task_store import TaskStore, atomic_json, cli_command, compare_settings
 from .result_catalog import VIEWS, screening_summary, view_rows
 from .workflow import screening_plan_text, workflow_text
-from .contact_distances import POLICIES as DISTANCE_POLICIES, prior_text
+from .contact_distances import POLICIES as DISTANCE_POLICIES, prior_text, resolve_distance_policy
 
 
 def make_embedded_preview(parent, **callbacks):
@@ -265,11 +265,10 @@ def parse_settings(values: dict) -> dict:
     if len(scales) != len(set(scales)):
         raise InputError("distance_scales", "接触距离比例不能重复。")
     options["distance_scales"] = scales
-    policy = values.get("distance_policy", "legacy")
-    policy = {label: key for key, label in DISTANCE_POLICIES.items()}.get(policy, policy)
-    if policy not in DISTANCE_POLICIES:
-        raise InputError("distance_policy", "请选择有效的距离策略。")
-    options["distance_policy"] = policy
+    try:
+        options["distance_policy"] = resolve_distance_policy(values)
+    except ValueError as error:
+        raise InputError("distance_policy", "请选择有效的距离策略。") from error
     for field, label, minimum in (("free_orientations", "自由取向数", 0), ("off_symmetry", "偏离高对称点采样数", 0), ("max_denticity", "最大结合齿数", 1), ("budget_per_stratum", "每分层起点上限", 1)):
         raw = values.get(field, DEFAULTS[field])
         numbers = _numbers(raw, field, label, integer=True)
@@ -461,8 +460,8 @@ class AdsorptionApp:
         settings.update(supplied)
         settings.update(supplied.get("options") or {})
         prior_settings = supplied or history.get("defaults", {})
-        if prior_settings and "distance_policy" not in prior_settings and "distance_policy" not in (prior_settings.get("options") or {}):
-            settings["distance_policy"] = "legacy"
+        if prior_settings:
+            settings["distance_policy"] = resolve_distance_policy(prior_settings, historical=not supplied)
         from .workflow_controls import fields
         from .workflow import recommended_backend
         new_default = defaults is None and not history.get("defaults")
@@ -1583,8 +1582,10 @@ class AdsorptionApp:
             self._applying_settings = previous
 
     def _apply_settings_values(self, values):
-        if "distance_policy" not in values:
-            values = {**values, "distance_policy": "legacy"}
+        values = {**values, **(values.get("options") or {})}
+        values.pop("options", None)
+        if "distance_policy" in values or "distance_scales" in values:
+            values["distance_policy"] = resolve_distance_policy(values)
         if "backend" in values:
             from .workflow_controls import fields
             values = {**fields(values["backend"], enabled=values["backend"] is not None), **values}
@@ -1616,10 +1617,11 @@ class AdsorptionApp:
         if path:
             try:
                 value = json.loads(Path(path).read_text(encoding="utf-8"))
-                self._apply_settings(value.get("settings", value))
+                loaded = value.get("settings", value)
+                self._apply_settings({**loaded, "distance_policy": resolve_distance_policy(loaded, historical=True)})
                 self.status.set(f"已载入设置：{Path(path).name}；当前结果仍属于上一轮，可比较改动后重新生成。" if self.result
                                 else f"已载入设置：{Path(path).name}；请核对基底与分子身份。")
-            except (OSError, ValueError, AttributeError) as error:
+            except (OSError, ValueError, AttributeError, TypeError) as error:
                 messagebox.showerror("设置读取失败", str(error), parent=self.root)
 
     def reuse_task(self, change):
@@ -2580,7 +2582,8 @@ class AdsorptionApp:
                 if isinstance(value, dict) and isinstance(value.get("settings"), dict):
                     recorded = value["settings"]
                     full = value.get("trial_full_settings")
-                    self._trial_full_settings = full if isinstance(full, dict) else None
+                    self._trial_full_settings = ({**full, "distance_policy": resolve_distance_policy(full, historical=True)}
+                                                 if isinstance(full, dict) else None)
                 else:
                     raise ValueError("task_settings.json 缺少 settings 字典")
             except (OSError, ValueError, TypeError) as error:
@@ -2607,6 +2610,7 @@ class AdsorptionApp:
         options = recorded.get("options")
         if isinstance(options, dict):
             restored.update(options)
+        restored["distance_policy"] = resolve_distance_policy(recorded, historical=True)
         if "chemistry_policy" not in recorded and not (isinstance(options, dict) and "chemistry_policy" in options):
             # Older runs used the full geometric hypothesis space. Reopening
             # them must not silently substitute the new scientific policy.

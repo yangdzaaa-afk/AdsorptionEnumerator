@@ -82,7 +82,7 @@ def test_installed_offline_model_defaults_and_explicit_override(tmp_path, monkey
     installed = package.parent / ".backends/default-backend.json"
     installed.parent.mkdir()
     installed.write_text(json.dumps({"selection_budget": 7, "models": [
-        {"kind": "mace", "path": "models/local.model", "python": "mace-env/bin/python", "name": "installed-mace"}]}))
+        {"kind": "mace", "path": "models/local.model", "python": "mace-env/bin/python", "name": "installed-mace"}]}), encoding="utf-8")
     monkeypatch.setattr(workflow, "__file__", str(package / "workflow.py"))
     monkeypatch.delenv("ADSORPTION_BACKEND_CONFIG", raising=False)
     defaults = workflow.recommended_backend()
@@ -90,7 +90,7 @@ def test_installed_offline_model_defaults_and_explicit_override(tmp_path, monkey
     assert defaults["models"][0]["python"] == str(installed.parent / "mace-env/bin/python")
     assert "installed-mace" in screening_plan_text({"backend": defaults})
     explicit = tmp_path / "geometry.json"
-    explicit.write_text('{"selection_budget": 3}')
+    explicit.write_text('{"selection_budget": 3}', encoding="utf-8")
     monkeypatch.setenv("ADSORPTION_BACKEND_CONFIG", str(explicit))
     assert workflow.recommended_backend()["selection_budget"] == 3
     saved = workflow.recommended_settings({"backend": {"models": [], "selection_budget": 11}})
@@ -112,7 +112,7 @@ def test_directory_workflow_real_offline_generation_and_sibling_output(program, 
         "--free-orientations", "0", "--distance-scales", "1", "--no-opt", "--no-plot"]))
     backend = tmp_path / "backend.json"
     backend.write_text(json.dumps({"site_backends": ["native", "voronoi"], "selection_budget": 2,
-                                   "soap": {"n_max": 3, "l_max": 2}}))
+                                   "soap": {"n_max": 3, "l_max": 2}}), encoding="utf-8")
     monkeypatch.setenv("ADSORPTION_BACKEND_CONFIG", str(backend))
     monkeypatch.chdir(slab_dir)
     def denied(*args, **kwargs):
@@ -147,12 +147,12 @@ def test_directory_batch_draft_restores_confirmed_list_and_modified_plan(program
                       store_path=tmp_path / "user/tasks.json", read=lambda prompt: next(answers), write=lambda text: None)
     try:
         app.directory_task()
-        draft = json.loads(app.draft_path.read_text())
+        draft = json.loads(app.draft_path.read_text(encoding="utf-8"))
         assert draft["inputs"] == ["smiles:O", "smiles:N"] and draft["mode"] == "directory"
         app.config["backend"] = None
         app.read = lambda prompt: "s"
         app.directory_task(resume=True)
-        restored = json.loads(app.draft_path.read_text())
+        restored = json.loads(app.draft_path.read_text(encoding="utf-8"))
         assert restored["inputs"] == draft["inputs"] and restored["settings"]["backend"] is None
     finally:
         app._temporary.cleanup()
@@ -165,17 +165,17 @@ def test_installed_command_keeps_cwd_quotes_paths_and_does_not_replace_user_comm
     spec.loader.exec_module(installer)
     launcher = tmp_path / "程序 目录/start.sh"
     launcher.parent.mkdir()
-    launcher.write_text('#!/bin/sh\npwd\nprintf "%s\\n" "$ADSORPTION_PYTHON" "$1"\n')
+    launcher.write_text('#!/bin/sh\npwd\nprintf "%s\\n" "$ADSORPTION_PYTHON" "$1"\n', encoding="utf-8")
     launcher.chmod(0o755)
     profile = tmp_path / ".bashrc"
-    profile.write_text("# user-owned settings\nexport OTHER=unchanged\n")
+    profile.write_text("# user-owned settings\nexport OTHER=unchanged\n", encoding="utf-8")
     command, _ = installer.install(launcher, bin_dir=tmp_path / "我的 bin", shell_init=profile, python=sys.executable)
-    first = profile.read_text()
+    first = profile.read_text(encoding="utf-8")
     installer.install(launcher, bin_dir=command.parent, shell_init=profile, python=sys.executable)
-    assert profile.read_text() == first and first.count(installer.PATH_START) == 1
+    assert profile.read_text(encoding="utf-8") == first and first.count(installer.PATH_START) == 1
     result = subprocess.run([str(command), "a b"], cwd=tmp_path, capture_output=True, text=True, check=True,
                             env={**os.environ, "PATH": "/no-external-commands"})
     assert result.stdout.splitlines() == [str(tmp_path.resolve()), sys.executable, "a b"]
-    command.write_text("#!/bin/sh\n# user's other tool\n")
+    command.write_text("#!/bin/sh\n# user's other tool\n", encoding="utf-8")
     with pytest.raises(ValueError, match="同名命令"):
         installer.install(launcher, bin_dir=command.parent)

@@ -4,6 +4,8 @@ import importlib.util
 import json
 from pathlib import Path
 
+import pytest
+
 from adsorption_support.terminal_results import ResultBrowser
 from adsorption_support.terminal_ui import TerminalApp
 from adsorption_support.tests.test_result_selection import make_run
@@ -19,13 +21,19 @@ def program():
     return module
 
 
-def test_explicit_surface_runs_daily_flow_without_cli_wall_or_duplicate_identity(tmp_path, monkeypatch):
+@pytest.fixture
+def requires_real_soap():
+    pytest.importorskip("dscribe", reason="真实 SOAP 终端集成测试需要 requirements-backend.txt")
+
+
+def _assert_explicit_surface_daily_flow(tmp_path, monkeypatch, *, postprocess):
     p = program()
     surface = tmp_path / "POSCAR"
     surface.write_bytes((ROOT / "adsorption_support/examples/POSCAR_Cu111").read_bytes())
     backend = tmp_path / "backend.json"
     backend.write_text(json.dumps({"site_backends": ["native"], "selection_budget": 1,
-                                   "relaxation_budget": 1, "descriptor_budget": 20}))
+                                   "relaxation_budget": 1, "descriptor_budget": 20,
+                                   "postprocess": postprocess}), encoding="utf-8")
     monkeypatch.setenv("ADSORPTION_BACKEND_CONFIG", str(backend))
     monkeypatch.chdir(tmp_path)
     args = p.parser().parse_args(["--tui", str(surface), "--conformers", "1", "--site-types", "ontop",
@@ -50,10 +58,25 @@ def test_explicit_surface_runs_daily_flow_without_cli_wall_or_duplicate_identity
     assert "基底预检：planar_vacuum_found" not in text
     assert len(text.splitlines()) < 35
     root = Path(app.config["output"])
-    log = next(root.glob("*/session-*.log")).read_text()
+    log = next(root.glob("*/session-*.log")).read_text(encoding="utf-8")
     assert "重放命令：" in log and "--backend-json" in log
-    assert "基底预检：" in log and "选样后处理状态：" in log
-    assert next(root.glob("*/metadata.json")).is_file()
+    assert "基底预检：" in log
+    metadata_path = next(root.glob("*/metadata.json"))
+    metadata = json.loads(metadata_path.read_text(encoding="utf-8"))
+    assert metadata["stats"]["accepted"] > 0
+    if postprocess:
+        assert "选样后处理状态：" in log and metadata["backend_refinement"]["status"] == "completed"
+    else:
+        assert "选样后处理状态：" not in log and "backend_refinement" not in metadata
+
+
+def test_explicit_surface_runs_daily_flow_without_cli_wall_or_duplicate_identity(tmp_path, monkeypatch):
+    _assert_explicit_surface_daily_flow(tmp_path, monkeypatch, postprocess=False)
+
+
+@pytest.mark.usefixtures("requires_real_soap")
+def test_explicit_surface_daily_flow_with_real_soap(tmp_path, monkeypatch):
+    _assert_explicit_surface_daily_flow(tmp_path, monkeypatch, postprocess=True)
 
 
 def test_results_do_not_repeat_tables_after_errors_and_zero_returns(tmp_path):

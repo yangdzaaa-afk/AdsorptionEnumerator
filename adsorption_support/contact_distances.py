@@ -5,13 +5,32 @@ import math
 from ase.data import atomic_numbers, covalent_radii, vdw_radii
 
 
-VERSION = "contact-distance-2.0"
+VERSION = "contact-distance-2.1"
 LEGACY_VERSION = "contact-distance-1.0"
 POLICIES = {"auto": "自动识别接触机制", "legacy": "旧版共价半径策略"}
 BASIS_LABELS = {"covalent_sum": "共价半径和", "vdw_sum": "范德华半径和",
                 "hydrogen_bond_H_acceptor": "氢···受体距离先验", "explicit_target": "显式指定距离",
                 "legacy_weak_fallback": "范德华数据缺失，回退旧弱接触先验",
                 "legacy_weak_covalent_sum": "旧弱接触共价半径先验"}
+
+
+def resolve_distance_policy(values=None, *, historical=False):
+    """Share missing-field semantics across inputs, replay and old records.
+
+    Ordinary partial new inputs use auto unless they explicitly carry legacy
+    distance scales. History loaders mark their context instead of borrowing
+    whichever policy happens to be active in a different task.
+    """
+    values = dict(values or {})
+    values.update(values.pop("options", {}) or {})
+    if "distance_policy" in values:
+        policy = values["distance_policy"]
+        if isinstance(policy, str):
+            policy = {label: key for key, label in POLICIES.items()}.get(policy.strip(), policy.strip())
+        if not isinstance(policy, str) or policy not in POLICIES:
+            raise ValueError("distance_policy 必须为 auto 或 legacy。")
+        return policy
+    return "legacy" if historical or "distance_scales" in values else "auto"
 
 
 def prior_text(prior):

@@ -614,6 +614,93 @@ def _pair_poses(conformer, site, mode, options, normal, surface_atoms, tree, per
     yield from _round_robin(patterns)
 
 
+def _record_distance_search(options, status, iterations=0):
+    """Observe evaluated auto/free proposals without changing sampling counts."""
+    diagnostics = _option(options, "_distance_search_diagnostics", None)
+    if diagnostics is None:
+        return
+    if not isinstance(diagnostics, dict):
+        raise ValueError("_distance_search_diagnostics 必须为字典。")
+    diagnostics.setdefault("scope", "generator_evaluated_auto_free_proposals")
+    diagnostics["evaluated"] = diagnostics.get("evaluated", 0) + 1
+    diagnostics["verified"] = diagnostics.get("verified", 0) + int(status == "verified")
+    diagnostics["total_iterations"] = diagnostics.get("total_iterations", 0) + int(iterations)
+    skipped = diagnostics.setdefault("skipped_by_reason", {})
+    if status != "verified":
+        skipped[status] = skipped.get(status, 0) + 1
+
+
+def _periodic_free_clearance(conformer, oriented, site, mode, options, normal, periodic,
+                             radius, scale, initial_height, limiting):
+    """Verify the output position, advancing past any newly reached images.
+
+    A finite sphere around the reference ray cannot enumerate all later images
+    when the direction has an in-plane component. Query each proposed output
+    instead. Pure lateral channels have only an engineering search budget, not
+    an assumed physically complete finite neighbourhood.
+    """
+    reference = np.asarray(site["coordinate"], dtype=float)
+    initial = reference + oriented
+    matrix = np.asarray(periodic.slab.lattice.matrix)
+    outward = _unit(np.cross(matrix[0], matrix[1]))
+    if site.get("side", "top") == "bottom":
+        outward = -outward
+    component = float(np.dot(normal, outward))
+    indices = site.get("exposed_surface_indices", periodic.exposed_by_side[site.get("side", "top")])
+    if component > 1e-10 and len(indices):
+        highest = max(float(periodic.slab[int(i)].coords @ outward) for i in indices)
+        maximum_shift = max(0., (highest + radius - float(np.min(initial @ outward))) / component)
+        bound = "outside_exposed_slab_plane"
+    else:
+        diameter = float(np.max(np.linalg.norm(oriented[:, None] - oriented[None, :], axis=-1)))
+        maximum_shift = max(10., 4 * (np.linalg.norm(matrix[0]) + np.linalg.norm(matrix[1]) + diameter + radius))
+        bound = "engineering_lateral_search_budget_not_physical_threshold"
+    height = max(0., float(initial_height))
+    diagnostic = {"method": "periodic_output_recheck", "status": "searching", "steps": 0,
+                  "shift": height, "max_steps": 64, "max_shift": float(maximum_shift),
+                  "bound_basis": bound, "pairs_checked": 0, "max_distance_violation": None,
+                  "coordinate_scope": "generated_pose_before_any_rigid_repair"}
+    for step in range(diagnostic["max_steps"]):
+        if height > maximum_shift + 1e-7:
+            diagnostic.update(status="shift_budget_exhausted", shift=height)
+            return None, limiting, diagnostic
+        placed = initial + height * normal
+        next_height, violation = height, 0.
+        for i, position in enumerate(placed):
+            neighbors = periodic.neighbors({"coordinate": position}, radius + 1e-7, site)
+            partners = {_atom_key(atom): atom for atom in neighbors}
+            partners.update({_atom_key(atom): atom for atom in site.get("surface_atoms", [])})
+            for atom in partners.values():
+                diagnostic["pairs_checked"] += 1
+                prior = _prior(conformer, i, atom, site, mode, options, scale, weak=True, interaction="free")
+                target = prior["target_distance"]
+                actual = float(np.linalg.norm(position - atom["coordinate"]))
+                if limiting is None and abs(actual - target) <= 1e-8:
+                    limiting = {"molecule_index": i, "surface_index": atom["index"],
+                                "image": atom.get("image", [0, 0, 0]), "distance_prior": prior}
+                if actual >= target - 1e-8:
+                    continue
+                violation = max(violation, target - actual)
+                delta = initial[i] - atom["coordinate"]
+                vertical = float(np.dot(delta, normal))
+                lateral_squared = max(0., float(np.dot(delta, delta)) - vertical * vertical)
+                root = math.sqrt(max(0., target * target - lateral_squared)) - vertical
+                if root > next_height:
+                    next_height = root
+                    limiting = {"molecule_index": i, "surface_index": atom["index"],
+                                "image": atom.get("image", [0, 0, 0]), "distance_prior": prior}
+        diagnostic.update(steps=step + 1, shift=height, max_distance_violation=violation)
+        if violation == 0.:
+            diagnostic["status"] = "verified" if limiting is not None else "no_contact_constraint"
+            return (height if limiting is not None else None), limiting, diagnostic
+        if next_height <= height:
+            diagnostic["status"] = "numerical_stall"
+            return None, limiting, diagnostic
+        height = next_height
+    diagnostic.update(status="iteration_budget_exhausted", shift=height)
+    return None, limiting, diagnostic
+
+
 def _face_poses(conformer, site, mode, options, normal, rng, surface_atoms=None, periodic=None):
     coords = np.asarray(conformer.cart_coords)
     chosen = list(mode["anchors"]) if mode["anchors"] else list(range(len(conformer)))
@@ -625,14 +712,10 @@ def _face_poses(conformer, site, mode, options, normal, rng, surface_atoms=None,
         return
     auto_free = is_free and _option(options, "distance_policy", "legacy") == "auto"
     actual_surface = surface_atoms if surface_atoms is not None else atoms
-    clearance_radius, clearance_depth = 0., 0.
+    clearance_radius = 0.
     if auto_free:
         clearance_radius = _maximum_contact_distance(
             conformer, chosen, site, {**mode, "interaction_type": "free"}, options, actual_surface, periodic)
-        if periodic is not None:
-            indices = site.get("exposed_surface_indices", periodic.exposed_by_side[site.get("side", "top")])
-            clearance_depth = max((abs(float(np.dot(periodic.slab[int(i)].coords - site["coordinate"], normal)))
-                                   for i in indices), default=0.)
     if is_free:
         count = int(_option(options, "free_orientations", 4))
         if count == 0:
@@ -671,17 +754,6 @@ def _face_poses(conformer, site, mode, options, normal, rng, surface_atoms=None,
                     if auto_free:
                         if periodic is None:
                             partners = actual_surface
-                        else:
-                            # Translate along the local normal. Every atom whose
-                            # weak-contact sphere intersects that ray can limit
-                            # the height, including non-reference periodic images.
-                            query = np.asarray(site["coordinate"]) + oriented[i]
-                            query -= float(np.dot(oriented[i], normal)) * normal
-                            neighbors = periodic.neighbors({"coordinate": query},
-                                math.hypot(clearance_radius, clearance_depth) + 1e-7, site)
-                            unique = {_atom_key(atom): atom for atom in neighbors}
-                            unique.update({_atom_key(atom): atom for atom in atoms})
-                            partners = list(unique.values())
                     for atom in partners:
                         pairs_checked += 1
                         delta = np.asarray(site["coordinate"]) + oriented[i] - atom["coordinate"]
@@ -696,11 +768,22 @@ def _face_poses(conformer, site, mode, options, normal, rng, surface_atoms=None,
                                 maximum_lower = lower
                                 limiting = {"molecule_index": i, "surface_index": atom["index"],
                                             "image": atom.get("image", [0, 0, 0]), "distance_prior": prior}
-                if auto_free and limiting is None:
-                    # No outward displacement can reach this finite weak-contact
-                    # neighbourhood; do not invent a zero-height adsorption pose.
-                    continue
                 height = max(0., max(lower_bounds, default=0.))
+                diagnostic = None
+                if auto_free and periodic is not None:
+                    height, limiting, diagnostic = _periodic_free_clearance(
+                        conformer, oriented, site, mode, options, normal, periodic,
+                        clearance_radius, scale, height, limiting)
+                    pairs_checked += diagnostic["pairs_checked"]
+                    if height is None:
+                        _record_distance_search(options, diagnostic["status"], diagnostic["steps"])
+                        continue
+                elif auto_free and limiting is None:
+                    # No translation reaches a provided weak-contact sphere.
+                    _record_distance_search(options, "no_contact_constraint")
+                    continue
+                if auto_free:
+                    _record_distance_search(options, "verified", diagnostic["steps"] if diagnostic is not None else 0)
                 placed = oriented + np.asarray(site["coordinate"]) + height * normal
                 pose = _result(placed, site, placed_mode, [], normal, scale,
                                flags=["unanchored_weak_contact_prior"])
@@ -709,6 +792,8 @@ def _face_poses(conformer, site, mode, options, normal, rng, surface_atoms=None,
                                          "pairs_checked": pairs_checked,
                                          "scope": "periodic_exposed_neighborhood" if auto_free and periodic is not None
                                                   else "all_provided_surface_endpoints" if auto_free else "reference_site_endpoints"}
+                if diagnostic is not None:
+                    pose["distance_plan"]["clearance_solver"] = diagnostic
                 pose["orientation"] = rigid_orientation(
                     rotation, center, np.asarray(site["coordinate"]) + height * normal,
                     _frame(normal), sampling={

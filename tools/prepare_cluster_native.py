@@ -26,7 +26,8 @@ def digest(path):
 
 
 def needed(path):
-    result = subprocess.run(["readelf", "-d", str(path)], check=True, capture_output=True, text=True)
+    result = subprocess.run(["readelf", "-d", str(path)], check=True, capture_output=True, text=True,
+                            encoding="utf-8", errors="replace")
     return re.findall(r"\(NEEDED\).*\[([^]]+)\]", result.stdout)
 
 

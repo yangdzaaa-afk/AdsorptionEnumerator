@@ -4,13 +4,23 @@
 
 **当前版本：3.9。** 几何生成在本地运行，不依赖大语言模型、API token、Chem Compute 或集群服务。CLI 与新任务默认离线；Linux 终端向导始终离线，支持导入本地名称/CAS—SMILES 库。参数 CLI 可在有网络环境显式启用 `--online` 查询 PubChem。
 
-新任务内置推荐基线为 `balanced-offline-3.9.1`，提供 `model_mode="screen_relax"`：先核对模型适用域，再进行全库单点初筛、实际几何分组、有限代表预优化、分子身份与表面接触审核，最后对合格终点重新分组推荐。默认最多预优化 40 个起点，每起点最多 50 步；只推荐达到本轮力目标且审核通过的终点，不凑满 20 个。额外模型通过适用域和参考方法检查后，才参与代表池与合格终点复核。不同模型总能量不混合，分歧不是校准不确定度。`resume` 或桌面的“继续未完成筛选”复用已完成阶段；原始结构、旧轮次和待检查结果保留。已有显式配置保留 `single_point`（坐标不变）或旧 `relax` 模式；`reselect` 用于完整单点轮次。无匹配模型时继续几何多样性选样，并显示原因。`summary` 核对实际调用，`export-recommended` 导出居中的独立 POSCAR 集合。详见[推荐流程与参数](docs/WORKFLOW.zh-CN.md)。
+新任务内置推荐基线为 `balanced-offline-3.9.2`，提供 `model_mode="screen_relax"`：先核对模型适用域，再进行全库单点初筛、实际几何分组、有限代表预优化、分子身份与表面接触审核，最后对合格终点重新分组推荐。默认最多预优化 40 个起点，每起点最多 50 步；只推荐达到本轮力目标且审核通过的终点，不凑满 20 个。额外模型通过适用域和参考方法检查后，才参与代表池与合格终点复核。不同模型总能量不混合，分歧不是校准不确定度。`resume` 或桌面的“继续未完成筛选”复用已完成阶段；原始结构、旧轮次和待检查结果保留。已有显式配置保留 `single_point`（坐标不变）或旧 `relax` 模式；`reselect` 用于完整单点轮次。无匹配模型时继续几何多样性选样，并显示原因。`summary` 核对实际调用，`export-recommended` 导出居中的独立 POSCAR 集合。详见[推荐流程与参数](docs/WORKFLOW.zh-CN.md)。
 
 ## 启动
 
-3.9 推荐基线为 `balanced-offline-3.9.1`，模型计算前执行 `model-applicability-1.1` 分流：核对明确的训练用途、表面／分子元素、吸附物分子图、电子态、参考方法、权重和共享适配器散列。体相、纯分子、未知用途、缺失权重及明确停用的模型跳过；无匹配模型时继续几何多样性选样。支持 MACE／UMA、CHGNet、CPU NEP、DeepMD，以及已安装 uMLPs 平台的 TACE／TECE、Nequix、Prophet、M3GNet、DPA、EquFlash ASE 接口。加载成功与适合界面分别记录；共享目录只读，兼容处理只在隔离工作进程中进行。详见[模型适用域与分流](docs/MODEL_ROUTING.zh-CN.md)与[共享通用势接入](docs/SHARED_MODELS.zh-CN.md)。
+3.9 推荐基线为 `balanced-offline-3.9.2`，模型计算前执行 `model-applicability-1.1` 分流：核对明确的训练用途、表面／分子元素、吸附物分子图、电子态、参考方法、权重和共享适配器散列。体相、纯分子、未知用途、缺失权重及明确停用的模型跳过；无匹配模型时继续几何多样性选样。支持 MACE／UMA、CHGNet、CPU NEP、DeepMD，以及已安装 uMLPs 平台的 TACE／TECE、Nequix、Prophet、M3GNet、DPA、EquFlash ASE 接口。加载成功与适合界面分别记录；共享目录只读，兼容处理只在隔离工作进程中进行。详见[模型适用域与分流](docs/MODEL_ROUTING.zh-CN.md)与[共享通用势接入](docs/SHARED_MODELS.zh-CN.md)。
 
-推荐 Python 3.12，需带 Tcl/Tk。进入本目录安装依赖：
+推荐 Python 3.12；桌面模式需带 Tcl/Tk。进入本目录安装依赖：
+
+| 安装范围 | 依赖与能力 |
+|---|---|
+| Core | `requirements-core.txt`：无界面几何生成、碰撞检查、严格查重、POSCAR 导出；不要求 DScribe。 |
+| Scientific | Core ＋ `requirements-backend.txt`：真实 DScribe SOAP 多样性选样；CatKit 按下述独立命令安装。 |
+| ML | Scientific ＋ 对应模型环境和本地权重；模型按输入适用域分流，不随 Core 下载。 |
+| Desktop | `requirements.txt`：Core ＋ Tk 拖放；完整三维另装 `requirements-optional.txt`。 |
+| Full | Desktop ＋ Scientific ＋ 所需的隔离模型环境及三维可选依赖。 |
+
+仅装 Core 时，参数 CLI 不传 `--backend-json`／`--backend-config` 即可运行几何生成，或显式使用 `--backend-json '{"site_backends":["native"],"postprocess":false}'`；终端／桌面向导可在流程设置关闭 SOAP／模型后处理。显式请求 SOAP 而未安装 DScribe 会提示依赖缺失，不以其他向量替代 SOAP。没有适用 ML 模型与没有 SOAP 依赖是两种不同状态。
 
 ```bash
 python -m pip install -r requirements.txt
@@ -45,7 +55,7 @@ adsorb
 
 ## 日常操作
 
-初始距离支持新版自动策略 `contact-distance-2.0`：普通接触使用共价半径，弱接触使用范德华半径（缺值时明确回退），双向氢键统一记录为 H···受体距离；可信分子角色和实际表面端点环境可切换非成键探索通道。保留手动距离倍率、桥/空穴几何求解及旧任务的 `legacy` 重放。新推荐基线为 `balanced-offline-3.9.1`，详见[初始接触距离](docs/CONTACT_DISTANCES.zh-CN.md)。
+初始距离支持新版自动策略 `contact-distance-2.1`：普通接触使用共价半径，弱接触使用范德华半径（缺值时明确回退），双向氢键统一记录为 H···受体距离；可信分子角色和实际表面端点环境可切换非成键探索通道。相对 2.0，物理半径与距离倍率不变，修正倾斜／面内自由接近的周期净空复核，统一历史设置与重放，并保留有限搜索预算和镜像记录。新推荐基线为 `balanced-offline-3.9.2`，详见[初始接触距离](docs/CONTACT_DISTANCES.zh-CN.md)。
 
 1. 在“准备结构”把 POSCAR/CONTCAR 拖入表面卡片，或点击选择文件。自动读取晶胞、原子和约束，预检真空；文件名可无扩展名，支持中文和空格路径。
 2. 输入分子并核对解析身份。`name:CO` 是一氧化碳，`smiles:CO` 是甲醇；GUI 对裸 `CO` 要求明确选择。
@@ -65,7 +75,7 @@ python adsorption-C.py --cli name:CO2 \
 
 每次运行建立独立结果子目录，保存 POSCAR、台账、输入散列、实际参数、随机种子及软件版本。项目忽略这些生成数据；个人结构和结果不随源码上传。
 
-三维查看与选样导出默认将完整吸附物放在晶胞横向中央：整体平移表面与分子，再将表面原子按面内周期折回主晶胞，保留原子顺序、约束、分子连接及吸附关系。导出的 POSCAR 与查看坐标一致，记录表示版本 `adsorbate-centered-ab-1`、接触镜像变换及源/导出文件散列。内部采样库和 ML 参考坐标保留原样，无须重跑旧任务；横向尺寸大于晶胞的分子会提示检查面内扩胞。
+三维查看与选样导出默认将完整吸附物放在晶胞横向中央：整体平移表面与分子，再将表面原子按面内周期折回主晶胞，保留原子顺序、约束、分子连接及吸附关系。导出的 POSCAR 与查看坐标一致，记录表示版本 `adsorbate-centered-ab-1`、接触镜像变换及源/导出文件散列。记录变换另以 `periodic-record-images-2` 标识，同步接触、最近原子对、自由取向的净空限制对及表面氢键供体镜像；回到源坐标时使用各自的逆变换。旧导出按当时实际变换过的字段恢复；无法唯一恢复的接触记录明确标为部分恢复，重新归组时独立保留。内部采样库和 ML 参考坐标保留原样，无须重跑旧任务；横向尺寸大于晶胞的分子会提示检查面内扩胞。
 
 ## 科学能力与验证边界
 
@@ -88,6 +98,8 @@ python tools/verify.py render
 ```
 
 `headless` 用于只装核心依赖的集群；`core` 还包含少量 Tk 桌面适配逻辑检查。GUI 需要可用桌面或 Xvfb；render 需要 VTK/PySide6。`python tools/verify.py all` 以独立进程顺序运行 core、gui、render，避免混用 Tk 生命周期与 VTK 原生渲染。检查程序在临时目录保存测试缓存，完成后清理。
+
+CI 分别检查精简 headless、无科学后端的 Linux／Windows／macOS core，以及安装真实 DScribe 的 Linux／Windows 完整 core。SOAP 集成测试只在科学后端缺失时声明跳过；科学任务先强制导入 DScribe，再运行相同核心测试。原生 GUI 与渲染验收仍单独记录。综合评审的故障处置与独立 DFT 基准规程见[评审回应](docs/REVIEW_RESPONSE.zh-CN.md)。
 
 ## 项目结构
 

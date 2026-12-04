@@ -30,6 +30,7 @@ from adsorption_support.surface_input import inspect_surface, preflight_text, re
 
 
 SCIENTIFIC_DEFAULTS_VERSION = "periodic-contact-3.4.0"
+CONTACT_DISTANCE_DEFAULTS_VERSION = "periodic-contact-distance-3.9.2"
 
 
 def _file_identity(path):
@@ -143,7 +144,7 @@ def _cancelled_preparation(output, source, sampling):
              "similarity": 0, "estimated_total": 0, "status": "cancelled"}
     report = write_reports(run, [], [], {**source, "stats": stats,
                            "schema_version": "adsorption-enumerator-3.2",
-                           "scientific_defaults_version": "periodic-contact-distance-3.9.1" if sampling.distance_policy == "auto" else SCIENTIFIC_DEFAULTS_VERSION,
+                           "scientific_defaults_version": CONTACT_DISTANCE_DEFAULTS_VERSION if sampling.distance_policy == "auto" else SCIENTIFIC_DEFAULTS_VERSION,
                            "contact_distance_policy": policy_metadata(sampling.distance_policy),
                            "sampling": asdict(sampling), "surface_optimized": False,
                            "adsorption_energy_calculated": False,
@@ -160,7 +161,7 @@ def generate_periodic(poscar, adsorbate, output, *, sampling, site_types, repeat
     scientific_version = ("periodic-contact-joint-3.6.0" if backend is not None or sampling.joint_torsions
                           or sampling.experimental_multidentate else SCIENTIFIC_DEFAULTS_VERSION)
     if sampling.distance_policy == "auto":
-        scientific_version = "periodic-contact-distance-3.9.1"
+        scientific_version = CONTACT_DISTANCE_DEFAULTS_VERSION
 
     def report_stage(name, *, done=0, total=None, counts=None):
         nonlocal stage
@@ -284,6 +285,10 @@ def generate_periodic(poscar, adsorbate, output, *, sampling, site_types, repeat
         raise ValueError("所选结合方式与必需锚点未产生可用模式；请检查化学锚点、最大齿数及结合方式。"
                          "需要探索非常规配位时可显式使用 chemistry_policy=geometry。")
     report_stage("枚举候选")
+    distance_search_diagnostics = {"version": "free-clearance-search-1",
+        "scope": "evaluated_free_proposals_before_geometric_screening",
+        "evaluated": 0, "verified": 0, "total_iterations": 0, "skipped_by_reason": {}}
+    sampling._distance_search_diagnostics = distance_search_diagnostics
     streams = []
     for ci, conformer in enumerate(conformers):
         for stream in pose_streams(conformer, sites, modes, sampling, seed + ci * 104729,
@@ -412,7 +417,8 @@ def generate_periodic(poscar, adsorbate, output, *, sampling, site_types, repeat
                     "height": float(np.dot(np.asarray(coords)[list(anchors) if anchors else np.arange(len(coords))].mean(axis=0)
                                              - np.asarray(site["coordinate"]), variant["normal"])),
                     "distance_scale": variant.get("distance_scale"),
-                    "distance_plan": variant.get("distance_plan"),
+                    "distance_plan": ({"provenance_scope": "initial_placement_prior_not_recomputed_after_repair",
+                                       **variant["distance_plan"]} if variant.get("distance_plan") is not None else None),
                     "expected_contacts": contacts,
                     "surface_atoms": list(contact_atoms.values()),
                     "reference_site_atoms": site["surface_atoms"],
@@ -484,6 +490,9 @@ def generate_periodic(poscar, adsorbate, output, *, sampling, site_types, repeat
                 progress(stats["sampled"], planned, {**stats, "stage": stage})
     if stats["status"] == "running":
         stats["status"] = "completed" if files else "no_valid_candidates"
+    if distance_search_diagnostics["skipped_by_reason"]:
+        skipped = sum(distance_search_diagnostics["skipped_by_reason"].values())
+        say(f"初始距离检查：跳过 {skipped} 个无接触约束或未在搜索预算内通过净空复核的自由姿态；原因已记录。")
     report_stage("整理报告", counts=stats)
     for item in coverage:
         item["observed_site_count"] = len(item.pop("observed_sites"))
@@ -507,6 +516,7 @@ def generate_periodic(poscar, adsorbate, output, *, sampling, site_types, repeat
         **source, "schema_version": "adsorption-enumerator-3.2",
         "scientific_defaults_version": scientific_version,
         "contact_distance_policy": policy_metadata(sampling.distance_policy),
+        "distance_search_diagnostics": distance_search_diagnostics,
         "runtime_resources": current_budget().summary() if current_budget() is not None else None,
         "formula": formula(molecule), "poscar": str(poscar), "seed": seed,
         "molecular_charge": source["identity"]["molecular_charge"],

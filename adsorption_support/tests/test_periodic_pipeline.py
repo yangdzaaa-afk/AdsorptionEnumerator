@@ -44,7 +44,7 @@ def test_default_pipeline_saves_periodic_contacts_and_lineage(program, tmp_path)
     poscar, slab = setup(tmp_path)
     result = program.generate(poscar, "CO2", tmp_path / "run", offline=True,
                               make_plot=False, options=small())
-    meta = json.loads(Path(result["metadata"]).read_text())
+    meta = json.loads(Path(result["metadata"]).read_text(encoding="utf-8"))
     assert meta["schema_version"] == "adsorption-enumerator-3.2"
     assert meta["surface_optimized"] is False
     assert meta["adsorption_energy_calculated"] is False
@@ -61,7 +61,7 @@ def test_default_pipeline_saves_periodic_contacts_and_lineage(program, tmp_path)
     all_rows = rows + read_csv(result["rejections_csv"])
     assert len(all_rows) == result["stats"]["attempted"]
     assert len(read_csv(result["membership"])) == result["stats"]["attempted"]
-    ledger = [json.loads(line) for line in Path(meta["candidate_ledger"]).read_text().splitlines()]
+    ledger = [json.loads(line) for line in Path(meta["candidate_ledger"]).read_text(encoding="utf-8").splitlines()]
     assert len(ledger) == result["stats"]["attempted"]
     assert any(any(edge["image"] != [0, 0, 0] for edge in item["expected_contacts"]) for item in ledger)
     adsorbate_indices = [i - 1 for i in meta["adsorbate_poscar_indices"]]
@@ -131,7 +131,7 @@ def test_approximate_membership_retains_both_poscars(program, tmp_path, monkeypa
     original_bytes = {file: Path(file).read_bytes() for file in result["files"]}
     curated = curate_run(result["output"], tolerance=.1, log=lambda _: None)
     assert len(curated["files"]) == 1
-    assert json.loads(Path(curated["metadata"]).read_text())["curation"]["contact_aware"]
+    assert json.loads(Path(curated["metadata"]).read_text(encoding="utf-8"))["curation"]["contact_aware"]
     assert all(Path(file).read_bytes() == content for file, content in original_bytes.items())
 
 
@@ -151,7 +151,7 @@ def test_cancelled_preparation_writes_cancelled_report(program, tmp_path):
                               make_plot=False, options=small(), cancel_event=stop)
     assert result["stats"]["status"] == "cancelled"
     assert result["files"] == []
-    metadata = json.loads(Path(result["metadata"]).read_text())
+    metadata = json.loads(Path(result["metadata"]).read_text(encoding="utf-8"))
     assert metadata["cancelled_during"] == "preparation"
     assert metadata["effective_config"]["adsorbate"] == "C"
     assert metadata["replay_argv"][2] == "--cli"
@@ -201,7 +201,7 @@ def test_cross_boundary_cif_keeps_h2_bond_in_final_poscar(program, tmp_path):
         options=small(anchors="1", max_denticity=1, free_orientations=0,
                       distance_scales=[1.], budget_per_stratum=4),
     )
-    metadata = json.loads(Path(result["metadata"]).read_text())
+    metadata = json.loads(Path(result["metadata"]).read_text(encoding="utf-8"))
     assert metadata["molecular_input_provenance"]["component"] == 1
     indices = [index - 1 for index in metadata["adsorbate_poscar_indices"]]
     assert result["files"]
@@ -213,13 +213,13 @@ def test_cross_boundary_cif_keeps_h2_bond_in_final_poscar(program, tmp_path):
 def test_left_handed_input_keeps_output_contact_images_and_surface_side(program, tmp_path):
     poscar = tmp_path / "POSCAR_left_handed"
     poscar.write_text("left handed square\n1\n-2.6 0 0\n0 2.6 0\n0 0 20\n"
-                      "Cu\n1\nSelective dynamics\nCartesian\n0.3 0.4 5 F T F\n")
+                      "Cu\n1\nSelective dynamics\nCartesian\n0.3 0.4 5 F T F\n", encoding="utf-8")
     result = program.generate(
         poscar, "O", tmp_path / "left_handed", offline=True, optimize=False, make_plot=False,
         options=small(anchors="1", max_denticity=1, free_orientations=0,
                       distance_scales=[1.], budget_per_stratum=1),
     )
-    metadata = json.loads(Path(result["metadata"]).read_text())
+    metadata = json.loads(Path(result["metadata"]).read_text(encoding="utf-8"))
     np.testing.assert_array_equal(metadata["input_cell_basis_transform"], np.diag([-1, 1, 1]))
     np.testing.assert_allclose(metadata["surface_normal"], [0, 0, 1], atol=1e-9)
     rows = read_csv(result["csv"])
