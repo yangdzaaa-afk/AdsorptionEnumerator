@@ -208,13 +208,15 @@ def test_container_environment_cannot_change_import_paths_or_use_relative_paths(
         catalog_configurations(installed["root"], runtimes)
 
 
-@pytest.mark.skipif(sys.platform == "win32", reason="POSIX venv symlink fixture")
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX runtime interpreter fixture")
 def test_existing_container_runtime_executes_worker_without_launching_another_container(installed, monkeypatch):
     configure(installed)
     runtimes = container_settings(installed)
     interpreter = Path(runtimes["materials"]["python"])
-    interpreter.unlink()
-    interpreter.symlink_to(sys.executable)
+    # A symlink in a synthetic venv without pyvenv.cfg would bypass the
+    # installed test environment; keep its configured interpreter intact.
+    interpreter.write_text("#!/bin/sh\nexec " + shlex.quote(sys.executable) + ' "$@"\n', encoding="utf-8")
+    interpreter.chmod(0o755)
     config = permitted(catalog_configurations(installed["root"], runtimes)[0])
     monkeypatch.setenv("SINGULARITY_CONTAINER", "/explicit/runtime.sif")
     with LocalModelCalculator(config) as calculator:
