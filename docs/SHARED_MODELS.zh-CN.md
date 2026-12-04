@@ -19,6 +19,8 @@ python tools/import_model_catalog.py \
 
 公共运行入口会替换容器内 `PYTHONPATH`。本应用通过明确源码路径引导自己的持久工作进程，随后调用散列绑定的公共计算器接口；只在该隔离进程中导入模型。传入 `UMLP_THREADS`，默认单线程；未逐模型验收的动态线程调整不自动开启。设备固定 CPU，保留现有合计内存协作限流和模型顺序执行。
 
+若吸附程序已经运行在极简 Singularity 容器中，不能再次调用需要宿主机工具的公共容器包装器。部署可通过 `--container-runtime-json` 明确提供每个 runtime 的 `{container, python, environment}` 映射：镜像为已核对的绝对路径，解释器必须为该目录的 `envs/<runtime>/bin/python`，环境仅接受从公共包装器核对的 `LD_LIBRARY_PATH`／`LD_PRELOAD`／`DGLBACKEND`。只在当前容器身份匹配时使用该解释器，不解析或猜测任意 shell 命令；工作进程回执保存实际执行方式和环境声明。容器外仍调用公共包装器，镜像不匹配直接报错。
+
 导入项使用 `public-catalog-unqualified`，明确表示“已登记，但尚未核实吸附界面适用域”。公共安装的 `passed` 状态、文件存在、包版本、此次加载成功及输入适用性分别记录。原有已核实模型继续按原分流；新增体相或分子模型不会仅凭元素齐全进入周期吸附筛选。明确的自定义 `applicability` 仍沿用现有证据、元素、分子图和电子态检查。AIMNet2／OrbMol 的分子用途不能直接用于整个金属吸附界面。
 
 ## 原有 uMLPs 接口

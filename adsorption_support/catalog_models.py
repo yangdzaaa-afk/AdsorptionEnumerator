@@ -304,3 +304,42 @@ def build_catalog(config):
                 "energy_units": "eV", "force_units": "eV/angstrom", "charge_spin_conditioned": False,
                 "supports_thread_tuning": False, "validation_evidence": []}
     return calculator, identity
+
+
+def validate_container_runtime(value):
+    """Validate an explicit alternative for a caller already in its container."""
+    if (not isinstance(value, dict) or set(value) != {"container", "python", "environment"}
+            or not isinstance(value["environment"], dict)
+            or set(value["environment"]) - {"LD_LIBRARY_PATH", "LD_PRELOAD", "DGLBACKEND"}):
+        raise ValueError("container_runtime 需要 container/python/environment，环境仅支持 LD_LIBRARY_PATH/LD_PRELOAD/DGLBACKEND。")
+    for key in ("container", "python"):
+        if not Path(_text(value[key], key)).is_absolute():
+            raise ValueError("容器运行配置需要绝对路径。")
+    for key, text in value["environment"].items():
+        _text(text, key)
+    return deepcopy(value)
+
+
+def catalog_worker_runtime(config, resolved, environment):
+    """Select the public wrapper or a declared interpreter in this exact image.
+
+    A nested Singularity launch is unavailable in some minimal images. The
+    alternative is explicit deployment configuration copied from the public
+    wrapper's environment, not shell parsing or a guessed interpreter.
+    """
+    declared = config.get("container_runtime")
+    current = environment.get("SINGULARITY_CONTAINER") or environment.get("APPTAINER_CONTAINER")
+    if declared is None or current is None:
+        return config["python"], {"mode": "public_wrapper", "python": config["python"]}
+    declared = validate_container_runtime(declared)
+    if Path(current).resolve() != Path(declared["container"]).resolve():
+        raise ValueError("当前容器与公共模型登记的容器运行配置不匹配。")
+    expected = Path(resolved["catalog_root"]) / "envs" / resolved["runtime"] / "bin/python"
+    interpreter = Path(declared["python"])
+    # Preserve the venv interpreter path rather than resolving its symlink.
+    if interpreter.absolute() != expected.absolute() or not interpreter.is_file():
+        raise ValueError("容器内解释器必须是所选公共模型的已登记运行环境。")
+    environment.update(declared["environment"])
+    environment["UMLP_RUNTIME"] = resolved["runtime"]
+    return str(interpreter), {"mode": "declared_existing_container", **declared,
+                              "public_wrapper_sha256": resolved["runtime_wrapper_sha256"]}

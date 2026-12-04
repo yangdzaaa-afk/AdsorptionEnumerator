@@ -13,6 +13,7 @@ import pytest
 
 from adsorption_support.backend_config import BackendOptions, load_backend_config
 from adsorption_support.catalog_import import catalog_configurations, merge_catalog
+from adsorption_support.catalog_models import catalog_worker_runtime, resolve_catalog_model
 from adsorption_support.model_routing import applicability_reasons, context_from_atoms, route_options
 from adsorption_support.model_worker import load_model
 from adsorption_support.models import LocalModelCalculator
@@ -169,3 +170,55 @@ def test_import_cli_creates_a_new_config_and_refuses_overwrite(installed, tmp_pa
     before = output.read_bytes()
     again = subprocess.run(command, capture_output=True, encoding="utf-8")
     assert again.returncode != 0 and output.read_bytes() == before
+
+
+def container_settings(installed):
+    interpreter = installed["root"] / "envs/materials/bin/python"
+    interpreter.parent.mkdir(parents=True)
+    interpreter.write_text("placeholder for runtime selection tests", encoding="utf-8")
+    return {"materials": {"container": "/explicit/runtime.sif", "python": str(interpreter),
+                          "environment": {"DGLBACKEND": "pytorch"}}}
+
+
+def test_container_alternative_is_explicit_and_bound_to_model_runtime(installed):
+    configure(installed)
+    runtimes = container_settings(installed)
+    config = catalog_configurations(installed["root"], runtimes)[0]
+    resolved = resolve_catalog_model(installed["root"], config["weight_ref"], verify_weights=False)
+    environment = {"SINGULARITY_CONTAINER": "/explicit/runtime.sif"}
+    executable, identity = catalog_worker_runtime(config, resolved, environment)
+    assert executable == runtimes["materials"]["python"]
+    assert environment["DGLBACKEND"] == "pytorch" and environment["UMLP_RUNTIME"] == "materials"
+    assert identity["mode"] == "declared_existing_container"
+    assert catalog_worker_runtime(config, resolved, {})[0] == config["python"]
+    with pytest.raises(ValueError, match="不匹配"):
+        catalog_worker_runtime(config, resolved, {"SINGULARITY_CONTAINER": "/other/runtime.sif"})
+    config["container_runtime"]["python"] = sys.executable
+    with pytest.raises(ValueError, match="已登记运行环境"):
+        catalog_worker_runtime(config, resolved, environment)
+
+
+@pytest.mark.parametrize("change", [{"environment": {"PYTHONPATH": "/unbound"}},
+                                   {"python": "relative-python"}, {"container": "relative.sif"}])
+def test_container_environment_cannot_change_import_paths_or_use_relative_paths(installed, change):
+    configure(installed)
+    runtimes = container_settings(installed)
+    runtimes["materials"].update(change)
+    with pytest.raises(ValueError):
+        catalog_configurations(installed["root"], runtimes)
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX venv symlink fixture")
+def test_existing_container_runtime_executes_worker_without_launching_another_container(installed, monkeypatch):
+    configure(installed)
+    runtimes = container_settings(installed)
+    interpreter = Path(runtimes["materials"]["python"])
+    interpreter.unlink()
+    interpreter.symlink_to(sys.executable)
+    config = permitted(catalog_configurations(installed["root"], runtimes)[0])
+    monkeypatch.setenv("SINGULARITY_CONTAINER", "/explicit/runtime.sif")
+    with LocalModelCalculator(config) as calculator:
+        source = atoms()
+        source.calc = calculator
+        assert np.isfinite(source.get_potential_energy())
+        assert calculator.model_info["execution_runtime"]["mode"] == "declared_existing_container"

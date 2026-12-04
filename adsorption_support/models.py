@@ -63,13 +63,16 @@ class LocalModelCalculator(Calculator):
             environment["TORCHDYNAMO_DISABLE"] = "1"
             environment["TORCH_COMPILE_DISABLE"] = "1"
         command = [self.config.get("python") or sys.executable, "-B", "-m", "adsorption_support.model_worker"]
+        execution_runtime = None
         if self.config["kind"] == "public_catalog":
+            from .catalog_models import catalog_worker_runtime
             environment["UMLP_THREADS"] = str(self.current_threads)
+            runtime_python, execution_runtime = catalog_worker_runtime(self.config, resolved, environment)
             # The public wrapper intentionally replaces PYTHONPATH inside its
             # clean container; bootstrap only our explicitly selected source.
             bootstrap = (f"import sys; sys.path.insert(0, {str(Path(__file__).resolve().parents[1])!r}); "
                          "from adsorption_support.model_worker import main; raise SystemExit(main())")
-            command = [self.config["python"], "-B", "-c", bootstrap]
+            command = [runtime_python, "-B", "-c", bootstrap]
         self.process = subprocess.Popen(command, stdin=subprocess.PIPE,
                                         stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
                                         encoding="utf-8", bufsize=1, env=environment)
@@ -86,6 +89,8 @@ class LocalModelCalculator(Calculator):
             reader.start()
         try:
             self.model_info = self._request({"action": "load", "model": self.config})["model"]
+            if execution_runtime is not None:
+                self.model_info["execution_runtime"] = execution_runtime
         except BaseException:
             self.close()
             raise
@@ -194,7 +199,12 @@ class LocalModelCalculator(Calculator):
         for reader in self.readers:
             reader.join(timeout=1)
         for stream in (self.process.stdin, self.process.stdout, self.process.stderr):
-            stream.close()
+            try:
+                stream.close()
+            except OSError:
+                # A failed launcher can leave buffered stdin on a closed pipe;
+                # cleanup must preserve its original diagnostic exception.
+                pass
 
     def __enter__(self):
         return self

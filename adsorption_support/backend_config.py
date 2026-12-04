@@ -108,7 +108,7 @@ class BackendOptions:
         if result.models and not result.postprocess:
             raise ValueError("模型预弛豫需要启用 SOAP 与后处理。")
         for model in result.models:
-            known = {"kind", "path", "python", "head", "task", "device", "dtype", "threads", "timeout", "name", "scope", "energy_quantity", "dispersion", "profile", "applicability", "expected_sha256", "checkpoint_version", "adapter", "adapter_root", "expected_adapter_sha256", "enabled", "disabled_reason", "catalog_root", "weight_ref", "expected_catalog_sha256", "expected_runtime_sha256"}
+            known = {"kind", "path", "python", "head", "task", "device", "dtype", "threads", "timeout", "name", "scope", "energy_quantity", "dispersion", "profile", "applicability", "expected_sha256", "checkpoint_version", "adapter", "adapter_root", "expected_adapter_sha256", "enabled", "disabled_reason", "catalog_root", "weight_ref", "expected_catalog_sha256", "expected_runtime_sha256", "container_runtime"}
             if set(model) - known:
                 raise ValueError(f"未知模型配置字段：{sorted(set(model) - known)}")
             if model.get("kind") not in {"mace", "uma", "chgnet", "nep", "deepmd", "shared_umlp", "public_catalog"}:
@@ -144,9 +144,12 @@ class BackendOptions:
                     raise ValueError("public_catalog 的模型身份由精确目录条目决定，不接受 adapter/head/task 覆盖。")
                 if model.get("threads", 1) > 10:
                     raise ValueError("公共模型入口 threads 不得超过 10。")
+                if "container_runtime" in model:
+                    from .catalog_models import validate_container_runtime
+                    validate_container_runtime(model["container_runtime"])
             elif any(key in model for key in ("adapter", "adapter_root", "expected_adapter_sha256")):
                 raise ValueError("共享适配器字段仅用于 shared_umlp。")
-            if model["kind"] != "public_catalog" and any(key in model for key in ("catalog_root", "weight_ref", "expected_catalog_sha256", "expected_runtime_sha256")):
+            if model["kind"] != "public_catalog" and any(key in model for key in ("catalog_root", "weight_ref", "expected_catalog_sha256", "expected_runtime_sha256", "container_runtime")):
                 raise ValueError("公共目录字段仅用于 public_catalog。")
             if model.get("device", "cpu") not in {"cpu", "mps", "cuda"}:
                 raise ValueError("模型 device 必须为 cpu / mps / cuda。")
