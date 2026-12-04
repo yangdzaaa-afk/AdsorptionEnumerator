@@ -60,10 +60,14 @@ worker.catkit_sites = fake_sites
 raise SystemExit(worker.main())
 """
         request = {"name": "中文权重：“测试”"}
+    # Match production's ASCII module invocation: Python must start before
+    # worker main can configure its pipes, even with an ASCII filesystem locale.
+    code = code.encode("ascii", errors="backslashreplace").decode("ascii")
     completed = subprocess.run([sys.executable, "-c", code], cwd=ROOT,
         input=(json.dumps(request, ensure_ascii=False) + "\n").encode("utf-8"),
         stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-        env={**os.environ, "PYTHONIOENCODING": "cp1252", "PYTHONUTF8": "0"}, timeout=30)
+        env={**os.environ, "LC_ALL": "C", "LANG": "C", "PYTHONCOERCECLOCALE": "0",
+             "PYTHONIOENCODING": "cp1252", "PYTHONUTF8": "0"}, timeout=30)
     assert completed.returncode == 0, completed.stderr.decode("utf-8", errors="replace")
     reply = json.loads(completed.stdout.decode("utf-8"))
     assert reply["ok"]
