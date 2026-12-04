@@ -91,6 +91,17 @@ def test_same_public_weights_with_different_modal_selection_remain_distinct(inst
     assert first["scientific_model_id"] != second["scientific_model_id"]
 
 
+def test_metadata_pin_failure_is_not_reported_as_missing_weights(installed, tmp_path):
+    public = mace_catalog(installed)
+    public["expected_adapter_sha256"] = "0" * 64
+    selected, report = routed(tmp_path, [public])
+    assert not selected.models
+    decision = report["decisions"][0]
+    assert decision["file_present"] is None
+    assert "目录核验失败" in "；".join(decision["reasons"])
+    assert "本地权重缺失" not in decision["reasons"]
+
+
 def test_one_routing_call_parses_each_catalog_and_fingerprints_adapter_once(installed, tmp_path, monkeypatch):
     configure(installed)
     for number in range(3):

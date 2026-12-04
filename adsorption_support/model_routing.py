@@ -189,11 +189,11 @@ def route_options(run, settings, *, injected=False, log=None):
                 source_hash = catalog_identity["adapter_sha256"]
                 actual_hash = catalog_identity["weights_sha256"] if catalog_identity["weights_verified"] else None
             except (OSError, ValueError, KeyError) as error:
-                present = False
+                present = None
                 reasons.append("公共模型目录核验失败：" + str(error))
         else:
             present = checkpoint_present(config)
-        if not present:
+        if present is False:
             reasons.append("本地权重缺失。")
         if config.get("python") and not Path(config["python"]).is_file():
             reasons.append("模型专用解释器缺失。")
