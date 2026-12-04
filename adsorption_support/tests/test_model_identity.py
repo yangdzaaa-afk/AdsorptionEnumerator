@@ -98,8 +98,30 @@ def test_metadata_pin_failure_is_not_reported_as_missing_weights(installed, tmp_
     assert not selected.models
     decision = report["decisions"][0]
     assert decision["file_present"] is None
+    assert decision["validation_state"] == "metadata_unverifiable"
+    assert decision["metadata_verifiable"] is False
     assert "目录核验失败" in "；".join(decision["reasons"])
     assert "本地权重缺失" not in decision["reasons"]
+
+
+@pytest.mark.parametrize("change,state,present", [("missing", "weights_missing", False),
+    ("size", "weights_integrity_failed", True), ("sha", "weights_integrity_failed", True)])
+def test_weight_absence_and_integrity_failure_remain_separate_from_metadata(installed, tmp_path, change, state, present):
+    public = mace_catalog(installed)
+    content = installed["path"].read_bytes()
+    if change == "missing":
+        installed["path"].unlink()
+    elif change == "size":
+        installed["path"].write_bytes(content + b"x")
+    else:
+        installed["path"].write_bytes(bytes([content[0] ^ 1]) + content[1:])
+    selected, report = routed(tmp_path, [public])
+    assert not selected.models
+    decision = report["decisions"][0]
+    assert decision["file_present"] is present
+    assert decision["validation_state"] == state
+    assert decision["metadata_verifiable"] is True
+    assert not any("目录核验失败" in reason for reason in decision["reasons"])
 
 
 def test_one_routing_call_parses_each_catalog_and_fingerprints_adapter_once(installed, tmp_path, monkeypatch):

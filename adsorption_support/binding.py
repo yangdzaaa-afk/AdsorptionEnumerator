@@ -9,7 +9,7 @@ No energetic interface model or internal molecular deformation is used here.
 from __future__ import annotations
 
 from collections import defaultdict, deque
-from copy import copy
+from copy import copy, deepcopy
 from itertools import chain, combinations, islice, product
 from hashlib import sha256
 import json
@@ -22,7 +22,7 @@ from rdkit import Chem
 from scipy.optimize import least_squares, minimize_scalar
 from scipy.spatial import cKDTree
 from scipy.spatial.transform import Rotation
-from adsorption_support.orientation import contact_reference_rotations, progressive_rotations, rigid_orientation, sampling_seed
+from adsorption_support.orientation import contact_reference_rotations, progressive_rotations, repaired_orientation, rigid_orientation, sampling_seed
 from adsorption_support.matching import match_site
 from adsorption_support.contact_distances import distance_prior
 
@@ -1033,6 +1033,123 @@ def _site_orientation_key(site):
             str(site.get("site_type", "")), endpoints)
 
 
+def _lazy_site_poses(conformer, sites, mode, options, rng, atoms, tree, periodic,
+                     selected_surface, region, seed_identity, diagnostics):
+    """Materialize site generators only on their first round-robin visit.
+
+    Creating _site_poses does not consume RNG. This preserves the eager
+    round-robin sequence, including shared RNG ordering, without allocating
+    a generator/options copy for every site before the first raw draw.
+    Stream descriptors and site lists are still finite, eager metadata.
+    """
+    active = deque()
+    cancel = _option(options, "_cancel_event", None)
+
+    def check():
+        if cancel is not None and cancel.is_set():
+            raise InterruptedError("位点生成已取消。")
+
+    try:
+        for site_rank, site in enumerate(sites):
+            check()
+            site_options = copy(options)
+            values = {"orientation_phase": int(_option(options, "orientation_phase", 0)) + site_rank,
+                      "orientation_seed": seed_identity, "orientation_site_rank": site_rank}
+            if isinstance(site_options, dict):
+                site_options.update(values)
+            else:
+                for key, value in values.items():
+                    setattr(site_options, key, value)
+            generator = _site_poses(conformer, site, mode, site_options, rng, atoms, tree, periodic)
+            if region:
+                generator = _region_poses(generator, selected_surface,
+                                          _option(options, "surface_region_rule", "any"))
+            diagnostics["constructed"] += 1
+            try:
+                first = next(generator)
+            except StopIteration:
+                generator.close()
+                continue
+            active.append(generator)
+            diagnostics["active"] = len(active)
+            diagnostics["peak_active"] = max(diagnostics["peak_active"], len(active))
+            yield first
+        while active:
+            check()
+            generator = active.popleft()
+            try:
+                pose = next(generator)
+            except StopIteration:
+                generator.close()
+                diagnostics["active"] = len(active)
+                continue
+            active.append(generator)
+            yield pose
+    finally:
+        for generator in active:
+            generator.close()
+        diagnostics["active"] = 0
+
+
+def replay_local_coords(parent_coords, proposal):
+    """Replay a proposal in source Cartesian coordinates, before any repair."""
+    coords = np.asarray(parent_coords, dtype=float)
+    digest = sha256(np.asarray(coords, dtype="<f8").tobytes()).hexdigest()
+    if proposal.get("parent_coords_sha256") != digest:
+        raise ValueError("局部采样父构型坐标散列不匹配。")
+    matrix = np.asarray(proposal["rotation_matrix_cartesian"], dtype=float)
+    pivot = np.asarray(proposal["pivot_cartesian"], dtype=float)
+    shift = np.asarray(proposal["translation_cartesian"], dtype=float)
+    if (matrix.shape != (3, 3) or pivot.shape != (3,) or shift.shape != (3,)
+            or not np.isfinite(matrix).all() or not np.isfinite(pivot).all() or not np.isfinite(shift).all()
+            or not np.allclose(matrix @ matrix.T, np.eye(3), atol=1e-8, rtol=0)
+            or not np.isclose(np.linalg.det(matrix), 1., atol=1e-8, rtol=0)):
+        raise ValueError("局部采样需要有限且保持手性的刚体旋转、旋转中心和位移。")
+    return (coords - pivot) @ matrix.T + pivot + shift
+
+
+def local_contact_poses(parent, candidate_id):
+    """Finite rigid neighbourhood, admitted only through the usual screen.
+
+    Single-anchor rotation fixes the anchor and all its contact distances.
+    Free poses also explore small translations. Multi-anchor, directional
+    hydrogen bonds and internal torsions are deliberately outside v1.
+    No energy ranking or automatic strain judgement is involved.
+    """
+    mode = parent["mode"]
+    kind = mode["kind"]
+    if (kind not in {"single", "free"} or parent.get("orientation") is None
+            or mode.get("interaction_type", "chemical") not in {"chemical", "weak_atomic_contact"}):
+        return
+    coords = np.asarray(parent["coords"], dtype=float)
+    anchors = mode.get("anchors", ())
+    if kind == "single" and len(anchors) != 1:
+        return
+    pivot = coords[int(anchors[0])] if kind == "single" and len(anchors) == 1 else coords.mean(axis=0)
+    frame = _frame(parent["normal"])
+    motions = [(Rotation.from_rotvec(np.deg2rad(angle) * frame[:, axis]).as_matrix(), np.zeros(3))
+               for axis in (2, 0, 1) for angle in (12., -12.)]
+    if kind == "free":
+        motions.extend((np.eye(3), .15 * sign * frame[:, axis]) for axis in (0, 1, 2) for sign in (1, -1))
+    digest = sha256(np.asarray(coords, dtype="<f8").tobytes()).hexdigest()
+    for index, (matrix, shift) in enumerate(motions):
+        proposal = {"policy": "local-contact-neighbourhood-1", "parent_candidate_id": candidate_id,
+                    "parent_coords_sha256": digest, "proposal_index": index,
+                    "rotation_matrix_cartesian": matrix.tolist(), "pivot_cartesian": pivot.tolist(),
+                    "translation_cartesian": shift.tolist(), "stage": "raw_proposal_before_screen_repair",
+                    "constraint": "fixed_single_anchor" if kind == "single" else "free_rigid_body",
+                    "reason": "structurally_novel_parent_neighbourhood_not_energy_selected"}
+        result = deepcopy(parent)
+        orientation = repaired_orientation(parent["orientation"], matrix, pivot, shift)
+        if not parent["orientation"].get("repair_applied"):
+            orientation.pop("repair_applied", None)
+        orientation["local_proposal_applied"] = True
+        result.update(coords=replay_local_coords(coords, proposal), local_proposal=proposal,
+                      orientation=orientation,
+                      azimuth=None, tilt=None, roll=None, repair=None)
+        yield result
+
+
 def pose_streams(conformer, sites, modes, options, seed=61453, *, max_streams=None, slab=None):
     """Return streams separating environment/mode/conformer/approach/distance.
 
@@ -1082,6 +1199,9 @@ def pose_streams(conformer, sites, modes, options, seed=61453, *, max_streams=No
     maximum = int(_option(options, "max_denticity", 2))
     streams = []
     for mode in modes:
+        cancel = _option(options, "_cancel_event", None)
+        if cancel is not None and cancel.is_set():
+            raise InterruptedError("分层准备已取消。")
         if mode.get("denticity", len(mode["anchors"])) > maximum:
             continue
         if mode["kind"] == "free" and int(_option(options, "free_orientations", 4)) == 0:
@@ -1146,26 +1266,14 @@ def pose_streams(conformer, sites, modes, options, seed=61453, *, max_streams=No
                 child_seed = np.random.SeedSequence(seed, spawn_key=tuple(
                     int.from_bytes(digest[offset:offset + 4], "big") for offset in range(0, 16, 4)))
                 rng = np.random.default_rng(child_seed)
-                generators = []
-                for site_rank, site in enumerate(ordered_sites):
-                    site_options = copy(local_options)
-                    phase = int(_option(options, "orientation_phase", 0)) + site_rank
-                    if isinstance(site_options, dict):
-                        site_options["orientation_phase"] = phase
-                        site_options["orientation_seed"] = {"root_seed": int(seed), "stream_spawn_key": list(child_seed.spawn_key),
-                                                            "identity_version": "stream-key-sha256-1"}
-                        site_options["orientation_site_rank"] = site_rank
-                    else:
-                        site_options.orientation_phase = phase
-                        site_options.orientation_seed = {"root_seed": int(seed), "stream_spawn_key": list(child_seed.spawn_key),
-                                                         "identity_version": "stream-key-sha256-1"}
-                        site_options.orientation_site_rank = site_rank
-                    generator = _site_poses(conformer, site, local_mode, site_options, rng, atoms, tree, periodic)
-                    if region:
-                        generator = _region_poses(generator, selected_surface,
-                                                  _option(options, "surface_region_rule", "any"))
-                    generators.append(generator)
-                generator = _round_robin(generators)
+                diagnostics = {"version": "lazy-site-generators-1", "constructed": 0,
+                               "active": 0, "peak_active": 0, "available_sites": len(ordered_sites)}
+                generator = _lazy_site_poses(
+                    conformer, ordered_sites, local_mode, local_options, rng, atoms, tree, periodic,
+                    selected_surface, region, {"root_seed": int(seed),
+                        "stream_spawn_key": list(child_seed.spawn_key), "identity_version": "stream-key-sha256-1"},
+                    diagnostics)
+                close = generator.close
                 if region and _option(options, "search_strategy", "stratified") != "adaptive":
                     first = next(generator, None)
                     if first is None:
@@ -1180,6 +1288,8 @@ def pose_streams(conformer, sites, modes, options, seed=61453, *, max_streams=No
                     "environment": environment, "mode": local_mode,
                     "approach_label": approach, "distance_scale": float(scale),
                     "contact_pattern": pattern, "site_count": len(local_sites),
+                    "preparation": diagnostics,
+                    "close": close,
                     "generator": generator,
                 })
     return streams

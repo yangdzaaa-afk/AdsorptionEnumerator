@@ -177,6 +177,7 @@ def route_options(run, settings, *, injected=False, log=None):
             reasons.insert(0, "已停用：" + config["disabled_reason"])
         path = Path(config["path"]).expanduser()
         catalog_identity, source_hash, actual_hash = None, None, None
+        validation_state, metadata_verifiable = None, None
         if config["kind"] == "public_catalog":
             try:
                 root = str(Path(config["catalog_root"]).expanduser().resolve())
@@ -188,11 +189,17 @@ def route_options(run, settings, *, injected=False, log=None):
                 present = catalog_identity["file_present"]
                 source_hash = catalog_identity["adapter_sha256"]
                 actual_hash = catalog_identity["weights_sha256"] if catalog_identity["weights_verified"] else None
+                validation_state = catalog_identity["validation_state"]
+                metadata_verifiable = True
             except (OSError, ValueError, KeyError) as error:
-                present = None
-                reasons.append("公共模型目录核验失败：" + str(error))
+                present = getattr(error, "file_present", None)
+                validation_state = getattr(error, "validation_state", "metadata_unverifiable")
+                metadata_verifiable = getattr(error, "metadata_verifiable", False)
+                label = "公共模型权重核验失败：" if metadata_verifiable else "公共模型目录核验失败："
+                reasons.append(label + str(error))
         else:
             present = checkpoint_present(config)
+            validation_state = "present_unverified" if present else "weights_missing"
         if present is False:
             reasons.append("本地权重缺失。")
         if config.get("python") and not Path(config["python"]).is_file():
@@ -206,8 +213,11 @@ def route_options(run, settings, *, injected=False, log=None):
                 reasons.append("共享适配器目录缺失或不完整。")
         if config["kind"] != "public_catalog":
             actual_hash = checkpoint_digest(path) if present and not reasons else None
+            if actual_hash:
+                validation_state = "verified"
         if actual_hash and config.get("expected_sha256") and actual_hash != config["expected_sha256"]:
             reasons.append("权重散列与注册记录不同。")
+            validation_state = "weights_integrity_failed"
         reference = (profile_for(config) or {}).get("reference")
         dispersion = config.get("dispersion")
         correction = {"functional": dispersion["functional"], "damping": dispersion.get("damping", "d3bj"),
@@ -229,6 +239,7 @@ def route_options(run, settings, *, injected=False, log=None):
                 if catalog_identity else config.get("head") or config.get("task") or config.get("adapter"), "dispersion": correction,
             "adapter_sha256": source_hash,
             "file_present": present, "load_verified_this_run": False,
+            "validation_state": validation_state, "metadata_verifiable": metadata_verifiable,
             "decision": "excluded" if reasons else "primary" if len(selected) == 1 else "reviewer",
             "reasons": reasons or ["符合已声明的保守适用域；本轮仍为探索性模型筛选。"],
             "checkpoint_sha256": actual_hash, "identity": identity}

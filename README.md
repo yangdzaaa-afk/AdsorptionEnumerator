@@ -83,9 +83,11 @@ python adsorption-C.py --cli name:CO2 \
 
 `73242ea` 保留为 `v3.9.2-stable` 检查点。默认 `search_strategy="stratified"`，旧任务缺少此字段时仍使用稳定分层流程。新增 `adaptive` 选项共用原有摆放、碰撞检查、严格去重和模型后处理；先覆盖不同接触分层，再交替按几何新颖产出和欠采样程度追加预算。预算小于分层数量时明确记录部分覆盖。
 
-GUI 在高级接触设置选择“渐进自适应采样（实验）”；终端高级采样提示输入 `s`；参数 CLI 添加 `--search-strategy adaptive`。普通单齿和自由姿态先给出几何参考方向，再使用可重放的 Sobol 取向；双齿、三齿、π／环面等约束通道保留原几何逻辑。新策略独立记录 `periodic-adaptive-search-1.0`，当前不替换推荐基线。
+GUI 在高级接触设置选择“渐进自适应采样（实验）”；终端高级采样提示输入 `s`；参数 CLI 添加 `--search-strategy adaptive`。普通单齿和自由姿态先给出几何参考方向，再使用可重放的 Sobol 取向；双齿、三齿、π／环面等约束通道保留原几何逻辑。交错反馈策略独立记录 `periodic-adaptive-search-1.1`，当前不替换推荐基线。
 
 固定 32 个起点的合成表面／SMILES 小试已验证这条流程可以工作，并检查了平躺、竖直等姿态覆盖；严格不重复数量、几何通过率与低能盆地召回分别解释。使用说明、逐例结果及复跑入口见[渐进搜索](docs/ADAPTIVE_SEARCH.zh-CN.md)。
+
+可选结构反馈与父候选局部采样通过 CLI／Python 接入：在 `--search-strategy adaptive` 后添加 `--novelty-policy structural`，局部提案另加 `--local-refinement`。两者共用原始预算，独立记录实验版本，稳定默认不变。位点生成器改为按需创建；`tools/compare_search.py` 支持多预算成对对照及准备阶段资源测量，`tools/read_dft_results.py` 回读已有 VASP 结果并核对科学资格。真实 DFT 召回仍未测量；实现、反例、复跑格式与验收边界见[本轮科学搜索验收](docs/SCIENTIFIC_SEARCH_ACCEPTANCE.zh-CN.md)。
 
 ## 科学能力与验证边界
 

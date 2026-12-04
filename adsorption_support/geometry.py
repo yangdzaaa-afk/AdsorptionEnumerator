@@ -71,6 +71,8 @@ class SamplingOptions:
     torsion_max_evaluations: int = 80
     workflow_preset: str | None = None
     search_strategy: str = "stratified"
+    novelty_policy: str = "retention"
+    local_refinement: bool = False
 
     @classmethod
     def from_dict(cls, data=None, height=2.0):
@@ -80,6 +82,14 @@ class SamplingOptions:
         if values.get("heights") is None:
             values["heights"] = (height,)
         result = cls(**values)
+        if not isinstance(result.novelty_policy, str) or result.novelty_policy not in {"retention", "structural"}:
+            raise ValueError("novelty_policy 必须为 retention 或 structural。")
+        if not isinstance(result.local_refinement, bool):
+            raise ValueError("local_refinement 必须为布尔值。")
+        if (result.novelty_policy != "retention" or result.local_refinement) and result.search_strategy != "adaptive":
+            raise ValueError("结构新颖性和局部采样需要 search_strategy=adaptive。")
+        if result.local_refinement and result.novelty_policy != "structural":
+            raise ValueError("局部采样需要 novelty_policy=structural。")
         if result.distance_policy not in {"auto", "legacy"}:
             raise ValueError("distance_policy 必须为 auto 或 legacy。")
         if result.workflow_preset is not None and (not isinstance(result.workflow_preset, str) or not result.workflow_preset.strip()):

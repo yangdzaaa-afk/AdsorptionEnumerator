@@ -33,11 +33,12 @@ def graph_permutations(molecule, limit=4096):
 
 
 class ContactEquivalence:
-    def __init__(self, slab, molecule, tolerance=.002, *, approximate=False):
+    def __init__(self, slab, molecule, tolerance=.002, *, approximate=False, slab_tolerance=None):
         species = [site.specie.symbol for site in molecule]
         self.base = SurfaceDeduplicator(
             slab, species, tolerance=tolerance,
-            slab_tolerance=tolerance if approximate else min(tolerance, 1e-5))
+            slab_tolerance=(tolerance if approximate else min(tolerance, 1e-5))
+                           if slab_tolerance is None else slab_tolerance)
         self.tolerance = tolerance
         self.approximate = approximate
         self.permutations, self.graph_info = graph_permutations(molecule)
@@ -79,7 +80,7 @@ class ContactEquivalence:
     def is_duplicate(self, coords, contacts=(), *, side="top"):
         return self.match_or_add(coords, contacts, side=side) is not None
 
-    def _contact_match(self, new, old, permutation, rotation, translation, image_shift):
+    def _contact_match(self, new, old, permutation, rotation, translation, image_shift, *, tolerance=None):
         if len(new) != len(old):
             return False
         # permutation maps representative atom i to current atom p[i].
@@ -100,11 +101,26 @@ class ContactEquivalence:
                 ti = int(target["surface_index"])
                 if str(self.base.slab[j].specie) != str(self.base.slab[ti].specie):
                     continue
+                if ((edge.get("donor_index") is None) != (target.get("donor_index") is None)
+                        or (edge.get("donor_index") is not None and
+                            inverse[int(edge["donor_index"])] != int(target["donor_index"]))):
+                    continue
+                if (edge.get("surface_donor_index") is None) != (target.get("surface_donor_index") is None):
+                    continue
+                if edge.get("surface_donor_index") is not None:
+                    donor = self.base.slab[int(edge["surface_donor_index"])]
+                    target_donor = self.base.slab[int(target["surface_donor_index"])]
+                    donor_position = donor.coords + np.asarray(edge.get("surface_donor_image", (0, 0, 0))) @ self.base.slab.lattice.matrix
+                    donor_position = donor_position @ rotation.T + translation + image_shift @ self.base.slab.lattice.matrix
+                    target_donor_position = target_donor.coords + np.asarray(target.get("surface_donor_image", (0, 0, 0))) @ self.base.slab.lattice.matrix
+                    donor_tolerance = max(self.tolerance, self.base.slab_tolerance) if tolerance is None else tolerance
+                    if str(donor.specie) != str(target_donor.specie) or np.linalg.norm(donor_position - target_donor_position) > donor_tolerance + 1e-8:
+                        continue
                 target_position = self.base.slab[ti].coords + np.array(target.get("image", (0, 0, 0))) @ self.base.slab.lattice.matrix
                 # The same image shift must apply to the entire contact
                 # graph and molecule; never minimize each endpoint alone.
                 costs[ni, k] = np.linalg.norm(position - target_position)
-        tolerance = max(self.tolerance, self.base.slab_tolerance) + 1e-8
+        tolerance = (max(self.tolerance, self.base.slab_tolerance) if tolerance is None else tolerance) + 1e-8
         rows, columns = linear_sum_assignment((costs > tolerance).astype(int))
         return bool(np.all(costs[rows, columns] <= tolerance))
 
@@ -149,3 +165,64 @@ class ContactEquivalence:
         self.fingerprints.append(fingerprint)
         self._fingerprint_buckets[self._bucket(fingerprint)].append(len(self.entries) - 1)
         return None
+
+
+class StructuralNovelty:
+    """Bounded, geometry-only feedback; never a filter or energy surrogate.
+
+    A fixed-slab symmetry/graph/image-aware neighbour gets zero credit.
+    A new geometry within an existing contact topology gets half credit;
+    a new topology gets one. These experimental levels are not calibrated
+    scientific value. Exhausting the archive gives unknown/zero credit,
+    without deleting the candidate or modifying strict equivalence.
+    """
+
+    VERSION = "structural-interface-novelty-1"
+
+    def __init__(self, slab, molecule, *, tolerance=.35, limit=512):
+        self.equivalence = ContactEquivalence(slab, molecule, tolerance,
+                                             approximate=True, slab_tolerance=1e-5)
+        self.limit = limit
+        self.observations = 0
+
+    def _same_topology(self, contacts, side):
+        eq = self.equivalence
+        cell = eq.base.slab.lattice
+        for old in eq.entries:
+            if old["side"] != side or len(old["contacts"]) != len(contacts):
+                continue
+            if not contacts:
+                return True
+            edge = contacts[0]
+            point = eq.base.slab[int(edge["surface_index"])].coords + np.asarray(edge.get("image", (0, 0, 0))) @ cell.matrix
+            for rotation, translation in eq.operations:
+                transformed = cell.get_fractional_coords(point @ rotation.T + translation)
+                for target in old["contacts"]:
+                    target_point = eq.base.slab[int(target["surface_index"])].coords + np.asarray(target.get("image", (0, 0, 0))) @ cell.matrix
+                    _, shift = cell.get_distance_and_image(cell.get_fractional_coords(target_point), transformed)
+                    for permutation in eq.permutations:
+                        if eq._contact_match(contacts, old["contacts"], permutation, rotation, translation,
+                                             np.asarray(shift), tolerance=1e-5):
+                            return True
+        return False
+
+    def observe(self, coords, contacts=(), *, side="top", candidate_id=None):
+        self.observations += 1
+        eq = self.equivalence
+        match = eq.match_or_add(coords, contacts, side=side, add=False)
+        if match is not None:
+            return {"policy": self.VERSION, "credit": 0., "level": "near_existing_interface",
+                    "representative_candidate_id": match["file"], "match": match}
+        if len(eq.entries) >= self.limit:
+            return {"policy": self.VERSION, "credit": 0., "level": "archive_limit_unknown"}
+        same = self._same_topology(contacts, side)
+        eq.match_or_add(coords, contacts, side=side, file=candidate_id)
+        return {"policy": self.VERSION, "credit": .5 if same else 1.,
+                "level": "new_interface_geometry" if same else "new_contact_topology"}
+
+    def summary(self):
+        return {"policy": self.VERSION, "archive_limit": self.limit,
+                "archive_size": len(self.equivalence.entries), "observations": self.observations,
+                "maximum_displacement_A": self.equivalence.tolerance, "slab_symmetry_tolerance_A": 1e-5,
+                "levels": {"near_existing_interface": 0., "new_interface_geometry": .5, "new_contact_topology": 1.},
+                "energy_signal_used": False, "SOAP_signal_used": False, "used_to_delete_candidates": False}

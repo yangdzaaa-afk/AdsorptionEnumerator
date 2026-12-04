@@ -198,7 +198,7 @@ def cli_argv(settings, *, script=None, python=None):
     argv = [str(python or sys.executable), str(script), "--cli"]
     mappings = {"poscar": "--poscar", "adsorbate": "--adsorbate", "output": "--output-dir"}
     scalar = ("height", "seed", "conformers", "anchors", "conformer_rmsd", "energy_window", "dedup_tol",
-              "similarity_tol", "collision_scale", "max_candidates", "pipeline", "search_strategy", "free_orientations",
+              "similarity_tol", "collision_scale", "max_candidates", "pipeline", "search_strategy", "novelty_policy", "free_orientations",
               "off_symmetry", "max_denticity", "budget_per_stratum", "surface_side", "geometry_mode", "distance_policy",
               "molecular_charge", "molecular_multiplicity", "surface_region_rule", "chemistry_policy", "torsion_max_evaluations", "workflow_preset")
     mappings.update((key, "--" + key.replace("_", "-")) for key in scalar)
@@ -215,6 +215,7 @@ def cli_argv(settings, *, script=None, python=None):
     for key, flag, default in (("offline", "--offline", False), ("site_symmetry", "--site-symmetry", False),
                                ("energy_prune", "--energy-prune", False),
                                ("joint_torsions", "--joint-torsions", False),
+                               ("local_refinement", "--local-refinement", False),
                                ("experimental_multidentate", "--experimental-multidentate", False)):
         if values.get(key, default):
             argv.append(flag)

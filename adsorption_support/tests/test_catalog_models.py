@@ -8,8 +8,50 @@ import sys
 
 import pytest
 
-from adsorption_support.catalog_models import build_catalog, load_catalog, resolve_catalog_model
+from adsorption_support.catalog_models import CatalogWeightError, build_catalog, load_catalog, resolve_catalog_model
 from adsorption_support.model_artifacts import file_digest, tree_digest
+
+
+def test_missing_metadata_only_and_full_weight_failure_have_the_same_explicit_state(installed):
+    installed["path"].unlink()
+    result = resolve(installed, verify_weights=False)
+    assert result["validation_state"] == "weights_missing"
+    assert result["file_present"] is False and result["metadata_verifiable"] is True
+    with pytest.raises(CatalogWeightError) as caught:
+        resolve(installed)
+    assert caught.value.validation_state == "weights_missing"
+    assert caught.value.file_present is False and caught.value.metadata_verifiable is True
+
+
+def test_unreadable_weights_are_not_corrupt_metadata_or_confirmed_missing(installed, monkeypatch):
+    from adsorption_support import catalog_models
+    original = catalog_models.file_digest
+
+    def read(path):
+        if Path(path) == installed["path"]:
+            raise PermissionError("synthetic unreadable weight")
+        return original(path)
+
+    monkeypatch.setattr(catalog_models, "file_digest", read)
+    with pytest.raises(CatalogWeightError) as caught:
+        resolve(installed)
+    assert caught.value.validation_state == "weights_unverifiable"
+    assert caught.value.file_present is True and caught.value.metadata_verifiable is True
+
+
+def test_unstatable_weight_does_not_assert_absence(installed, monkeypatch):
+    original = Path.stat
+
+    def status(path, *args, **kwargs):
+        if path == installed["path"]:
+            raise PermissionError("synthetic stat failure")
+        return original(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "stat", status)
+    with pytest.raises(CatalogWeightError) as caught:
+        resolve(installed)
+    assert caught.value.validation_state == "weights_unverifiable"
+    assert caught.value.file_present is None and caught.value.metadata_verifiable is True
 
 
 @pytest.fixture
