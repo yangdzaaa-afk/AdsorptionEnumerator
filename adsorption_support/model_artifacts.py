@@ -17,6 +17,13 @@ def file_digest(path):
 
 def checkpoint_present(config):
     path = Path(config["path"]).expanduser()
+    if config.get("kind") == "public_catalog":
+        from .catalog_models import resolve_catalog_model
+        try:
+            resolved = resolve_catalog_model(config["catalog_root"], config["weight_ref"], verify_weights=False)
+            return resolved["file_present"] and path.resolve() == Path(resolved["path"])
+        except (OSError, ValueError, KeyError):
+            return False
     if config.get("kind") == "shared_umlp" and config.get("adapter") == "m3gnet":
         return path.is_dir() and all((path / name).is_file() for name in MATGL_FILES)
     return path.is_file()

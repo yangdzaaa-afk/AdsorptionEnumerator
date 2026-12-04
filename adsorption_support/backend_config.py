@@ -108,11 +108,11 @@ class BackendOptions:
         if result.models and not result.postprocess:
             raise ValueError("模型预弛豫需要启用 SOAP 与后处理。")
         for model in result.models:
-            known = {"kind", "path", "python", "head", "task", "device", "dtype", "threads", "timeout", "name", "scope", "energy_quantity", "dispersion", "profile", "applicability", "expected_sha256", "checkpoint_version", "adapter", "adapter_root", "expected_adapter_sha256", "enabled", "disabled_reason"}
+            known = {"kind", "path", "python", "head", "task", "device", "dtype", "threads", "timeout", "name", "scope", "energy_quantity", "dispersion", "profile", "applicability", "expected_sha256", "checkpoint_version", "adapter", "adapter_root", "expected_adapter_sha256", "enabled", "disabled_reason", "catalog_root", "weight_ref", "expected_catalog_sha256", "expected_runtime_sha256"}
             if set(model) - known:
                 raise ValueError(f"未知模型配置字段：{sorted(set(model) - known)}")
-            if model.get("kind") not in {"mace", "uma", "chgnet", "nep", "deepmd", "shared_umlp"}:
-                raise ValueError("模型 kind 必须是 mace / uma / chgnet / nep / deepmd / shared_umlp。")
+            if model.get("kind") not in {"mace", "uma", "chgnet", "nep", "deepmd", "shared_umlp", "public_catalog"}:
+                raise ValueError("模型 kind 必须是 mace / uma / chgnet / nep / deepmd / shared_umlp / public_catalog。")
             if not model.get("path"):
                 raise ValueError("模型必须指定本地 path。")
             if not isinstance(model.get("enabled", True), bool):
@@ -125,19 +125,29 @@ class BackendOptions:
             profile_for(model)
             if "checkpoint_version" in model and (model["kind"] != "chgnet" or model["checkpoint_version"] not in {"0.2.0", "0.3.0", "r2scan"}):
                 raise ValueError("checkpoint_version 仅用于 CHGNet 0.2.0 / 0.3.0 / r2scan 的显式兼容设置。")
-            for field_name in ("expected_sha256", "expected_adapter_sha256"):
+            for field_name in ("expected_sha256", "expected_adapter_sha256", "expected_catalog_sha256", "expected_runtime_sha256"):
                 checksum = model.get(field_name)
                 if checksum is not None and (not isinstance(checksum, str) or len(checksum) != 64
                         or any(c not in "0123456789abcdef" for c in checksum)):
                     raise ValueError(f"{field_name} 必须是小写 SHA256 散列。")
-            if model["kind"] in {"nep", "deepmd", "shared_umlp"} and model.get("device", "cpu") != "cpu":
+            if model["kind"] in {"nep", "deepmd", "shared_umlp", "public_catalog"} and model.get("device", "cpu") != "cpu":
                 raise ValueError("NEP／DeepMD／共享 uMLPs 适配器使用 CPU，不调用登录节点 GPU。")
             if model["kind"] == "shared_umlp":
                 from .shared_models import ADAPTERS
                 if model.get("adapter") not in ADAPTERS or not model.get("adapter_root"):
                     raise ValueError("shared_umlp 需要明确的 adapter 别名及本地 adapter_root。")
+            elif model["kind"] == "public_catalog":
+                required = ("catalog_root", "weight_ref", "python", "expected_catalog_sha256", "expected_adapter_sha256", "expected_runtime_sha256", "expected_sha256")
+                if any(not isinstance(model.get(key), str) or not model[key].strip() for key in required):
+                    raise ValueError("public_catalog 需要目录、精确 weight_ref、专用解释器及目录／适配器／运行入口／权重散列。")
+                if any(key in model for key in ("adapter", "adapter_root", "head", "task")):
+                    raise ValueError("public_catalog 的模型身份由精确目录条目决定，不接受 adapter/head/task 覆盖。")
+                if model.get("threads", 1) > 10:
+                    raise ValueError("公共模型入口 threads 不得超过 10。")
             elif any(key in model for key in ("adapter", "adapter_root", "expected_adapter_sha256")):
                 raise ValueError("共享适配器字段仅用于 shared_umlp。")
+            if model["kind"] != "public_catalog" and any(key in model for key in ("catalog_root", "weight_ref", "expected_catalog_sha256", "expected_runtime_sha256")):
+                raise ValueError("公共目录字段仅用于 public_catalog。")
             if model.get("device", "cpu") not in {"cpu", "mps", "cuda"}:
                 raise ValueError("模型 device 必须为 cpu / mps / cuda。")
             if model.get("dtype", "float64") not in {"float64", "float32"}:
@@ -166,7 +176,7 @@ def load_backend_config(path):
             value = Path(data[name]).expanduser()
             data[name] = str(value if value.is_absolute() else path.parent / value)
     for model in data.get("models", []):
-        for name in ("path", "python", "adapter_root"):
+        for name in ("path", "python", "adapter_root", "catalog_root"):
             if model.get(name):
                 value = Path(model[name]).expanduser()
                 # Keep venv Python symlinks intact; resolving those can bypass

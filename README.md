@@ -22,6 +22,8 @@
 
 仅装 Core 时，参数 CLI 不传 `--backend-json`／`--backend-config` 即可运行几何生成，或显式使用 `--backend-json '{"site_backends":["native"],"postprocess":false}'`；终端／桌面向导可在流程设置关闭 SOAP／模型后处理。显式请求 SOAP 而未安装 DScribe 会提示依赖缺失，不以其他向量替代 SOAP。没有适用 ML 模型与没有 SOAP 依赖是两种不同状态。
 
+集群新公共模型目录可用 `python tools/import_model_catalog.py --catalog-root /path/to/platform/extensions/shared-models --backend-config /path/to/current.json --output /path/to/new.json` 登记到现有流程。该工具生成新的显式配置，保留原模型和预算；MACE、SevenNet、MatterSim、MatGL、Orb、UPET、AIMNet2 复用公共平台已有加载器。新增条目默认待核实吸附适用域，安装通过不会自动让体相或纯分子模型参与界面筛选。详见[公共模型目录接入](docs/SHARED_MODELS.zh-CN.md)及[本轮搜索评审处置](docs/SEARCH_REVIEW_20261205.zh-CN.md)。
+
 ```bash
 python -m pip install -r requirements.txt
 python -m pip install -r requirements-backend.txt

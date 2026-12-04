@@ -41,22 +41,36 @@ class LocalModelCalculator(Calculator):
         if not checkpoint_present(self.config):
             raise ValueError(f"模型权重不存在：{path}；请先离线安装。")
         self.config["path"] = str(path.resolve())
-        if self.config.get("expected_sha256") and checkpoint_digest(path) != self.config["expected_sha256"]:
+        if self.config["kind"] == "public_catalog":
+            from .catalog_models import resolve_catalog_model
+            resolved = resolve_catalog_model(self.config["catalog_root"], self.config["weight_ref"],
+                **{key: self.config[key] for key in ("expected_sha256", "expected_catalog_sha256", "expected_adapter_sha256", "expected_runtime_sha256")},
+                verify_weights=False)
+            if Path(self.config["python"]).absolute() != Path(resolved["python"]).absolute():
+                raise ValueError("模型运行入口与公共目录不一致。")
+        elif self.config.get("expected_sha256") and checkpoint_digest(path) != self.config["expected_sha256"]:
             raise ValueError("模型权重散列与注册记录不同。")
         environment = dict(os.environ, PYTHONDONTWRITEBYTECODE="1", HF_HUB_OFFLINE="1",
                            TRANSFORMERS_OFFLINE="1", MPLBACKEND="Agg")
         environment["PYTHONPATH"] = str(Path(__file__).resolve().parents[1]) + os.pathsep + environment.get("PYTHONPATH", "")
         for variable in ("OPENBLAS_NUM_THREADS", "OMP_NUM_THREADS", "MKL_NUM_THREADS", "NUMEXPR_NUM_THREADS", "BLIS_NUM_THREADS"):
             environment[variable] = str(self.config.get("threads", 1))
-        if self.config["kind"] in {"deepmd", "shared_umlp"}:
+        if self.config["kind"] in {"deepmd", "shared_umlp", "public_catalog"}:
             environment.update(CUDA_VISIBLE_DEVICES="", DP_INTER_OP_PARALLELISM_THREADS="1",
                 DP_INTRA_OP_PARALLELISM_THREADS=str(self.current_threads), TF_NUM_INTEROP_THREADS="1",
                 TF_NUM_INTRAOP_THREADS=str(self.current_threads))
-        if self.config["kind"] == "shared_umlp":
+        if self.config["kind"] in {"shared_umlp", "public_catalog"}:
             environment["TORCHDYNAMO_DISABLE"] = "1"
             environment["TORCH_COMPILE_DISABLE"] = "1"
-        self.process = subprocess.Popen([config.get("python") or sys.executable, "-B", "-m",
-                                         "adsorption_support.model_worker"], stdin=subprocess.PIPE,
+        command = [self.config.get("python") or sys.executable, "-B", "-m", "adsorption_support.model_worker"]
+        if self.config["kind"] == "public_catalog":
+            environment["UMLP_THREADS"] = str(self.current_threads)
+            # The public wrapper intentionally replaces PYTHONPATH inside its
+            # clean container; bootstrap only our explicitly selected source.
+            bootstrap = (f"import sys; sys.path.insert(0, {str(Path(__file__).resolve().parents[1])!r}); "
+                         "from adsorption_support.model_worker import main; raise SystemExit(main())")
+            command = [self.config["python"], "-B", "-c", bootstrap]
+        self.process = subprocess.Popen(command, stdin=subprocess.PIPE,
                                         stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
                                         encoding="utf-8", bufsize=1, env=environment)
         self.inbox, self.diagnostics = Queue(), deque(maxlen=40)

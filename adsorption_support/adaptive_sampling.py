@@ -15,8 +15,10 @@ import math
 from numbers import Integral, Real
 
 
-VERSION = "adaptive-geometry-budget-1"
+VERSION = "adaptive-geometry-budget-2"
 PHASES = ("coarse", "coverage", "yield", "exploration")
+_BOOTSTRAP_LIMIT = 4
+_INTERLEAVE_CYCLE = ("coverage", "yield", "coverage", "exploration")
 
 
 def _canonical(value):
@@ -57,8 +59,12 @@ def _hierarchy(stream):
 class AdaptiveSampler:
     """Reserve, then acknowledge at most one raw pose at a time.
 
-    ``initial_allocations`` is only the first coverage round's 0/1 quota,
-    never a hard per-stream limit. Empty generators return that opportunity.
+    ``initial_allocations`` is only the bounded bootstrap's 0/1 quota,
+    never a hard per-stream limit. At most four initial hierarchical draws
+    precede a coverage/yield/coverage/exploration cycle. Extension phases
+    select only previously sampled active strata, so feedback can matter
+    even when the budget cannot visit every stratum. An unavailable phase
+    is skipped; an empty generator does not spend a draw or advance the cycle.
     ``accepted=True`` means at least one new geometrically retained variant;
     ``duplicate=True`` means at least one strict-duplicate variant. The flags
     may overlap, but one feedback call spends exactly one raw-pose draw and
@@ -97,9 +103,10 @@ class AdaptiveSampler:
         self._count = len(self._rows)
         order = self._coverage_order()
         self._coverage = deque(order)
-        initial = set(order[:self.total_budget])
+        initial = set(order[:min(_BOOTSTRAP_LIMIT, self.total_budget)])
         self._initial_allocations = [int(index in initial) for index in range(self._count)]
         self._initial_count = len(initial)
+        self._bootstrap_remaining = self._initial_count
         self._sampled = [0] * self._count
         self._novel = [0] * self._count
         self._duplicate = [0] * self._count
@@ -111,8 +118,8 @@ class AdaptiveSampler:
         self._active = set(range(self._count))
         self._coarse_visited = set()
         self._draws = self._novel_total = self._duplicate_total = self._visited = self._exhausted_count = 0
-        self._extension_turn = self._heap_compactions = self._stale_pops = 0
-        self._pending = self._last_selection = None
+        self._cycle_turn = self._heap_compactions = self._stale_pops = 0
+        self._pending = self._pending_cycle = self._last_selection = None
         self._heap_limit = max(32, 4 * self._count)
         self._heaps = {}
         self._build_heaps()
@@ -157,7 +164,7 @@ class AdaptiveSampler:
 
     def _build_heaps(self):
         for phase in ("yield", "exploration"):
-            self._heaps[phase] = [self._entry(index, phase) for index in self._active]
+            self._heaps[phase] = [self._entry(index, phase) for index in self._active if self._sampled[index]]
             heapq.heapify(self._heaps[phase])
 
     def _compact_if_needed(self):
@@ -169,9 +176,16 @@ class AdaptiveSampler:
         heap = self._heaps[phase]
         while heap:
             *_, index, revision = heapq.heappop(heap)
-            if index in self._active and revision == self._revision[index]:
+            if index in self._active and self._sampled[index] and revision == self._revision[index]:
                 return index
             self._stale_pops += 1
+        return None
+
+    def _pop_coverage(self):
+        while self._coverage:
+            index = self._coverage.popleft()
+            if index in self._active and not self._sampled[index]:
+                return index
         return None
 
     def _stop_reason(self):
@@ -198,22 +212,23 @@ class AdaptiveSampler:
             raise RuntimeError("上一预定起点尚未反馈或确认枯竭。")
         if self._stop_reason() is not None:
             return None
-        index = None
-        while self._coverage and index is None:
-            candidate = self._coverage.popleft()
-            if candidate in self._active:
-                index = candidate
-        if index is not None:
-            phase = "coarse" if self._paths[index][:4] not in self._coarse_visited else "coverage"
-        else:
-            phase = "yield" if self._extension_turn % 2 == 0 else "exploration"
-            index = self._pop(phase)
-            if index is None and self._active:
-                self._build_heaps()
-                index = self._pop(phase)
+        index, phase, cycle_slot = None, "coverage", None
+        if self._bootstrap_remaining:
+            index = self._pop_coverage()
+        if index is None:
+            for offset in range(len(_INTERLEAVE_CYCLE)):
+                slot = (self._cycle_turn + offset) % len(_INTERLEAVE_CYCLE)
+                phase = _INTERLEAVE_CYCLE[slot]
+                index = self._pop_coverage() if phase == "coverage" else self._pop(phase)
+                if index is not None:
+                    cycle_slot = slot
+                    break
         if index is None:
             return None
+        if phase == "coverage" and self._paths[index][:4] not in self._coarse_visited:
+            phase = "coarse"
         self._pending = index, phase
+        self._pending_cycle = cycle_slot
         reason = {"coarse": "hierarchical_mechanism_coverage", "coverage": "unvisited_stratum_coverage",
                   "yield": "geometric_novelty_yield", "exploration": "least_sampled_stratum_exploration"}[phase]
         self._last_selection = {"policy": VERSION, "stream_index": index,
@@ -232,7 +247,9 @@ class AdaptiveSampler:
         index, phase = self._check_pending(index)
         if not isinstance(accepted, bool) or not isinstance(duplicate, bool):
             raise ValueError("每个原始起点的汇总反馈必须为布尔值。")
+        cycle_slot = self._pending_cycle
         self._pending = None
+        self._pending_cycle = None
         self._visited += self._sampled[index] == 0
         self._sampled[index] += 1
         self._novel[index] += accepted
@@ -245,8 +262,10 @@ class AdaptiveSampler:
         self._coarse_visited.add(self._paths[index][:4])
         self._last_draw[index] = self._draws
         self._revision[index] += 1
-        if phase in {"yield", "exploration"}:
-            self._extension_turn += 1
+        if cycle_slot is None:
+            self._bootstrap_remaining = max(0, self._bootstrap_remaining - 1)
+        else:
+            self._cycle_turn = (cycle_slot + 1) % len(_INTERLEAVE_CYCLE)
         if self._sampled[index] >= self.per_stratum_cap:
             self._active.remove(index)
         else:
@@ -257,6 +276,7 @@ class AdaptiveSampler:
     def exhausted(self, index):
         index, _ = self._check_pending(index)
         self._pending = None
+        self._pending_cycle = None
         self._active.remove(index)
         self._exhausted[index] = True
         self._exhausted_count += 1
@@ -271,13 +291,17 @@ class AdaptiveSampler:
                 "coverage_complete": bool(self._count) and self._visited == self._count,
                 "exhausted_streams": self._exhausted_count, "pending_stream": self._pending[0] if self._pending else None,
                 "initial_coverage_quota": self._initial_count, "phase_counts": dict(self._phases),
+                "bootstrap_draw_limit": _BOOTSTRAP_LIMIT,
+                "bootstrap_sampled": self._initial_count - self._bootstrap_remaining,
+                "interleave_cycle": list(_INTERLEAVE_CYCLE),
                 "stop_reason": self._stop_reason(), "heap_entries": {phase: len(heap) for phase, heap in self._heaps.items()},
                 "heap_entry_limit": self._heap_limit, "heap_compactions": self._heap_compactions,
                 "stale_heap_pops": self._stale_pops, "energy_signal_used": False, "search_converged": False,
                 "confidence_estimated": False, "novelty_signal": "raw_pose_with_any_new_geometrically_retained_variant",
                 "duplicate_signal": "raw_pose_with_any_strict_duplicate_variant;may_overlap_novel",
                 "hierarchy": ["kind", "interaction", "contact_pattern", "approach", "environment", "conformer", "scale", "anchors", "face"],
-                "extension": "alternate_weighted_geometric_novel_yield_and_least_sampled_exploration",
+                "extension": "interleave_unvisited_coverage_weighted_geometric_yield_and_least_sampled_exploration",
+                "extension_pool": "previously_sampled_active_strata_only",
                 "coverage_log": "per_stream_includes_every_input_stratum_including_unvisited"}
 
     def per_stream(self):

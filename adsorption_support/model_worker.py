@@ -32,10 +32,15 @@ def load_model(config):
     path = Path(config["path"]).expanduser().resolve(strict=True)
     if not checkpoint_present(config):
         raise ValueError("model path must be a complete local checkpoint")
-    digest = checkpoint_digest(path)
+    kind = config["kind"]
+    if kind == "public_catalog":
+        from .catalog_models import build_catalog
+        calculator, shared_identity = build_catalog(config)
+        digest = shared_identity["checkpoint_sha256"]
+    else:
+        digest = checkpoint_digest(path)
     if config.get("expected_sha256") and digest != config["expected_sha256"]:
         raise ValueError("checkpoint checksum differs from registry")
-    kind = config["kind"]
     if kind in {"mace", "uma", "chgnet", "shared_umlp"}:
         import torch
         torch.set_num_threads(int(config.get("threads", 1)))
@@ -97,6 +102,8 @@ def load_model(config):
         from .shared_models import build_shared
         calculator, shared_identity = build_shared(config)
         head, numbers, package = config["adapter"], shared_identity["atomic_numbers"], shared_identity["package"]
+    elif kind == "public_catalog":
+        head, numbers, package = config["weight_ref"], shared_identity["atomic_numbers"], shared_identity["package"]
     else:
         raise ValueError("unsupported local model kind")
     dispersion_info = "checkpoint_as_supplied; no additional correction"
@@ -117,10 +124,10 @@ def load_model(config):
                            **parameters, "additional_correction_explicitly_requested": True}
     identity = {"name": config.get("name", path.name), "kind": kind,
                 "checkpoint": str(path), "checkpoint_sha256": digest,
-                "package": package, "package_version": shared_identity["package_version"] if kind == "shared_umlp" else importlib.metadata.version(package),
+                "package": package, "package_version": shared_identity["package_version"] if kind in {"shared_umlp", "public_catalog"} else importlib.metadata.version(package),
                 "head_or_task": head, "device": device,
                 "dtype": dtype if kind == "chgnet" else "float64" if kind == "nep" else
-                    "model-defined" if kind in {"deepmd", "shared_umlp"} else config.get("dtype", "float64"),
+                    "model-defined" if kind in {"deepmd", "shared_umlp", "public_catalog"} else config.get("dtype", "float64"),
                 "atomic_numbers": numbers, "energy_units": "eV", "force_units": "eV/angstrom",
                 "energy_quantity": config.get("energy_quantity", "model_energy_with_model_specific_reference"),
                 "dispersion": dispersion_info,
@@ -130,7 +137,7 @@ def load_model(config):
                 "checkpoint_version": config.get("checkpoint_version"),
                 "supports_thread_tuning": kind in {"mace", "uma", "chgnet"},
                 "qualified": False, "validation_evidence": []}
-    if kind == "shared_umlp":
+    if kind in {"shared_umlp", "public_catalog"}:
         identity.update(shared_identity)
     return calculator, identity
 

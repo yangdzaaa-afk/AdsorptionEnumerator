@@ -19,6 +19,8 @@ VERSION = "model-applicability-1.1"
 MACE_SOURCE = "https://huggingface.co/mace-foundations/mace-mh-1"
 CHGNET_SOURCE = "https://github.com/CederGroupHub/chgnet"
 PROFILES = {
+    "public-catalog-unqualified": {"kind": "public_catalog", "system": "unqualified",
+        "reference": "unverified", "evidence": "explicit public model catalog; adsorption domain not established"},
     "mace-mh1-omat-pbe": {"kind": "mace", "head": "omat_pbe", "system": "bulk",
         "reference": "PBE/PBE+U", "evidence": MACE_SOURCE},
     "mace-mh1-oc20-pbe": {"kind": "mace", "head": "oc20_usemppbe", "system": "adsorption",
@@ -185,7 +187,22 @@ def route_options(run, settings, *, injected=False, log=None):
                     reasons.append("共享适配器源码散列与注册记录不同。")
             except (OSError, ValueError):
                 reasons.append("共享适配器目录缺失或不完整。")
-        actual_hash = checkpoint_digest(path) if present and not reasons else None
+        actual_hash = checkpoint_digest(path) if present and not reasons and config["kind"] != "public_catalog" else None
+        catalog_identity = None
+        if config["kind"] == "public_catalog":
+            from .catalog_models import resolve_catalog_model
+            try:
+                catalog_identity = resolve_catalog_model(config["catalog_root"], config["weight_ref"],
+                    **{key: config[key] for key in ("expected_sha256", "expected_catalog_sha256", "expected_adapter_sha256", "expected_runtime_sha256")},
+                    verify_weights=not reasons)
+                if path.resolve() != Path(catalog_identity["path"]):
+                    reasons.append("权重路径与公共目录条目不一致。")
+                if Path(config["python"]).absolute() != Path(catalog_identity["python"]).absolute():
+                    reasons.append("运行入口与公共目录条目不一致。")
+                source_hash = catalog_identity["adapter_sha256"]
+                actual_hash = catalog_identity["weights_sha256"] if catalog_identity["weights_verified"] else None
+            except (OSError, ValueError, KeyError) as error:
+                reasons.append("公共模型目录核验失败：" + str(error))
         if actual_hash and config.get("expected_sha256") and actual_hash != config["expected_sha256"]:
             reasons.append("权重散列与注册记录不同。")
         reference = (profile_for(config) or {}).get("reference")
@@ -193,7 +210,7 @@ def route_options(run, settings, *, injected=False, log=None):
         correction = {"functional": dispersion["functional"], "damping": dispersion.get("damping", "d3bj"),
             "three_body": dispersion.get("three_body", False)} if dispersion else None
         reference_signature = (reference, json.dumps(correction, sort_keys=True))
-        key = (actual_hash, config.get("head"), config.get("task"), config.get("adapter"), reference_signature[1])
+        key = (actual_hash, config.get("head"), config.get("task"), config.get("adapter"), config.get("weight_ref"), reference_signature[1])
         if not reasons and key in seen:
             reasons.append("与已选模型使用相同权重、head 和色散设置，不重复计算。")
         if not reasons and primary_reference is not None and reference_signature != primary_reference:
@@ -210,6 +227,9 @@ def route_options(run, settings, *, injected=False, log=None):
             "decision": "excluded" if reasons else "primary" if len(selected) == 1 else "reviewer",
             "reasons": reasons or ["符合已声明的保守适用域；本轮仍为探索性模型筛选。"],
             "checkpoint_sha256": actual_hash}
+        if catalog_identity is not None:
+            decision["catalog"] = {key: catalog_identity[key] for key in ("catalog_sha256", "runtime_wrapper_sha256", "weights_digest_algorithm", "catalog_status", "weights_verified")}
+            decision["weight_ref"] = config["weight_ref"]
         decisions.append(decision)
     report = {"version": VERSION, "input": context, "decisions": decisions,
         "requested_count": len(settings.models), "selected_count": len(selected),

@@ -32,7 +32,7 @@ from adsorption_support.surface_input import inspect_surface, preflight_text, re
 
 SCIENTIFIC_DEFAULTS_VERSION = "periodic-contact-3.4.0"
 CONTACT_DISTANCE_DEFAULTS_VERSION = "periodic-contact-distance-3.9.2"
-ADAPTIVE_SEARCH_VERSION = "periodic-adaptive-search-1.0"
+ADAPTIVE_SEARCH_VERSION = "periodic-adaptive-search-1.1"
 
 
 def _file_identity(path):
@@ -315,7 +315,7 @@ def generate_periodic(poscar, adsorbate, output, *, sampling, site_types, repeat
     say(f"周期位点 {len(sites)}；结合模式 {len(modes)}；分层 {len(streams)}。")
     if adaptive:
         say(f"渐进自适应采样（实验）：原始起点最多 {planned:,}，每层最多 {sampling.budget_per_stratum}；"
-            "先分层覆盖，再交替按几何新颖产出和欠采样程度追加；修复变体不另占起点预算。")
+            "少量粗探后交错覆盖、几何产出反馈和欠采样探索；修复变体不另占起点预算。")
     else:
         say(f"计划最多采样 {planned:,} 个起点；每层最多 {sampling.budget_per_stratum}，"
             "各层轮转采样，修复版本另行计数。")
