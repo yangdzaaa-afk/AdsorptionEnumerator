@@ -2,6 +2,7 @@
 
 from copy import deepcopy
 import json
+import os
 from pathlib import Path
 import shlex
 import subprocess
@@ -164,11 +165,12 @@ def test_import_cli_creates_a_new_config_and_refuses_overwrite(installed, tmp_pa
     output = tmp_path / "登记.json"
     command = [sys.executable, str(Path(__file__).parents[2] / "tools/import_model_catalog.py"),
                "--catalog-root", str(installed["root"]), "--output", str(output)]
-    first = subprocess.run(command, capture_output=True, encoding="utf-8")
+    environment = {**os.environ, "PYTHONIOENCODING": "cp1252"}
+    first = subprocess.run(command, capture_output=True, encoding="utf-8", env=environment)
     assert first.returncode == 0, first.stderr
     assert json.loads(first.stdout)["models_loaded"] == 0
     before = output.read_bytes()
-    again = subprocess.run(command, capture_output=True, encoding="utf-8")
+    again = subprocess.run(command, capture_output=True, encoding="utf-8", env=environment)
     assert again.returncode != 0 and output.read_bytes() == before
 
 
@@ -176,7 +178,7 @@ def container_settings(installed):
     interpreter = installed["root"] / "envs/materials/bin/python"
     interpreter.parent.mkdir(parents=True)
     interpreter.write_text("placeholder for runtime selection tests", encoding="utf-8")
-    return {"materials": {"container": "/explicit/runtime.sif", "python": str(interpreter),
+    return {"materials": {"container": str(installed["root"] / "runtime.sif"), "python": str(interpreter),
                           "environment": {"DGLBACKEND": "pytorch"}}}
 
 
@@ -185,7 +187,7 @@ def test_container_alternative_is_explicit_and_bound_to_model_runtime(installed)
     runtimes = container_settings(installed)
     config = catalog_configurations(installed["root"], runtimes)[0]
     resolved = resolve_catalog_model(installed["root"], config["weight_ref"], verify_weights=False)
-    environment = {"SINGULARITY_CONTAINER": "/explicit/runtime.sif"}
+    environment = {"SINGULARITY_CONTAINER": runtimes["materials"]["container"]}
     executable, identity = catalog_worker_runtime(config, resolved, environment)
     assert executable == runtimes["materials"]["python"]
     assert environment["DGLBACKEND"] == "pytorch" and environment["UMLP_RUNTIME"] == "materials"
@@ -218,7 +220,7 @@ def test_existing_container_runtime_executes_worker_without_launching_another_co
     interpreter.write_text("#!/bin/sh\nexec " + shlex.quote(sys.executable) + ' "$@"\n', encoding="utf-8")
     interpreter.chmod(0o755)
     config = permitted(catalog_configurations(installed["root"], runtimes)[0])
-    monkeypatch.setenv("SINGULARITY_CONTAINER", "/explicit/runtime.sif")
+    monkeypatch.setenv("SINGULARITY_CONTAINER", runtimes["materials"]["container"])
     with LocalModelCalculator(config) as calculator:
         source = atoms()
         source.calc = calculator

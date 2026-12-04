@@ -9,9 +9,11 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from adsorption_support.backend_config import BackendOptions, load_backend_config  # noqa: E402
 from adsorption_support.catalog_import import merge_catalog  # noqa: E402
+from adsorption_support.text_protocol import configure_utf8_stdio  # noqa: E402
 
 
 def main(argv=None):
+    configure_utf8_stdio()
     parser = argparse.ArgumentParser(description="登记公共离线模型目录，保留现有模型及筛选设置")
     parser.add_argument("--catalog-root", required=True, type=Path)
     parser.add_argument("--backend-config", type=Path, help="可选的现有配置；保留其模型顺序和流程设置")
