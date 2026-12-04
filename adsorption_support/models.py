@@ -38,7 +38,7 @@ class LocalModelCalculator(Calculator):
         self.current_threads = self.config.get("threads", 1)
         path = Path(self.config["path"]).expanduser()
         from .model_artifacts import checkpoint_digest, checkpoint_present
-        if not checkpoint_present(self.config):
+        if self.config["kind"] != "public_catalog" and not checkpoint_present(self.config):
             raise ValueError(f"模型权重不存在：{path}；请先离线安装。")
         self.config["path"] = str(path.resolve())
         if self.config["kind"] == "public_catalog":
@@ -46,6 +46,8 @@ class LocalModelCalculator(Calculator):
             resolved = resolve_catalog_model(self.config["catalog_root"], self.config["weight_ref"],
                 **{key: self.config[key] for key in ("expected_sha256", "expected_catalog_sha256", "expected_adapter_sha256", "expected_runtime_sha256")},
                 verify_weights=False)
+            if not resolved["file_present"]:
+                raise ValueError("公共模型本地权重缺失或文件清单不完整。")
             if Path(self.config["python"]).absolute() != Path(resolved["python"]).absolute():
                 raise ValueError("模型运行入口与公共目录不一致。")
         elif self.config.get("expected_sha256") and checkpoint_digest(path) != self.config["expected_sha256"]:

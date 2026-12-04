@@ -192,6 +192,105 @@ def _check_path(configured, actual, label):
         raise ValueError(f"配置的{label}与公共模型清单解析路径不一致。")
 
 
+class CatalogSnapshot:
+    """One operation's read-only metadata; workers still verify afresh.
+
+    Source and directory stat signatures guard this snapshot against changes.
+    Each requested weight verification always reads the selected files.
+    """
+
+    def __init__(self, root):
+        self.root, self.platform = _layout(root)
+        catalog_path = _inside(self.root, "catalog.json")
+        code = _inside(self.root, "code")
+        paths = [catalog_path, code, *code.rglob("*")]
+        self._signatures = {path: self._signature(path) for path in paths}
+        self._data = load_catalog(self.root)
+        self.catalog_hash = file_digest(catalog_path)
+        self.adapter, self.adapter_hash = _adapter_identity(self.root)
+        self._entries = {entry["weight_ref"]: entry for entry in self._data["models"]}
+        self._wrappers = {}
+        self._weight_verifications = 0
+        self._guard()
+
+    @staticmethod
+    def _signature(path):
+        stat = path.stat()
+        link = path.lstat()
+        return (stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns,
+                link.st_ino, link.st_mtime_ns, link.st_ctime_ns)
+
+    def _guard(self):
+        try:
+            changed = any(self._signature(path) != signature for path, signature in self._signatures.items())
+        except OSError as error:
+            raise ValueError("公共目录快照中的文件已改变或缺失。") from error
+        if changed:
+            raise ValueError("公共目录快照中的文件已改变，需重新核验。")
+
+    @property
+    def entries(self):
+        return deepcopy(self._data["models"])
+
+    def summary(self):
+        return {"catalog_root": str(self.root), "metadata_parses": 1, "adapter_fingerprints": 1,
+                "runtime_fingerprints": len(self._wrappers), "weight_verifications": self._weight_verifications,
+                "cache_scope": "this_operation_only", "worker_reverification_required": True}
+
+    def resolve(self, weight_ref, *, verify_weights=True, path=None, python=None,
+                expected_sha256=None, expected_catalog_sha256=None,
+                expected_adapter_sha256=None, expected_runtime_sha256=None):
+        self._guard()
+        if not isinstance(verify_weights, bool):
+            raise ValueError("verify_weights 必须为布尔值。")
+        weight_ref = _text(weight_ref, "weight_ref")
+        entry = self._entries.get(weight_ref)
+        if entry is None:
+            raise ValueError(f"公共模型清单中不存在 weight_ref：{weight_ref}")
+        root, platform = self.root, self.platform
+        wrapper = _inside(root, f"bin/{entry['runtime']}-python")
+        if not wrapper.is_file() or not os.access(wrapper, os.X_OK):
+            raise ValueError("公共模型 runtime/bin 解释器包装不存在或不可执行。")
+        if wrapper not in self._wrappers:
+            self._signatures[wrapper] = self._signature(wrapper)
+            self._wrappers[wrapper] = file_digest(wrapper)
+            self._guard()
+        weights = _inside(platform, entry["relative_path"])
+        _check_path(path, weights, "权重路径")
+        _check_path(python, wrapper, "解释器路径")
+        manifest, directory = _selected_manifest(self._data, entry)
+        weights_hash = _manifest_identity(manifest)
+        _check_pin(expected_catalog_sha256, self.catalog_hash, "模型清单散列")
+        _check_pin(expected_adapter_sha256, self.adapter_hash, "公共适配器散列")
+        _check_pin(expected_runtime_sha256, self._wrappers[wrapper], "运行库包装散列")
+        _check_pin(expected_sha256, weights_hash, "权重清单内容散列")
+        missing = [row["path"] for row in manifest if not _inside(platform, row["path"]).is_file()]
+        present = (weights.is_dir() if directory else weights.is_file()) and not missing
+        if verify_weights:
+            if not present:
+                raise ValueError("公共模型本地权重缺失或文件清单不完整。")
+            for row in manifest:
+                actual = _inside(platform, row["path"])
+                before = self._signature(actual)
+                if actual.stat().st_size != row["bytes"]:
+                    raise ValueError(f"公共模型文件大小与清单不一致：{row['path']}")
+                if file_digest(actual) != row["sha256"] or self._signature(actual) != before:
+                    raise ValueError(f"公共模型文件散列与清单不一致：{row['path']}")
+            self._weight_verifications += 1
+        self._guard()
+        return {"entry": deepcopy(entry), "catalog_root": str(root), "platform_root": str(platform),
+                "catalog_path": str(root / "catalog.json"), "path": str(weights), "python": str(wrapper),
+                "runtime": entry["runtime"], "catalog_sha256": self.catalog_hash,
+                "adapter_path": str(self.adapter), "adapter_sha256": self.adapter_hash,
+                "runtime_wrapper_sha256": self._wrappers[wrapper], "weights_sha256": weights_hash,
+                "declared_weights_sha256": entry["weights_sha256"],
+                "weights_digest_algorithm": WEIGHTS_DIGEST_ALGORITHM, "manifest": manifest,
+                "file_present": bool(present), "missing_files": missing,
+                "weights_verified": verify_weights, "package_verified": False,
+                "load_verified_this_run": False, "applicability_verified": False,
+                "catalog_status": entry["status"], "qualified": False}
+
+
 def resolve_catalog_model(root, weight_ref, *, verify_weights=True, path=None, python=None,
                           expected_sha256=None, expected_catalog_sha256=None,
                           expected_adapter_sha256=None, expected_runtime_sha256=None):
@@ -201,52 +300,9 @@ def resolve_catalog_model(root, weight_ref, *, verify_weights=True, path=None, p
     not ``entry.weights_sha256``. Missing weights are reported in metadata-only
     mode. Adapter and executable wrapper availability remain mandatory.
     """
-    if not isinstance(verify_weights, bool):
-        raise ValueError("verify_weights 必须为布尔值。")
-    weight_ref = _text(weight_ref, "weight_ref")
-    root, platform = _layout(root)
-    data = load_catalog(root)
-    entry = next((entry for entry in data["models"] if entry["weight_ref"] == weight_ref), None)
-    if entry is None:
-        raise ValueError(f"公共模型清单中不存在 weight_ref：{weight_ref}")
-    adapter, adapter_hash = _adapter_identity(root)
-    wrapper = _inside(root, f"bin/{entry['runtime']}-python")
-    if not wrapper.is_file() or not os.access(wrapper, os.X_OK):
-        raise ValueError("公共模型 runtime/bin 解释器包装不存在或不可执行。")
-    weights = _inside(platform, entry["relative_path"])
-    _check_path(path, weights, "权重路径")
-    _check_path(python, wrapper, "解释器路径")
-    manifest, directory = _selected_manifest(data, entry)
-    catalog_hash = file_digest(_inside(root, "catalog.json"))
-    wrapper_hash = file_digest(wrapper)
-    weights_hash = _manifest_identity(manifest)
-    _check_pin(expected_catalog_sha256, catalog_hash, "模型清单散列")
-    _check_pin(expected_adapter_sha256, adapter_hash, "公共适配器散列")
-    _check_pin(expected_runtime_sha256, wrapper_hash, "运行库包装散列")
-    _check_pin(expected_sha256, weights_hash, "权重清单内容散列")
-    missing = [row["path"] for row in manifest if not _inside(platform, row["path"]).is_file()]
-    target_present = weights.is_dir() if directory else weights.is_file()
-    present = target_present and not missing
-    if verify_weights:
-        if not present:
-            raise ValueError("公共模型本地权重缺失或文件清单不完整。")
-        for row in manifest:
-            actual = _inside(platform, row["path"])
-            if actual.stat().st_size != row["bytes"]:
-                raise ValueError(f"公共模型文件大小与清单不一致：{row['path']}")
-            if file_digest(actual) != row["sha256"]:
-                raise ValueError(f"公共模型文件散列与清单不一致：{row['path']}")
-    return {"entry": deepcopy(entry), "catalog_root": str(root), "platform_root": str(platform),
-            "catalog_path": str(root / "catalog.json"), "path": str(weights), "python": str(wrapper),
-            "runtime": entry["runtime"], "catalog_sha256": catalog_hash,
-            "adapter_path": str(adapter), "adapter_sha256": adapter_hash,
-            "runtime_wrapper_sha256": wrapper_hash, "weights_sha256": weights_hash,
-            "declared_weights_sha256": entry["weights_sha256"],
-            "weights_digest_algorithm": WEIGHTS_DIGEST_ALGORITHM, "manifest": manifest,
-            "file_present": bool(present), "missing_files": missing,
-            "weights_verified": verify_weights, "package_verified": False,
-            "load_verified_this_run": False, "applicability_verified": False,
-            "catalog_status": entry["status"], "qualified": False}
+    return CatalogSnapshot(root).resolve(weight_ref, verify_weights=verify_weights, path=path, python=python,
+        expected_sha256=expected_sha256, expected_catalog_sha256=expected_catalog_sha256,
+        expected_adapter_sha256=expected_adapter_sha256, expected_runtime_sha256=expected_runtime_sha256)
 
 
 def build_catalog(config):

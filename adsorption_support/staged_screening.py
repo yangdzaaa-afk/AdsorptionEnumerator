@@ -9,6 +9,7 @@ from datetime import datetime, timezone
 import hashlib
 import json
 import math
+import os
 from pathlib import Path
 import shutil
 import subprocess
@@ -46,28 +47,43 @@ def digest(path):
 
 def input_identity(run, metadata, settings, injected=False):
     from .model_artifacts import checkpoint_digest, checkpoint_present, adapter_digest
+    from .catalog_models import CatalogSnapshot, catalog_worker_runtime
     ledger = run / Path(metadata.get("candidate_ledger", "candidate_ledger.jsonl")).name
     sources = {row["file"]: digest(safe_source(run, row["file"])) for row in accepted_rows(ledger)}
     roles = {key: metadata.get(key) for key in ("substrate_poscar_indices", "adsorbate_poscar_indices",
              "adsorbate_bonds", "molecular_graph_molblock", "identity", "seed")}
     weights = []
     runtimes = []
+    snapshots = {}
     for model in settings.models:
         path = Path(model["path"]).expanduser()
-        weights.append(checkpoint_digest(path) if checkpoint_present(model) else "injected_test_model" if injected else None)
+        environment = dict(os.environ, PYTHONDONTWRITEBYTECODE="1")
+        python = model.get("python") or sys.executable
+        if model.get("kind") == "public_catalog" and not injected:
+            root = str(Path(model["catalog_root"]).expanduser().resolve())
+            if root not in snapshots:
+                snapshots[root] = CatalogSnapshot(root)
+            resolved = snapshots[root].resolve(model["weight_ref"],
+                **{key: model[key] for key in ("path", "python", "expected_sha256", "expected_catalog_sha256", "expected_adapter_sha256", "expected_runtime_sha256")})
+            weights.extend([resolved[key] for key in ("weights_sha256", "catalog_sha256", "adapter_sha256", "runtime_wrapper_sha256")])
+            python, execution = catalog_worker_runtime(model, resolved, environment)
+        else:
+            weights.append(checkpoint_digest(path) if checkpoint_present(model) else "injected_test_model" if injected else None)
+            execution = None
         if model.get("kind") == "shared_umlp" and not injected:
             weights.append(adapter_digest(model["adapter_root"]))
         if not injected:
-            code = ("import importlib.metadata as m,json;names=['torch','ase','mace-torch','fairchem-core','dftd3','chgnet','calorine','deepmd-kit','tace','nequix','prophet-mlip','matgl','equflash'];"
+            code = ("import importlib.metadata as m,json;names=['torch','ase','mace-torch','fairchem-core','dftd3','chgnet','calorine','deepmd-kit','tace','nequix','prophet-mlip','matgl','equflash','sevenn','mattersim','aimnet','orb-models','upet'];"
                     "print(json.dumps({d.metadata['Name']:d.version for d in m.distributions() "
                     "if d.metadata['Name'].lower() in names},sort_keys=True))")
-            response = subprocess.run([model.get("python") or sys.executable, "-c", code],
+            response = subprocess.run([python, "-c", code], env=environment,
                                       capture_output=True, text=True, encoding="utf-8", timeout=15, check=True)
-            runtimes.append(json.loads(response.stdout))
+            runtime = {"packages": json.loads(response.stdout), "execution": execution}
+            runtimes.append(runtime)
     if None in weights:
         raise ValueError("本地模型权重缺失，不能建立可复用的阶段记录。")
     implementation = {name: digest(Path(__file__).with_name(name + ".py")) for name in
-                      ("staged_screening", "endpoint_review", "single_point", "selection_groups", "descriptors", "energy", "models", "model_worker", "model_routing", "model_artifacts", "shared_models", "nequix_io", "equflash_cpu")}
+                      ("staged_screening", "endpoint_review", "single_point", "selection_groups", "descriptors", "energy", "models", "model_worker", "model_routing", "model_artifacts", "model_identity", "catalog_models", "shared_models", "nequix_io", "equflash_cpu")}
     packages = package_versions(("numpy", "scipy", "ase", "dscribe", "rdkit"))
     data = {"version": VERSION, "review_version": REVIEW_VERSION, "settings": settings.as_dict(),
             "ledger_sha256": digest(ledger), "source_sha256": sources, "roles": roles, "model_sha256": weights,

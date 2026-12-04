@@ -8,7 +8,7 @@
 
 ## 启动
 
-3.9 推荐基线为 `balanced-offline-3.9.2`，模型计算前执行 `model-applicability-1.1` 分流：核对明确的训练用途、表面／分子元素、吸附物分子图、电子态、参考方法、权重和共享适配器散列。体相、纯分子、未知用途、缺失权重及明确停用的模型跳过；无匹配模型时继续几何多样性选样。支持 MACE／UMA、CHGNet、CPU NEP、DeepMD，以及已安装 uMLPs 平台的 TACE／TECE、Nequix、Prophet、M3GNet、DPA、EquFlash ASE 接口。加载成功与适合界面分别记录；共享目录只读，兼容处理只在隔离工作进程中进行。详见[模型适用域与分流](docs/MODEL_ROUTING.zh-CN.md)与[共享通用势接入](docs/SHARED_MODELS.zh-CN.md)。
+3.9 推荐基线为 `balanced-offline-3.9.2`，模型计算前执行 `model-applicability-1.2` 分流：核对明确的训练用途、表面／分子元素、吸附物分子图、电子态、参考方法、权重和共享适配器散列。体相、纯分子、未知用途、缺失权重及明确停用的模型跳过；无匹配模型时继续几何多样性选样。支持 MACE／UMA、CHGNet、CPU NEP、DeepMD，以及已安装 uMLPs 平台的 TACE／TECE、Nequix、Prophet、M3GNet、DPA、EquFlash ASE 接口。跨接口重复识别使用实际权重和加载条件，运行／登记身份单独保存；公共目录在单次分流中共享快照，工作进程仍重新核验权重。加载成功与适合界面分别记录；共享目录只读，兼容处理只在隔离工作进程中进行。详见[模型适用域与分流](docs/MODEL_ROUTING.zh-CN.md)与[共享通用势接入](docs/SHARED_MODELS.zh-CN.md)。
 
 推荐 Python 3.12；桌面模式需带 Tcl/Tk。进入本目录安装依赖：
 

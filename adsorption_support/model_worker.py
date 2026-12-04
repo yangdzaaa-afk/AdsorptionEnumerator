@@ -30,7 +30,7 @@ def load_model(config):
     if not config.get("enabled", True):
         raise ValueError("model is disabled: " + config.get("disabled_reason", "not verified"))
     path = Path(config["path"]).expanduser().resolve(strict=True)
-    if not checkpoint_present(config):
+    if config["kind"] != "public_catalog" and not checkpoint_present(config):
         raise ValueError("model path must be a complete local checkpoint")
     kind = config["kind"]
     if kind == "public_catalog":
@@ -139,6 +139,10 @@ def load_model(config):
                 "qualified": False, "validation_evidence": []}
     if kind in {"shared_umlp", "public_catalog"}:
         identity.update(shared_identity)
+    from .model_identity import model_identity
+    identity["identity"] = model_identity(config, digest,
+        catalog=shared_identity if kind == "public_catalog" else None,
+        adapter_sha256=identity.get("adapter_sha256"))
     return calculator, identity
 
 

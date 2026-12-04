@@ -15,7 +15,7 @@ import numpy as np
 from .model_artifacts import adapter_digest, checkpoint_digest, checkpoint_present
 
 
-VERSION = "model-applicability-1.1"
+VERSION = "model-applicability-1.2"
 MACE_SOURCE = "https://huggingface.co/mace-foundations/mace-mh-1"
 CHGNET_SOURCE = "https://github.com/CederGroupHub/chgnet"
 PROFILES = {
@@ -167,19 +167,36 @@ def route_options(run, settings, *, injected=False, log=None):
     if row:
         structure = Poscar.from_file(safe_source(run, row["file"]), check_for_potcar=False).structure
         context = context_from_atoms(scoring_atoms(structure, metadata, None))
-    decisions, selected, seen = [], [], set()
+    from .catalog_models import CatalogSnapshot
+    from .model_identity import model_identity
+    decisions, selected, seen, snapshots = [], [], {}, {}
     primary_reference = None
     for config in settings.models:
         reasons = applicability_reasons(config, context) if context else ["没有可计算的候选结构。"]
         if not config.get("enabled", True):
             reasons.insert(0, "已停用：" + config["disabled_reason"])
         path = Path(config["path"]).expanduser()
-        present = checkpoint_present(config)
+        catalog_identity, source_hash, actual_hash = None, None, None
+        if config["kind"] == "public_catalog":
+            try:
+                root = str(Path(config["catalog_root"]).expanduser().resolve())
+                if root not in snapshots:
+                    snapshots[root] = CatalogSnapshot(root)
+                catalog_identity = snapshots[root].resolve(config["weight_ref"],
+                    **{key: config[key] for key in ("path", "python", "expected_sha256", "expected_catalog_sha256", "expected_adapter_sha256", "expected_runtime_sha256")},
+                    verify_weights=not reasons)
+                present = catalog_identity["file_present"]
+                source_hash = catalog_identity["adapter_sha256"]
+                actual_hash = catalog_identity["weights_sha256"] if catalog_identity["weights_verified"] else None
+            except (OSError, ValueError, KeyError) as error:
+                present = False
+                reasons.append("公共模型目录核验失败：" + str(error))
+        else:
+            present = checkpoint_present(config)
         if not present:
             reasons.append("本地权重缺失。")
         if config.get("python") and not Path(config["python"]).is_file():
             reasons.append("模型专用解释器缺失。")
-        source_hash = None
         if config.get("kind") == "shared_umlp":
             try:
                 source_hash = adapter_digest(config["adapter_root"])
@@ -187,22 +204,8 @@ def route_options(run, settings, *, injected=False, log=None):
                     reasons.append("共享适配器源码散列与注册记录不同。")
             except (OSError, ValueError):
                 reasons.append("共享适配器目录缺失或不完整。")
-        actual_hash = checkpoint_digest(path) if present and not reasons and config["kind"] != "public_catalog" else None
-        catalog_identity = None
-        if config["kind"] == "public_catalog":
-            from .catalog_models import resolve_catalog_model
-            try:
-                catalog_identity = resolve_catalog_model(config["catalog_root"], config["weight_ref"],
-                    **{key: config[key] for key in ("expected_sha256", "expected_catalog_sha256", "expected_adapter_sha256", "expected_runtime_sha256")},
-                    verify_weights=not reasons)
-                if path.resolve() != Path(catalog_identity["path"]):
-                    reasons.append("权重路径与公共目录条目不一致。")
-                if Path(config["python"]).absolute() != Path(catalog_identity["python"]).absolute():
-                    reasons.append("运行入口与公共目录条目不一致。")
-                source_hash = catalog_identity["adapter_sha256"]
-                actual_hash = catalog_identity["weights_sha256"] if catalog_identity["weights_verified"] else None
-            except (OSError, ValueError, KeyError) as error:
-                reasons.append("公共模型目录核验失败：" + str(error))
+        if config["kind"] != "public_catalog":
+            actual_hash = checkpoint_digest(path) if present and not reasons else None
         if actual_hash and config.get("expected_sha256") and actual_hash != config["expected_sha256"]:
             reasons.append("权重散列与注册记录不同。")
         reference = (profile_for(config) or {}).get("reference")
@@ -210,30 +213,36 @@ def route_options(run, settings, *, injected=False, log=None):
         correction = {"functional": dispersion["functional"], "damping": dispersion.get("damping", "d3bj"),
             "three_body": dispersion.get("three_body", False)} if dispersion else None
         reference_signature = (reference, json.dumps(correction, sort_keys=True))
-        key = (actual_hash, config.get("head"), config.get("task"), config.get("adapter"), config.get("weight_ref"), reference_signature[1])
+        identity = model_identity(config, actual_hash, catalog=catalog_identity, adapter_sha256=source_hash)
+        key = identity["scientific_model_id"]
         if not reasons and key in seen:
             reasons.append("与已选模型使用相同权重、head 和色散设置，不重复计算。")
         if not reasons and primary_reference is not None and reference_signature != primary_reference:
             reasons.append("参考方法与主模型不同，不混入同一轮能量筛选。")
         if not reasons:
             selected.append(config)
-            seen.add(key)
+            seen[key] = identity["registration_id"]
             primary_reference = reference_signature
         decision = {"name": config.get("name", path.name), "kind": config["kind"], "path": str(path),
             "profile": config.get("profile"), "reference": reference,
-            "head_or_task": config.get("head") or config.get("task") or config.get("adapter"), "dispersion": correction,
+            "head_or_task": (catalog_identity["entry"].get("model_modal") or catalog_identity["entry"]["variant"])
+                if catalog_identity else config.get("head") or config.get("task") or config.get("adapter"), "dispersion": correction,
             "adapter_sha256": source_hash,
             "file_present": present, "load_verified_this_run": False,
             "decision": "excluded" if reasons else "primary" if len(selected) == 1 else "reviewer",
             "reasons": reasons or ["符合已声明的保守适用域；本轮仍为探索性模型筛选。"],
-            "checkpoint_sha256": actual_hash}
+            "checkpoint_sha256": actual_hash, "identity": identity}
+        if key in seen and seen[key] != identity["registration_id"]:
+            decision["duplicate_of_registration_id"] = seen[key]
         if catalog_identity is not None:
             decision["catalog"] = {key: catalog_identity[key] for key in ("catalog_sha256", "runtime_wrapper_sha256", "weights_digest_algorithm", "catalog_status", "weights_verified")}
             decision["weight_ref"] = config["weight_ref"]
         decisions.append(decision)
     report = {"version": VERSION, "input": context, "decisions": decisions,
         "requested_count": len(settings.models), "selected_count": len(selected),
-        "fallback": "geometry_only" if not selected else None, "accuracy_validated": False}
+        "fallback": "geometry_only" if not selected else None, "accuracy_validated": False,
+        "model_independence_established": False,
+        "catalog_snapshots": [snapshot.summary() for snapshot in snapshots.values()]}
     if log:
         for message in routing_messages(report):
             log(message)
@@ -263,9 +272,16 @@ def attach_routing(result, report):
     from .task_store import atomic_json
     result["model_routing"] = report
     loaded = {(m.get("checkpoint_sha256"), m.get("head_or_task")) for m in result.get("models", [])}
+    registrations = {m["identity"]["registration_id"] for m in result.get("models", []) if m.get("identity")}
+    reused = result.get("score_reuse", {}).get("model_evaluations_this_round") == 0
     for decision in report.get("decisions", []):
-        decision["load_verified_this_run"] = bool(decision.get("checkpoint_sha256") and
-            (decision.get("checkpoint_sha256"), decision.get("head_or_task")) in loaded and decision["decision"] != "excluded")
+        matched = bool(decision["decision"] != "excluded" and (
+            decision.get("identity", {}).get("registration_id") in registrations or
+            decision.get("checkpoint_sha256") and
+            (decision.get("checkpoint_sha256"), decision.get("head_or_task")) in loaded))
+        decision["load_verified_this_run"] = matched and not reused
+        if reused and matched:
+            decision["load_evidence_reused"] = True
     path = Path(result["manifest"])
     atomic_json(path, {k: v for k, v in result.items() if k != "manifest"})
     recommendations = path.parent.parent / "recommendations.json"

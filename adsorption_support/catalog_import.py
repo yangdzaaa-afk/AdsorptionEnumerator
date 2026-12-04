@@ -4,15 +4,16 @@ from copy import deepcopy
 from pathlib import Path
 
 from .backend_config import BackendOptions
-from .catalog_models import load_catalog, resolve_catalog_model
+from .catalog_models import CatalogSnapshot
 
 
 def catalog_configurations(root, container_runtimes=None):
     """Read metadata only; installing or loading models is never an import step."""
     root = str(Path(root).expanduser().resolve(strict=True))
     models = []
-    for entry in load_catalog(root)["models"]:
-        resolved = resolve_catalog_model(root, entry["weight_ref"], verify_weights=False)
+    snapshot = CatalogSnapshot(root)
+    for entry in snapshot.entries:
+        resolved = snapshot.resolve(entry["weight_ref"], verify_weights=False)
         if not resolved["file_present"]:
             raise ValueError("公共目录权重不完整：" + entry["weight_ref"])
         model = {"kind": "public_catalog", "name": "公共目录 · " + entry["weight_ref"],
