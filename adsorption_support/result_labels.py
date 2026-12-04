@@ -5,6 +5,16 @@ import re
 
 
 LABELS = {
+    "no_qualified_endpoints": "尚无通过终点审核的候选",
+    "reviewed_endpoint_group": "通过数值与身份审核的不同终点组代表",
+    "required_surface_contact_missing": "未满足本任务要求的表面接触",
+    "molecular_connectivity_changed": "分子连接或氢归属改变",
+    "molecular_identity_unverified": "分子身份尚未核实",
+    "fixed_layer_moved": "固定层发生位移", "large_surface_reconstruction": "基底位移超过任务阈值",
+    "invalid_endpoint_coordinates": "终点坐标无效", "internal_atom_overlap": "分子内部原子重叠",
+    "adsorption_side_changed": "吸附物转移到另一表面侧",
+    "single_candidate_no_ranking_evidence": "仅一个合格候选，缺少候选间排序证据",
+    "multiple_reviewed_candidates": "已比较多个审核通过的候选",
     "group_global_minimum": "全库最低单点能量所在组的代表",
     "group_low_energy_diversity": "能量窗口内的不同构型组代表",
     "group_exploration": "较高能量窗口内的不同构型组探索代表",

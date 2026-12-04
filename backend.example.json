@@ -1,11 +1,12 @@
 {
   "site_backends": ["native", "voronoi", "catkit"],
   "selection_budget": 20,
-  "model_mode": "single_point",
+  "model_mode": "screen_relax",
   "relaxation_budget": 40,
   "descriptor_budget": 2000,
   "adaptive_rounds": 1,
   "bypass_fraction": 0.1,
+  "admission": {"contact_mode": "near_surface", "anchor_elements": [], "contact_radius_ratio": 1.5, "fixed_tolerance_angstrom": 0.002, "surface_motion_angstrom": 1.0},
   "grouping": {"soap_distance": 0.08, "height_angstrom": 0.35, "angle_degrees": 15.0, "internal_angstrom": 0.15, "energy_window_eV": 0.5},
   "soap": {"r_cut": 5.0, "n_max": 6, "l_max": 4, "sigma": 0.5},
   "models": [],

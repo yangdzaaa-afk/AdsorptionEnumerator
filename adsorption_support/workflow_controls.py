@@ -67,7 +67,7 @@ def build(app, parent, row):
         app._editable.append(widget)
     modes = ttk.Frame(box)
     modes.grid(row=12, column=0, columnspan=2, sticky="w", pady=4)
-    for key, text in (("single_point", "ML 全库单点（坐标不变）"), ("relax", "ML 预优化（旧流程）")):
+    for key, text in (("screen_relax", "单点初筛＋代表预优化"), ("single_point", "仅全库单点"), ("relax", "旧版预优化")):
         widget = ttk.Radiobutton(modes, text=text, value=key, variable=app.values["model_mode"])
         widget.pack(side="left", padx=4)
         app._editable.append(widget)

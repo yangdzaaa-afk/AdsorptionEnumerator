@@ -103,7 +103,8 @@ def recommendation_plan(candidates, features, limit, exploration_fraction, **kwa
     return grouped_plan(candidates, features, limit, exploration_fraction, **kwargs)
 
 
-def screen_single_points(run, settings, *, cancel_event=None, log=None, calculator_factory=None, reuse_scores=None):
+def screen_single_points(run, settings, *, cancel_event=None, log=None, calculator_factory=None, reuse_scores=None,
+                         publish_active=True):
     run = Path(run).expanduser().resolve(strict=True)
     metadata_path = run / "metadata.json"
     metadata = json.loads(metadata_path.read_text(encoding="utf-8"))
@@ -130,6 +131,7 @@ def screen_single_points(run, settings, *, cancel_event=None, log=None, calculat
               "scientific_result_qualified": False, "adsorption_energy_calculated": False,
               "DFT_basin_recall_measured": False, "coordinates_changed": False,
               "score_ledger": "single_point_scores.jsonl", "source": "../metadata.json"}
+    record["internal_stage"] = not publish_active
     if reuse:
         record["score_reuse"] = {"manifest": str(old_path.relative_to(run)), "source_version": cached.get("version"),
                                  "model_evaluations_this_round": 0, "checks": "source_file_and_SHA256_for_every_candidate"}
@@ -162,6 +164,8 @@ def screen_single_points(run, settings, *, cancel_event=None, log=None, calculat
         record["screening_basis"] = "ML_single_point_and_SOAP_diversity" if record["recommended"] else "selection_pending"
         record["candidates"] = scores
         atomic_json(path, record)
+        if not publish_active:
+            return
         if metadata.get("backend_refinement") and record["status"] not in {"completed", "completed_with_errors"}:
             return
         summary = {"version": VERSION, "status": record["status"], "model_mode": "single_point",
@@ -224,6 +228,8 @@ def screen_single_points(run, settings, *, cancel_event=None, log=None, calculat
                         molecule_symbols = [species[i] for i in adsorbate_ids]
                     if species != reference_species or not np.allclose(structure.lattice.matrix, reference_cell, rtol=0, atol=1e-9):
                         raise ValueError("候选组成、原子顺序或晶胞与本轮体系不符；不混排模型能量。")
+                    if not np.allclose(structure.cart_coords[substrate_ids], reference_slab.cart_coords, rtol=0, atol=1e-8):
+                        raise ValueError("单点初筛的候选基底坐标不一致，不能共用界面描述符参考。")
                     if not np.allclose(structure.cart_coords[adsorbate_ids], row["coords"], atol=1e-8, rtol=0):
                         raise ValueError("候选台账坐标与实际打分 POSCAR 不一致。")
                     item["geometry_summary"] = pose_summary(row["coords"], reference_slab, molecule_symbols, row.get("surface_side", "top"))

@@ -115,6 +115,10 @@ def refine_result(run, options=None, *, cancel_event=None, log=None, calculator_
     Each invocation creates a new refinement directory, preserving old runs.
     """
     settings = options if isinstance(options, BackendOptions) else BackendOptions.from_dict(options)
+    if settings.models and settings.model_mode == "screen_relax":
+        from .staged_screening import screen_relax
+        return screen_relax(run, settings, cancel_event=cancel_event, log=log,
+                            calculator_factory=calculator_factory)
     if settings.models and settings.model_mode == "single_point":
         from .single_point import screen_single_points
         return screen_single_points(run, settings, cancel_event=cancel_event, log=log,

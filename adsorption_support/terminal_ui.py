@@ -416,11 +416,12 @@ class TerminalApp:
                 backend["selection_budget"] = self.number("每个中间体最终推荐上限", backend["selection_budget"])
                 backend["descriptor_budget"] = self.number("SOAP 候选池上限", backend["descriptor_budget"])
             if backend.get("models"):
-                backend["model_mode"] = self.choice("模型模式：single_point 全库单点；relax 预优化", ("single_point", "relax"), backend.get("model_mode", "relax"))
-                if backend["model_mode"] == "relax":
+                backend["model_mode"] = self.choice("模型模式：screen_relax 单点初筛＋代表预优化；single_point 仅单点；relax 旧预优化", ("screen_relax", "single_point", "relax"), backend.get("model_mode", "relax"))
+                if backend["model_mode"] in {"relax", "screen_relax"}:
                     backend["relaxation_budget"] = self.number("模型预弛豫总起点上限", backend["relaxation_budget"])
                     backend["relaxation"]["max_steps"] = self.number("每个起点模型预弛豫最大步数", backend["relaxation"].get("max_steps", 50), minimum=0)
-                    backend["adaptive_rounds"] = self.number("反馈补采轮数（0 关闭；计入总预算）", backend["adaptive_rounds"], minimum=0)
+                    if backend["model_mode"] == "relax":
+                        backend["adaptive_rounds"] = self.number("反馈补采轮数（0 关闭；计入总预算）", backend["adaptive_rounds"], minimum=0)
             self.config["backend"] = BackendOptions.from_dict(backend).as_dict()
         options = self.config["options"]
         options["joint_torsions"] = self.choice("启用实验柔性扭转联合拟合", ("y", "n"),
@@ -524,7 +525,7 @@ class TerminalApp:
         backend = BackendOptions.from_dict(config["backend"])
         if not backend.postprocess:
             return "预选：仅生成几何候选；自动推荐已关闭。"
-        mode = ("ML 全库单点＋SOAP（坐标不变）" if backend.model_mode == "single_point" else "ML 预弛豫＋SOAP") if backend.models else "SOAP 几何多样性（ML 未启用）"
+        mode = ("单点初筛＋代表预优化与审核" if backend.model_mode == "screen_relax" else "ML 全库单点＋SOAP（坐标不变）" if backend.model_mode == "single_point" else "ML 预弛豫＋SOAP") if backend.models else "SOAP 几何多样性（ML 未启用）"
         return f"预选：{mode}；每个中间体推荐最多 {backend.selection_budget} 个。参数可调整。"
 
     def wizard(self):
@@ -614,14 +615,17 @@ class TerminalApp:
 
     def browse(self, path):
         browser = ResultBrowser(path, read=self.read, write=self.write, refine_callback=self.refine,
-                                reselect_callback=self.reselect)
+                                reselect_callback=self.reselect, resume_callback=self.resume)
         self.store.remember_run(path, settings=browser.metadata.get("effective_config", self.config))
         browser.run()
 
     def reselect(self, path, source_round=None):
         return self.refine(path, None, reuse_round=source_round or "")
 
-    def refine(self, path, backend, *, reuse_round=None):
+    def resume(self, path, source_round=None):
+        return self.refine(path, None, resume_round=source_round or "")
+
+    def refine(self, path, backend, *, reuse_round=None, resume_round=None):
         from .refinement import refine_result
         cancel = threading.Event()
         handlers = {}
@@ -632,6 +636,9 @@ class TerminalApp:
                 handlers[name] = signal.signal(name, lambda *_: cancel.set())
         try:
             self.write("开始重新预选；Ctrl+C 停止并保留已写结果。")
+            if resume_round is not None:
+                from .staged_screening import resume_result
+                return resume_result(path, source_round=resume_round or None, cancel_event=cancel, log=run_log.write)
             if reuse_round is not None:
                 from .single_point import reselect_result
                 return reselect_result(path, source_round=reuse_round or None, cancel_event=cancel, log=run_log.write)

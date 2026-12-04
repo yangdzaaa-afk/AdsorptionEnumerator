@@ -8,8 +8,8 @@ from pathlib import Path
 from .backend_config import BackendOptions, load_backend_config
 
 
-PRESET_VERSION = "balanced-offline-3.7.3"
-STARTUP_NOTICE = ("推荐基线：balanced-offline-3.7.3。所有参数和流程开关都可以修改，并非固定不变；"
+PRESET_VERSION = "balanced-offline-3.8.0"
+STARTUP_NOTICE = ("推荐基线：balanced-offline-3.8.0。所有参数和流程开关都可以修改，并非固定不变；"
                   "加载或修改设置后，以开始前显示的实际步骤、预算与输出位置为准。")
 
 
@@ -21,7 +21,7 @@ def recommended_backend():
     installed = Path(__file__).resolve().parents[1] / ".backends/default-backend.json"
     if installed.is_file():
         return load_backend_config(installed).as_dict()
-    options = BackendOptions(model_mode="single_point").as_dict()
+    options = BackendOptions(model_mode="screen_relax").as_dict()
     catkit = Path(__file__).resolve().parents[1] / ".backends/catkit"
     if catkit.is_dir():
         options["catkit_path"] = str(catkit)
@@ -46,10 +46,12 @@ def workflow_text(config):
         settings = BackendOptions.from_dict(backend)
         steps.insert(0, "联合位点 " + "+".join(settings.site_backends))
         single_point = bool(settings.models) and settings.model_mode == "single_point"
-        if not single_point:
+        staged = bool(settings.models) and settings.model_mode == "screen_relax"
+        if not single_point and not staged:
             steps.append(f"SOAP 多样性选样（推荐上限 {settings.selection_budget}）" if settings.postprocess else "SOAP/模型后处理：未启用")
         if settings.models:
-            steps.append("ML 全库单点能量/力筛选（坐标不变）" if settings.model_mode == "single_point" else
+            steps.append("全库单点初筛 → 不同组代表预优化 → 身份/接触审核 → 终点分组推荐" if staged else
+                         "ML 全库单点能量/力筛选（坐标不变）" if settings.model_mode == "single_point" else
                          f"本地模型预弛豫（总起点上限 {settings.relaxation_budget}，最多 {settings.relaxation.get('max_steps', 50)} 步）")
             if single_point:
                 steps.append(f"实际几何分组＋组内低能代表（上限 {settings.selection_budget}，不凑满）")
@@ -76,6 +78,10 @@ def screening_plan_text(config):
     if not options.models:
         return "筛选模式：SOAP 几何多样性；ML 未启用，不计算模型能量或力。" + target
     names = "、".join(model.get("name") or model.get("kind", "未命名") for model in options.models)
+    if options.model_mode == "screen_relax":
+        return (f"筛选模式：全库单点初筛＋代表预优化；模型 {names}；"
+                f"最多预优化 {options.relaxation_budget} 个起点，每个最多 {options.relaxation.get('max_steps', 50)} 步；"
+                "只推荐数值收敛、身份与终点审核通过的组代表，不补满。" + target)
     if options.model_mode == "single_point":
         return (f"筛选模式：ML 全库单点＋SOAP；模型 {names}；所有有效候选逐个计算能量和力，坐标不变。" + target)
     return (f"筛选模式：ML 预弛豫＋SOAP 多样性；模型 {names}；"

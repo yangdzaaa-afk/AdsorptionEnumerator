@@ -1,0 +1,408 @@
+"""Bounded screen/relax/review workflow with checked stage continuation.
+
+Originals and earlier rounds are immutable. A stopped round is resumed only
+when all inputs, model weights and scientific settings still match.
+"""
+
+from dataclasses import replace
+from datetime import datetime, timezone
+import hashlib
+import importlib.metadata
+import json
+import math
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import uuid
+
+import numpy as np
+from pymatgen.core import Molecule, Structure
+from pymatgen.io.vasp.inputs import Poscar
+from rdkit import Chem
+
+from .backend_config import BackendOptions
+from .descriptors import FeatureStore, interface_features, soap_distance
+from .endpoint_review import VERSION as REVIEW_VERSION, review_endpoint
+from .energy import compare_model_rankings, pre_relax
+from .equivalence import graph_permutations
+from .models import LocalModelCalculator
+from .runtime_budget import current_budget, resource_limited
+from .selection_groups import grouped_plan, pose_summary
+from .single_point import accepted_rows, safe_source, scoring_atoms, screen_single_points
+from .task_store import atomic_json
+
+
+VERSION = "staged-interface-screening-1.0"
+
+
+def digest(path):
+    result = hashlib.sha256()
+    with Path(path).open("rb") as handle:
+        for block in iter(lambda: handle.read(1024 * 1024), b""):
+            result.update(block)
+    return result.hexdigest()
+
+
+def input_identity(run, metadata, settings, injected=False):
+    ledger = run / Path(metadata.get("candidate_ledger", "candidate_ledger.jsonl")).name
+    sources = {row["file"]: digest(safe_source(run, row["file"])) for row in accepted_rows(ledger)}
+    roles = {key: metadata.get(key) for key in ("substrate_poscar_indices", "adsorbate_poscar_indices",
+             "adsorbate_bonds", "molecular_graph_molblock", "identity", "seed")}
+    weights = []
+    runtimes = []
+    for model in settings.models:
+        path = Path(model["path"]).expanduser()
+        weights.append(digest(path) if path.is_file() else "injected_test_model" if injected else None)
+        if not injected:
+            code = ("import importlib.metadata as m,json;names=['torch','ase','mace-torch','fairchem-core','dftd3'];"
+                    "print(json.dumps({d.metadata['Name']:d.version for d in m.distributions() "
+                    "if d.metadata['Name'].lower() in names},sort_keys=True))")
+            response = subprocess.run([model.get("python") or sys.executable, "-c", code],
+                                      capture_output=True, text=True, timeout=15, check=True)
+            runtimes.append(json.loads(response.stdout))
+    if None in weights:
+        raise ValueError("本地模型权重缺失，不能建立可复用的阶段记录。")
+    implementation = {name: digest(Path(__file__).with_name(name + ".py")) for name in
+                      ("staged_screening", "endpoint_review", "single_point", "selection_groups", "descriptors", "energy", "models", "model_worker")}
+    packages = {name: importlib.metadata.version(name) for name in ("numpy", "scipy", "ase", "dscribe", "rdkit")}
+    data = {"version": VERSION, "review_version": REVIEW_VERSION, "settings": settings.as_dict(),
+            "ledger_sha256": digest(ledger), "source_sha256": sources, "roles": roles, "model_sha256": weights,
+            "implementation": implementation, "packages": packages, "model_runtimes": runtimes}
+    encoded = json.dumps(data, sort_keys=True, ensure_ascii=False, allow_nan=False).encode()
+    return hashlib.sha256(encoded).hexdigest()
+
+
+def secondary_scores(root, rows, configs, metadata, factory, check_cancel):
+    tables, models, calls = [], [], 0
+    for config in configs:
+        table = []
+        try:
+            with factory(config) as calculator:
+                models.append(calculator.model_info)
+                for row in rows:
+                    check_cancel()
+                    try:
+                        structure = Poscar.from_file(safe_source(root, row["file"]), check_for_potcar=False).structure
+                        atoms = scoring_atoms(structure, metadata, calculator)
+                        energy, forces = float(atoms.get_potential_energy()), atoms.get_forces()
+                        if not math.isfinite(energy) or forces.shape != (len(structure), 3) or not np.isfinite(forces).all():
+                            raise ValueError("额外模型返回无效能量或力。")
+                        table.append({"candidate_id": row["candidate_id"], "energy_eV": energy, "status": "evaluated"})
+                        calls += 1
+                    except InterruptedError:
+                        raise
+                    except Exception as error:
+                        table.append({"candidate_id": row["candidate_id"], "status": "failed", "error": str(error)})
+        except InterruptedError:
+            raise
+        except Exception as error:
+            done = {r["candidate_id"] for r in table}
+            table.extend({"candidate_id": r["candidate_id"], "status": "failed", "error": str(error)} for r in rows if r["candidate_id"] not in done)
+        tables.append(table)
+    return tables, models, calls
+
+
+def shortlist(rows, features, tables, limit):
+    """Bounded union of model winners, low-energy groups and geometry novelty."""
+    by_id = {r["candidate_id"]: i for i, r in enumerate(rows)}
+    selected, reasons = [], {}
+    def add(i, reason):
+        if i not in selected and len(selected) < limit:
+            selected.append(i)
+            reasons[i] = reason
+    for table in tables:
+        valid = [r for r in table if r.get("status") == "evaluated"]
+        if valid:
+            add(by_id[min(valid, key=lambda r: (r["energy_eV"], r["candidate_id"]))["candidate_id"]], "model_winner")
+    agreement = compare_model_rankings(tables)
+    ranks = {r["candidate_id"]: r["consensus_rank"] for r in agreement["candidates"]}
+    ordered = sorted(range(len(rows)), key=lambda i: (ranks.get(rows[i]["candidate_id"], math.inf),
+                     rows[i]["energy_eV"], rows[i]["candidate_id"]))
+    for i in ordered:
+        if len(selected) >= max(1, limit // 2):
+            break
+        add(i, "low_energy_group")
+    # Observed shape/side strata supplement energies, including groups outside
+    # the final recommendation energy window.
+    covered = set()
+    for i in ordered:
+        pose = rows[i]["geometry_summary"]
+        key = pose["kind"], pose["label"], pose["side"]
+        if key not in covered:
+            add(i, "observed_pose")
+            covered.add(key)
+    minimum = np.full(len(rows), math.inf)
+    for i in selected:
+        minimum = np.minimum(minimum, [soap_distance(features[i], f) for f in features])
+    while len(selected) < min(limit, len(rows)):
+        available = [i for i in ordered if i not in selected]
+        i = max(available, key=lambda j: (minimum[j], -rows[j]["energy_eV"], -rows[j]["candidate_id"]))
+        add(i, "geometry_exploration")
+        minimum = np.minimum(minimum, [soap_distance(features[i], f) for f in features])
+    return [dict(rows[i], shortlist_reason=reasons[i]) for i in selected], agreement
+
+
+def _load_checked(run, record, key):
+    path = safe_source(run, record[key])
+    if digest(path) != record[key + "_sha256"]:
+        raise ValueError(f"阶段产物已改变：{path.name}；拒绝复用。")
+    return json.loads(path.read_text(encoding="utf-8"))
+
+
+def _save_stage(run, record, key, path, data):
+    atomic_json(path, data)
+    record[key] = str(path.relative_to(run))
+    record[key + "_sha256"] = digest(path)
+
+
+def screen_relax(run, settings, *, cancel_event=None, log=None, calculator_factory=None, resume=None):
+    from .refinement import _endpoint, _write_pose
+    run = Path(run).expanduser().resolve(strict=True)
+    metadata_path = run / "metadata.json"
+    metadata = json.loads(metadata_path.read_text(encoding="utf-8"))
+    say = log or (lambda message: None)
+    identity = input_identity(run, metadata, settings, calculator_factory is not None)
+    if resume:
+        path = safe_source(run, resume)
+        record = json.loads(path.read_text(encoding="utf-8"))
+        if record.get("version") != VERSION or record.get("input_identity") != identity:
+            raise ValueError("源结构、分子身份、模型权重或科学参数已改变，不能续接此轮次。")
+        if record["status"] not in {"cancelled", "failed", "running"}:
+            raise ValueError("此轮次已经完成；需要重算时请新建轮次。")
+        record.update(status="running", error=None, recommended=[])
+        record["resume_count"] = record.get("resume_count", 0) + 1
+        say("正在核对阶段记录，复用已完成的评分与预优化。")
+    else:
+        path = run / ("refinement_" + datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S_%f")) / "backend.json"
+        path.parent.mkdir(exist_ok=False)
+        record = {"version": VERSION, "model_mode": "screen_relax", "settings": settings.as_dict(),
+                  "input_identity": identity, "status": "running", "phase": "input", "candidates": [],
+                  "models": [], "recommended": [], "scientific_result_qualified": False,
+                  "adsorption_energy_calculated": False, "DFT_basin_recall_measured": False,
+                  "coordinates_changed": True, "counts": {}, "source": "../metadata.json"}
+    directory = path.parent
+    budget = current_budget()
+    factory = calculator_factory or (lambda config: LocalModelCalculator(config, cancel_event=cancel_event))
+
+    def check_cancel():
+        if cancel_event is not None and cancel_event.is_set():
+            raise InterruptedError("分阶段筛选已停止；已完成阶段可续接。")
+
+    def publish():
+        scores = record.get("prescreen_counts", {})
+        items = record["candidates"]
+        record["counts"] = {"original_candidates": scores.get("original_candidates", 0),
+            "descriptor_candidates": scores.get("descriptor_candidates", 0),
+            "model_single_point_successes": scores.get("model_single_point_successes", 0),
+            "model_relaxation_attempts": len(items), "numerical_converged": sum(bool(i.get("numerical_converged")) for i in items),
+            "admitted_endpoints": sum(bool(i.get("admitted")) for i in items),
+            "review_endpoints": sum(not i.get("admitted") for i in items),
+            "model_energy_force_evaluations": scores.get("model_energy_force_evaluations", 0)
+                + sum(i.get("trajectory_frames", 0) for i in items) + record.get("secondary_evaluations", 0),
+            "recommended": len(record["recommended"]),
+            "similarity_groups": record.get("final_selection", {}).get("group_count", 0)}
+        if budget:
+            record["runtime_resources"] = budget.summary()
+        record["screening_basis"] = "single_point_then_bounded_relaxation_and_review"
+        atomic_json(path, record)
+        if record["status"] not in {"completed", "completed_with_errors", "no_qualified_endpoints"}:
+            return
+        summary = {"version": VERSION, "model_mode": "screen_relax", "status": record["status"],
+                   "manifest": str(path.relative_to(run)), "recommended_count": len(record["recommended"]),
+                   "selection_directory": str(directory.relative_to(run) / "selected"),
+                   "requested_models": len(settings.models), "loaded_models": len(record["models"]),
+                   "basis": record["screening_basis"], **record["counts"]}
+        # Reload to avoid erasing unrelated browsing metadata.
+        latest = json.loads(metadata_path.read_text(encoding="utf-8"))
+        latest["backend_refinement"] = summary
+        atomic_json(metadata_path, latest)
+        atomic_json(run / "recommendations.json", {**summary, "models": record["models"],
+                    "recommended": record["recommended"], "unresolved": record.get("unresolved")})
+
+    publish()
+    try:
+        check_cancel()
+        if "prescreen" not in record:
+            record["phase"] = "full_pool_single_points"
+            publish()
+            primary = replace(settings, model_mode="single_point", models=settings.models[:1])
+            scored = screen_single_points(run, primary, cancel_event=cancel_event, log=log,
+                                          calculator_factory=calculator_factory, publish_active=False)
+            if scored["status"] == "cancelled":
+                raise InterruptedError("单点阶段停止；未完成的评分阶段续接时重新运行。")
+            if scored["status"] != "completed":
+                raise ValueError(scored.get("error") or "全库单点阶段未完成。")
+            score_path = Path(scored["manifest"])
+            record.update(prescreen=str(score_path.relative_to(run)), prescreen_sha256=digest(score_path),
+                          prescreen_counts=scored["counts"], models=scored["models"])
+            publish()
+        scored = _load_checked(run, record, "prescreen")
+        ledger = run / Path(metadata.get("candidate_ledger", "candidate_ledger.jsonl")).name
+        originals = {r["candidate_id"]: r for r in accepted_rows(ledger)}
+        first = Poscar.from_file(safe_source(run, next(iter(originals.values()))["file"]), check_for_potcar=False).structure
+        substrate_ids = [i - 1 for i in metadata["substrate_poscar_indices"]]
+        adsorbate_ids = [i - 1 for i in metadata["adsorbate_poscar_indices"]]
+        slab = Structure.from_sites([first[i] for i in substrate_ids], to_unit_cell=False)
+        symbols = [str(first[i].specie) for i in adsorbate_ids]
+        inverse = {output: i for i, output in enumerate(substrate_ids + adsorbate_ids)}
+        order = [inverse[i] for i in range(len(first))]
+        inverse_ads = {value + 1: i for i, value in enumerate(adsorbate_ids)}
+        bonds = metadata.get("adsorbate_bonds")
+        bonds = [{**edge, "i": inverse_ads[edge["i"]], "j": inverse_ads[edge["j"]]} for edge in bonds] if bonds else ([] if len(symbols) == 1 else None)
+        molecule = Molecule(symbols, next(iter(originals.values()))["coords"],
+                            properties={"source_molblock": metadata.get("molecular_graph_molblock")})
+        permutations, _ = graph_permutations(molecule)
+        graph = Chem.MolFromMolBlock(metadata.get("molecular_graph_molblock") or "", removeHs=False)
+        roles = list(Chem.CanonicalRankAtoms(graph, breakTies=False)) if graph is not None else list(range(len(symbols)))
+        if "shortlist" not in record:
+            record["phase"] = "representative_selection"
+            publish()
+            score_by_id = {r["candidate_id"]: r for r in scored["candidates"] if r["status"] == "evaluated"}
+            reps = [g["representative_candidate_id"] for g in scored["final_selection"]["groups"]]
+            pool = [{**originals[cid], "energy_eV": score_by_id[cid]["energy_eV"],
+                     "geometry_summary": score_by_id[cid]["geometry_summary"]} for cid in reps]
+            # Secondary models evaluate a bounded pool before the final choice.
+            tables = [[{"candidate_id": r["candidate_id"], "energy_eV": r["energy_eV"], "status": "evaluated"} for r in pool]]
+            extra, models, calls = secondary_scores(run, pool[:3 * settings.relaxation_budget],
+                settings.models[1:], metadata, factory, check_cancel)
+            record["models"] = scored["models"] + models
+            record["secondary_evaluations"] = record.get("secondary_evaluations", 0) + calls
+            tables.extend(extra)
+            with FeatureStore(directory) as features:
+                interface_features(slab, symbols, pool, feature_store=features, cancel_event=cancel_event, **settings.soap)
+                selected, agreement = shortlist(pool, features, tables, settings.relaxation_budget)
+            _save_stage(run, record, "shortlist", directory / "shortlist.json", selected)
+            record.update(initial_model_agreement=agreement, initial_model_tables=tables)
+            publish()
+        worklist = _load_checked(run, record, "shortlist")
+        # Verify completed outputs before opening a calculator or continuing.
+        for item in record["candidates"]:
+            if item.get("file") and digest(safe_source(directory, item["file"])) != item["sha256"]:
+                raise ValueError("已完成的预优化结构被修改；拒绝续接。")
+            structure = Poscar.from_file(safe_source(directory, item["file"]), check_for_potcar=False).structure
+            expected = np.vstack((item["endpoint"]["slab_coords"], item["endpoint"]["coords"]))
+            if not np.allclose(structure.cart_coords[substrate_ids + adsorbate_ids], expected, atol=1e-8, rtol=0):
+                raise ValueError("终点记录与已保存结构不一致；拒绝续接。")
+        done = {i["candidate_id"] for i in record["candidates"]}
+        pending = [row for row in worklist if row["candidate_id"] not in done]
+        record["phase"] = "bounded_pre_relaxation"
+        publish()
+        if pending:
+            with factory(settings.models[0]) as calculator:
+                for row in pending:
+                    check_cancel()
+                    say(f"ML 预弛豫 {len(record['candidates']) + 1}/{len(worklist)}：候选 {row['candidate_id']}。")
+                    relaxed = pre_relax(slab, row["coords"], symbols, calculator, model_info=calculator.model_info,
+                        internal_bonds=bonds, initial_contacts=row.get("expected_contacts"), cancel_event=cancel_event,
+                        progress=lambda step, total, energy, force: say(f"ML 优化进度 {len(record['candidates']) + 1}/{len(worklist)}；步数 {step}/{total}；最大力 {force:.3f} eV/Å"),
+                        **settings.relaxation)
+                    if relaxed["status"] == "cancelled":
+                        # An interrupted attempt is saved, but not marked completed.
+                        atomic_json(directory / f"interrupted_{row['candidate_id']}.json", relaxed)
+                        raise InterruptedError("预优化已停止；续接时从此起点重做当前尝试。")
+                    review = review_endpoint(slab, row["coords"], symbols, relaxed["positions"], bonds,
+                                             settings.admission, events=relaxed["events"])
+                    endpoint = _endpoint(row, slab, symbols, relaxed["positions"])
+                    energy = relaxed["trajectory"][-1]["energy_eV"] if relaxed["trajectory"] else None
+                    item = {"candidate_id": row["candidate_id"], "source_file": "../" + row["file"],
+                        "status": relaxed["status"], "error": relaxed.get("error"), "events": relaxed["events"],
+                        "numerical_converged": relaxed["numerical_converged"], "energy_eV": energy,
+                        "trajectory_frames": len(relaxed["trajectory"]), "steps": relaxed["steps"],
+                        "final_max_force_eV_per_angstrom": relaxed["final_max_force_eV_per_angstrom"],
+                        "review": review, "geometry_reason": endpoint["endpoint_geometry_reason"],
+                        "identity_events": review["findings"], "actual_contacts": endpoint["expected_contacts"],
+                        "surface_atoms": endpoint["surface_atoms"], "binding_mode": endpoint["binding_mode"],
+                        "surface_side": row.get("surface_side"), "metrics": endpoint["endpoint_metrics"],
+                        "admitted": bool(review["passed"] and relaxed["numerical_converged"] and energy is not None
+                                         and relaxed["status"] == "converged" and endpoint["endpoint_geometry_reason"] is None),
+                        "endpoint": endpoint}
+                    item["file"] = _write_pose(directory, f"structures/{row['candidate_id']}_{uuid.uuid4().hex[:8]}", slab, symbols, endpoint, order)
+                    item["sha256"] = digest(directory / item["file"])
+                    trajectory_path = (directory / item["file"]).parent / "trajectory.json"
+                    atomic_json(trajectory_path, relaxed)
+                    item["trajectory"] = str(trajectory_path.relative_to(directory))
+                    record["candidates"].append(item)
+                    publish()
+                    say(f"终点记录 {row['candidate_id']}：{'通过审核' if item['admitted'] else '保留待检查'}。")
+        check_cancel()
+        record["phase"] = "endpoint_grouping"
+        say("正在审核并按实际终点重新分组；未收敛和身份变化项保留待检查。")
+        admitted = [i for i in record["candidates"] if i["admitted"]]
+        if admitted and "endpoint_scores" not in record:
+            record["phase"] = "endpoint_model_review"
+            say("正在对审核通过的实际终点进行额外模型复核。")
+            publish()
+            extra, _, calls = secondary_scores(directory, admitted, settings.models[1:], metadata, factory, check_cancel)
+            tables = [[{"candidate_id": i["candidate_id"], "energy_eV": i["energy_eV"], "status": "evaluated"} for i in admitted], *extra]
+            _save_stage(run, record, "endpoint_scores", directory / "endpoint_scores.json", tables)
+            record["secondary_evaluations"] = record.get("secondary_evaluations", 0) + calls
+            publish()
+        if admitted:
+            tables = _load_checked(run, record, "endpoint_scores")
+            record["model_agreement"] = compare_model_rankings(tables)
+            record["secondary_review_failed"] = any(r["status"] != "evaluated" for t in tables for r in t)
+        endpoints = []
+        for item in admitted:
+            row = {**item["endpoint"], "energy_eV": item["energy_eV"]}
+            surface = Structure(slab.lattice, slab.species, row["slab_coords"], coords_are_cartesian=True)
+            row["geometry_summary"] = pose_summary(row["coords"], surface, symbols, row.get("surface_side", "top"))
+            row["geometry_summary"]["contact_signature"] = sorted(set(
+                (roles[e["molecule_index"]], str(slab[e["surface_index"]].specie)) for e in item["actual_contacts"]))
+            item["geometry_summary"] = row["geometry_summary"]
+            endpoints.append(row)
+        if endpoints:
+            with FeatureStore(directory) as features:
+                interface_features(slab, symbols, endpoints, feature_store=features, cancel_event=cancel_event, **settings.soap)
+                plan = grouped_plan(endpoints, features, settings.selection_budget, settings.bypass_fraction,
+                                    thresholds=settings.grouping, permutations=permutations, cancel_event=cancel_event)
+            record["final_selection"] = plan
+            record["endpoint_groups"] = [[m["candidate_id"] for m in g["members"]] for g in plan["groups"]]
+            for number, i in enumerate(plan["indices"], 1):
+                row = endpoints[i]
+                item = next(it for it in admitted if it["candidate_id"] == row["candidate_id"])
+                destination = directory / "selected" / f"{number:05d}_{row['candidate_id']}" / "POSCAR"
+                destination.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copyfile(directory / item["file"], destination)
+                details = dict(plan["selection_details"][i])
+                details["selection_explanation"] = details["selection_explanation"].replace("全库最低单点能量", "已审核终点中最低主模型能量").replace("最低模型能量代表", "最低主模型终点能量代表")
+                record["recommended"].append({"candidate_id": row["candidate_id"], "state": "pre_relaxed",
+                    "file": str(destination.relative_to(directory)), "source_file": item["file"],
+                    "selection_reason": "reviewed_endpoint_group", **details,
+                    "primary_model_energy_eV": row["energy_eV"], "relative_primary_model_energy_eV": details["relative_energy_eV"],
+                    "numerical_converged": True, "review": item["review"], "sha256": item["sha256"],
+                    "energy_quantity": "same_system_model_endpoint_energy;not_adsorption_energy",
+                    "ranking_evidence": "single_candidate_no_ranking_evidence" if len(admitted) == 1 else "multiple_reviewed_candidates"})
+        record["unresolved"] = {"reason": "no_qualified_endpoints" if not admitted else "budget_limited_provisional_selection",
+                                "review_candidate_ids": [i["candidate_id"] for i in record["candidates"] if not i["admitted"]],
+                                "unfilled_slots": settings.selection_budget - len(record["recommended"])}
+        record["status"] = ("completed_with_errors" if record.get("secondary_review_failed") else "completed") if admitted else "no_qualified_endpoints"
+        record["phase"] = "finished"
+        say(f"终点审核完成：合格 {len(admitted)} 个；推荐 {len(record['recommended'])} 个不同组代表；其余保留待检查，不补满名额。")
+    except InterruptedError as error:
+        record.update(status="cancelled", error=str(error))
+    except Exception as error:
+        record.update(status="failed", error=f"{type(error).__name__}: {error}")
+    finally:
+        publish()
+    return {"manifest": str(path), **record}
+
+
+@resource_limited
+def resume_result(run, source_round=None, *, cancel_event=None, log=None, calculator_factory=None):
+    run = Path(run).expanduser().resolve(strict=True)
+    if source_round:
+        relative = Path(source_round)
+        if len(relative.parts) == 1:
+            relative /= "backend.json"
+        path = safe_source(run, relative)
+    else:
+        paths = sorted(run.glob("refinement_*/backend.json"), reverse=True)
+        path = next((p for p in paths if (r := json.loads(p.read_text(encoding="utf-8"))).get("version") == VERSION
+                     and r.get("status") in {"running", "cancelled", "failed"}), None)
+        if path is None:
+            raise ValueError("没有可续接的分阶段筛选轮次。")
+    old = json.loads(path.read_text(encoding="utf-8"))
+    settings = BackendOptions.from_dict(old["settings"])
+    return screen_relax(run, settings, resume=str(path.relative_to(run)), cancel_event=cancel_event,
+                        log=log, calculator_factory=calculator_factory)

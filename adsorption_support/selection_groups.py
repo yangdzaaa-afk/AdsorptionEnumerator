@@ -12,7 +12,7 @@ from .descriptors import soap_distance
 from .geometry import surface_frame
 
 
-GROUPING_VERSION = "observed-pose-groups-1.0"
+GROUPING_VERSION = "observed-pose-groups-1.1"
 DEFAULTS = {"soap_distance": .08, "height_angstrom": .35, "angle_degrees": 15.,
             "internal_angstrom": .15, "energy_window_eV": .5}
 
@@ -66,6 +66,8 @@ def internal_difference(first, second, permutations):
 def geometry_difference(first, second, thresholds, permutations):
     a, b = first.get("geometry_summary", {}), second.get("geometry_summary", {})
     if a.get("side", "top") != b.get("side", "top") or a.get("kind") != b.get("kind"):
+        return None
+    if a.get("contact_signature") != b.get("contact_signature"):
         return None
     height = abs(a.get("height_angstrom", 0)-b.get("height_angstrom", 0))
     aa, ba = a.get("angle_degrees"), b.get("angle_degrees")
@@ -184,6 +186,8 @@ def grouped_plan(candidates, features, limit, exploration_fraction, *, threshold
                 different.append("分子空间形状类别不同")
             if a.get("side") != b.get("side"):
                 different.append("位于不同吸附侧")
+            if a.get("contact_signature") != b.get("contact_signature"):
+                different.append("实际接触的分子原子角色或表面元素不同")
             if distance > settings["soap_distance"]+1e-10:
                 different.append(f"局部环境距离 {distance:.3f} 超过 {settings['soap_distance']:.3f}")
             if dh > settings["height_angstrom"]:

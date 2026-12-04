@@ -851,6 +851,8 @@ class AdsorptionApp:
         self.retry_backend_button.pack(side="left", padx=5)
         self.reselect_button = ttk.Button(catalog_bar, text="重新分组（复用分数）", command=self.reselect_backend)
         self.reselect_button.pack(side="left", padx=5)
+        self.resume_backend_button = ttk.Button(catalog_bar, text="继续未完成筛选", command=self.resume_backend)
+        self.resume_backend_button.pack(side="left", padx=5)
         catalog_bar.grid_remove()
         self.browser_area = ttk.Frame(frame)
         self.browser_area.grid(row=4, column=0, sticky="nsew")
@@ -2121,6 +2123,18 @@ class AdsorptionApp:
         except (OSError, ValueError) as error:
             self.status.set(str(error))
 
+    def resume_backend(self):
+        if not self.result or self.running or self._selection_busy:
+            return
+        from .staged_screening import resume_result
+        self._save_browser_state()
+        output = self.result["output"]
+        self.cancel_event.clear()
+        def work():
+            return resume_result(output, cancel_event=self.cancel_event,
+                                 log=lambda text: self.events.put(("log", text)))
+        self._run_selection_task("backend", work)
+
     def reselect_backend(self):
         if not self.result or self.running or self._selection_busy:
             return
@@ -2143,6 +2157,7 @@ class AdsorptionApp:
         self.check_visible_button.configure(text=f"勾选当前筛选的 {len(visible):,} 个")
         available = bool(self.result) and not self.running and not self._selection_busy and not self._closing
         self.reselect_button.configure(state="normal" if available else "disabled")
+        self.resume_backend_button.configure(state="normal" if available else "disabled")
         self.export_selected_button.configure(state="normal" if available and count else "disabled")
         self.export_selected_button.configure(text=f"导出已勾选的 {count:,} 个")
         self.retry_excel_button.configure(state="normal" if available and not (self.result or {}).get("xlsx") else "disabled")

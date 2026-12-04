@@ -30,12 +30,13 @@ def distance_text(value):
 class ResultBrowser:
     """Commands use immutable candidate ids; filtering never clears selections."""
 
-    def __init__(self, output, read=input, write=print, *, refine_callback=None, reselect_callback=None):
+    def __init__(self, output, read=input, write=print, *, refine_callback=None, reselect_callback=None, resume_callback=None):
         self.result, self.rows, self.metadata = load_run(output)
         self.output = self.result["output"]
         self.read, self.write = read, write
         self.refine_callback = refine_callback
         self.reselect_callback = reselect_callback
+        self.resume_callback = resume_callback
         self.state = load_browser_state(output)
         self.checked = set(self.state.get("checked_files", []))
         self.notes = dict(self.state.get("notes", {}))
@@ -120,8 +121,19 @@ class ResultBrowser:
         self.write(f"\n#{row['candidate_id']}  {Path(self.output) / row['file']}")
         self.write(f"结构身份：{row.get('structure_id', '未记录')}；状态 {label(row.get('structure_state', 'original'))}；"
                    f"后处理轮次 {row.get('refinement_id') or '无'}；推荐原因 {label(row.get('selection_reason'))}")
+        if row.get("endpoint_review"):
+            review = row["endpoint_review"]
+            self.write("终点审核：" + ("通过" if review["passed"] else "未通过") + "；"
+                       + "、".join(label(code) for code in review["findings"]))
+        if row.get("ranking_evidence"):
+            self.write("比较依据：" + label(row["ranking_evidence"]))
+        agreement = decoded(row.get("model_agreement"), {})
+        if agreement and len(agreement.get("normalized_ranks", [])) > 1:
+            self.write("各模型相对名次（0 最前、1 最后）：" + "、".join(f"{value:.3f}" for value in agreement["normalized_ranks"])
+                       + f"；名次跨度 {agreement['rank_span']:.3f}，不是校准不确定度。")
         if row.get("similarity_group_id"):
-            self.write(f"构型组：{row.get('similarity_group_label')}；本轮描述符池内 {row.get('group_member_count')} 个成员；组内最低能量代表 #{row.get('group_representative_id')}。")
+            scope = "本轮合格终点中" if row.get("structure_state") == "pre_relaxed" else "本轮描述符池内"
+            self.write(f"构型组：{row.get('similarity_group_label')}；{scope} {row.get('group_member_count')} 个成员；组内最低能量代表 #{row.get('group_representative_id')}。")
             self.write(f"与组代表的差异：SOAP {distance_text(row.get('group_soap_distance'))}；高度 {distance_text(row.get('group_height_difference_angstrom'))} Å；倾角 {distance_text(row.get('group_angle_difference_degrees'))}°。")
             if row.get("selection_tier"):
                 self.write(f"选样用途：{label(row['selection_tier'])}；最近推荐代表 #{row.get('nearest_selected_candidate_id') or '无'}；SOAP 距离 {distance_text(row.get('nearest_selected_soap_distance'))}。")
@@ -143,9 +155,11 @@ class ResultBrowser:
         distances = decoded(row.get("contact_distances"), [])
         for index, edge in enumerate(decoded(row.get("expected_contacts"), [])):
             actual = distances[index] if index < len(distances) else "未记录"
-            self.write(f"预期接触 {index + 1}：分子 POSCAR#{edge.get('molecule_poscar_index', '未记录')}"
+            caption = "实际几何近邻" if row.get("structure_state") == "pre_relaxed" else "预期接触"
+            target = "" if row.get("structure_state") == "pre_relaxed" else f"目标 {distance_text(edge.get('target_distance'))} Å；"
+            self.write(f"{caption} {index + 1}：分子 POSCAR#{edge.get('molecule_poscar_index', '未记录')}"
                        f" → 基底 POSCAR#{edge.get('surface_poscar_index', '未记录')}，镜像 {edge.get('image')}；"
-                       f"目标 {distance_text(edge.get('target_distance'))} Å；实际 {distance_text(actual)} Å")
+                       f"{target}实际 {distance_text(actual)} Å")
         nearest = decoded(row.get("nearest_pair"), {})
         if nearest:
             self.write(f"全局最近对：{nearest.get('molecule_element')}#{nearest.get('molecule_poscar_index')} ··· "
@@ -230,6 +244,21 @@ class ResultBrowser:
             self.write(f"新一轮后处理状态：{label(record.get('status'))}；{record.get('error') or ''}；原有结果和选择保留。")
             self.save()
             return True
+        if cmd == "resume":
+            if len(args) > 1:
+                raise ValueError("resume [轮次名]；不指定时续接最近未完成的分阶段轮次。")
+            from .staged_screening import resume_result
+            self.save()
+            source = args[0] if args else None
+            record = (self.resume_callback(self.output, source) if self.resume_callback else
+                      resume_result(self.output, source_round=source, log=self.write))
+            self.result, self.rows, self.metadata = load_run(self.output)
+            self.by_id = {row.get("display_id", str(row["candidate_id"])): row for row in self.rows}
+            self.by_id.update({row["structure_id"]: row for row in self.rows})
+            self.view, self.refinement, self.filters = "recommended", None, {}
+            self.write(f"分阶段续接：{label(record['status'])}；{record.get('error') or ''}")
+            self.save()
+            return True
         if cmd == "reselect":
             if args:
                 raise ValueError("reselect 不接受参数；复用当前选定的单点轮次。")
@@ -247,11 +276,12 @@ class ResultBrowser:
         if cmd == "group":
             if len(args) != 1:
                 raise ValueError("group 构型组编号，例如 group G45")
-            available = view_rows(self.rows, "original", self.refinement, self.result.get("active_refinement"))
+            available = view_rows(self.rows, "all", self.refinement or self.result.get("active_refinement"), self.result.get("active_refinement"))
             group = args[0]
             if not any(row.get("similarity_group_id") == group for row in available):
                 raise ValueError("本轮没有此构型组；输入 view groups 查看组代表。")
-            self.view, self.filters, self.page = "original", {"group":group}, 0
+            view = "endpoints" if any(row.get("similarity_group_id") == group and row.get("structure_state") == "pre_relaxed" for row in available) else "original"
+            self.view, self.filters, self.page = view, {"group":group}, 0
             self.show()
             self.save()
             return True
@@ -324,7 +354,7 @@ class ResultBrowser:
             self.write('n/p 翻页；show 编号 查看；pick 编号... 切换勾选；note 编号 备注；\n'
                        'filter mode=pair side=top element=Ni,Ag flag=yes 组合筛选；clear 清筛选；\n'
                        'all/none 勾选/清除当前筛选；export "目录" flat|directories；q 保存返回。')
-            self.write("view recommended|groups|original|endpoints|review|all 切换结构视图；group G编号 展开同组；reselect 复用分数重新选样；round all|轮次名；"
+            self.write("view recommended|groups|original|endpoints|review|all 切换结构视图；group G编号 展开同组；resume [轮次] 继续分阶段筛选；reselect 复用分数重新选样；round all|轮次名；"
                        '不同状态请使用列表中的完整编号；refine ["本地配置.json"] 新一轮后处理。')
         self.save()
         if cmd in {"n", "p", "filter", "clear"}:

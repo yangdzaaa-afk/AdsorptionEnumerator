@@ -54,7 +54,7 @@ def _mapped_contact(edge, metadata):
 
 
 def _annotate(row, state="original", refinement=None):
-    for key, default in (("recommendations", []), ("events", []), ("model_agreement", None), ("single_point_scores", {}), ("geometry_summary", {})):
+    for key, default in (("recommendations", []), ("events", []), ("model_agreement", None), ("single_point_scores", {}), ("geometry_summary", {}), ("endpoint_review", {})):
         if key in row:
             row[key] = decoded(row[key], default)
     row.update(structure_id=structure_id(row["file"]), structure_state=state,
@@ -92,6 +92,9 @@ def augment_catalog(root, rows, metadata):
                            "requested_model_count": len(record.get("settings", {}).get("models", [])),
                            "recommended_directory": manifest.parent.relative_to(root).as_posix() + "/selected",
                            "recommended_count": len(record.get("recommended", []))})
+            if record.get("internal_stage"):
+                rounds.pop()
+                continue
             endpoints = {}
             group_details = {}
             for group in record.get("final_selection", {}).get("groups", []):
@@ -138,6 +141,11 @@ def augment_catalog(root, rows, metadata):
                            model_agreement=next((r for r in record.get("model_agreement", {}).get("candidates", [])
                                                  if str(r.get("candidate_id")) == cid), None),
                            events=item.get("events", []), actual_contact_basis="geometric_neighbours_after_pre_relaxation")
+                row.update(group_details.get(cid, {}))
+                row.update(endpoint_review=item.get("review"), admitted=item.get("admitted"),
+                           model_mode=record.get("model_mode", "relax"), geometry_summary=item.get("geometry_summary"),
+                           ranking_evidence=next((r.get("ranking_evidence") for r in record.get("recommended", [])
+                                                  if str(r.get("candidate_id")) == cid), None))
                 # Original placement diagnostics describe the parent, not a
                 # relaxed geometry that may no longer be a rigid rotation.
                 for key in ("orientation", "placement_score", "repair_of", "local_environment"):
@@ -241,8 +249,14 @@ def screening_summary(result, rows):
     elif recommended:
         lines.append("本轮推荐均为原始几何结构，按 SOAP 多样性选择；没有模型终点入选。")
     if counts.get("similarity_groups"):
-        lines.append(f"实际环境与姿态分组：{counts.get('grouped_candidates', 0)} 个描述符池成员，{counts['similarity_groups']} 组；每组最多推荐一个。"
-                     f"其余 {counts.get('ungrouped_candidates', 0)} 个已打分候选保留在库中。")
+        if active.get("model_mode") == "screen_relax":
+            lines.append(f"实际终点分组：合格 {counts.get('admitted_endpoints', 0)} 个，{counts['similarity_groups']} 组；"
+                         f"另有 {counts.get('review_endpoints', 0)} 个预优化结果待检查。")
+        else:
+            lines.append(f"实际环境与姿态分组：{counts.get('grouped_candidates', 0)} 个描述符池成员，{counts['similarity_groups']} 组；每组最多推荐一个。"
+                         f"其余 {counts.get('ungrouped_candidates', 0)} 个已打分候选保留在库中。")
+    if active.get("model_mode") == "screen_relax" and not recommended:
+        lines.append("本轮尚无合格推荐；未收敛、身份变化和审核未通过项保留在模型终点／待检查视图，不补满名额。")
     if active.get("status") != "completed":
         lines.append(f"后处理状态：{label(active.get('status'))}；{active.get('error') or '可查看已保存结果。'}")
     return lines
@@ -262,6 +276,8 @@ def view_rows(rows, view="all", refinement=None, active=None):
     target = refinement or active
     result = []
     for row in visible:
+        if view == "groups" and row.get("structure_state") == "pre_relaxed" and target and row.get("refinement_id") != target:
+            continue
         scores = row.get("single_point_scores", {})
         if target is not None and row.get("structure_state") == "original" and scores:
             row = dict(row)
@@ -280,7 +296,7 @@ def view_rows(rows, view="all", refinement=None, active=None):
         if recommendation:
             row = dict(row, selection_reason=recommendation["reason"])
         result.append(row)
-    if view == "recommended" and any(row.get("model_mode") == "single_point" for row in result):
+    if view == "recommended" and any(row.get("model_mode") in {"single_point", "screen_relax"} for row in result):
         result.sort(key=lambda row: next((item.get("order", 0) for item in row.get("recommendations", [])
                                          if item["refinement_id"] == target), 0))
     return result

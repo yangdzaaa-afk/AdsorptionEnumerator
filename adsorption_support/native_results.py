@@ -254,7 +254,7 @@ class ResultPicker(QtCore.QObject):
             return
         self.browser.filters = {"group":group}
         self.search.clear()
-        self.view.setCurrentIndex(self.view.findData("original"))
+        self.view.setCurrentIndex(self.view.findData("endpoints" if row.get("structure_state") == "pre_relaxed" else "original"))
         self.apply_filter()
 
     def select_row(self, current, previous):

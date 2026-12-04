@@ -24,6 +24,9 @@ class BackendOptions:
     relaxation: dict = field(default_factory=lambda: {"max_steps": 50, "fmax": .1, "maxstep": .1})
     postprocess: bool = True
     model_mode: str = "relax"
+    admission: dict = field(default_factory=lambda: {
+        "contact_mode": "near_surface", "anchor_elements": [], "contact_radius_ratio": 1.5,
+        "fixed_tolerance_angstrom": .002, "surface_motion_angstrom": 1.})
     grouping: dict = field(default_factory=lambda: {
         "soap_distance": .08, "height_angstrom": .35, "angle_degrees": 15.,
         "internal_angstrom": .15, "energy_window_eV": .5})
@@ -31,8 +34,24 @@ class BackendOptions:
     @classmethod
     def from_dict(cls, value=None):
         result = cls(**dict(value or {}))
-        if result.model_mode not in {"single_point", "relax"}:
-            raise ValueError("model_mode 必须为 single_point 或 relax。")
+        if result.model_mode not in {"single_point", "screen_relax", "relax"}:
+            raise ValueError("model_mode 必须为 single_point、screen_relax 或 relax。")
+        defaults = cls().admission
+        if not isinstance(result.admission, dict) or set(result.admission) - set(defaults):
+            raise ValueError("未知的终点审核参数。")
+        result.admission = {**defaults, **result.admission}
+        if result.admission["contact_mode"] not in {"near_surface", "anchors", "geometry_only"}:
+            raise ValueError("终点接触策略必须为 near_surface / anchors / geometry_only。")
+        elements = result.admission["anchor_elements"]
+        from ase.data import atomic_numbers
+        if not isinstance(elements, list) or any(not isinstance(e, str) or e not in atomic_numbers for e in elements):
+            raise ValueError("anchor_elements 必须为有效元素列表。")
+        if result.admission["contact_mode"] == "anchors" and not elements:
+            raise ValueError("anchors 策略需要明确指定 anchor_elements。")
+        for key in ("contact_radius_ratio", "fixed_tolerance_angstrom", "surface_motion_angstrom"):
+            value = result.admission[key]
+            if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value) or value <= 0:
+                raise ValueError(f"终点审核 {key} 必须为有限正数。")
         if not isinstance(result.postprocess, bool):
             raise ValueError("postprocess 必须为布尔值。")
         defaults = cls().grouping
@@ -56,7 +75,7 @@ class BackendOptions:
             setattr(result, name, int(number))
         if result.max_image_extent < 2:
             raise ValueError("max_image_extent 必须至少为 2。")
-        if result.descriptor_budget < max(result.selection_budget, result.relaxation_budget if result.model_mode == "relax" else 1):
+        if result.descriptor_budget < max(result.selection_budget, result.relaxation_budget if result.model_mode in {"relax", "screen_relax"} else 1):
             raise ValueError("descriptor_budget 不能小于选样或预弛豫预算。")
         if isinstance(result.adaptive_rounds, bool) or int(result.adaptive_rounds) != result.adaptive_rounds or not 0 <= result.adaptive_rounds <= 3:
             raise ValueError("adaptive_rounds 必须为 0–3 的整数。")
