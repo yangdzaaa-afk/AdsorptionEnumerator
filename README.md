@@ -4,11 +4,11 @@
 
 **当前版本：3.9。** 几何生成在本地运行，不依赖大语言模型、API token、Chem Compute 或集群服务。CLI 与新任务默认离线；Linux 终端向导始终离线，支持导入本地名称/CAS—SMILES 库。参数 CLI 可在有网络环境显式启用 `--online` 查询 PubChem。
 
-新任务内置推荐基线为 `balanced-offline-3.9.0`，提供 `model_mode="screen_relax"`：先核对模型适用域，再进行全库单点初筛、实际几何分组、有限代表预优化、分子身份与表面接触审核，最后对合格终点重新分组推荐。默认最多预优化 40 个起点，每起点最多 50 步；只推荐达到本轮力目标且审核通过的终点，不凑满 20 个。额外模型通过适用域和参考方法检查后，才参与代表池与合格终点复核。不同模型总能量不混合，分歧不是校准不确定度。`resume` 或桌面的“继续未完成筛选”复用已完成阶段；原始结构、旧轮次和待检查结果保留。已有显式配置保留 `single_point`（坐标不变）或旧 `relax` 模式；`reselect` 用于完整单点轮次。无匹配模型时继续几何多样性选样，并显示原因。`summary` 核对实际调用，`export-recommended` 导出居中的独立 POSCAR 集合。详见[推荐流程与参数](docs/WORKFLOW.zh-CN.md)。
+新任务内置推荐基线为 `balanced-offline-3.9.1`，提供 `model_mode="screen_relax"`：先核对模型适用域，再进行全库单点初筛、实际几何分组、有限代表预优化、分子身份与表面接触审核，最后对合格终点重新分组推荐。默认最多预优化 40 个起点，每起点最多 50 步；只推荐达到本轮力目标且审核通过的终点，不凑满 20 个。额外模型通过适用域和参考方法检查后，才参与代表池与合格终点复核。不同模型总能量不混合，分歧不是校准不确定度。`resume` 或桌面的“继续未完成筛选”复用已完成阶段；原始结构、旧轮次和待检查结果保留。已有显式配置保留 `single_point`（坐标不变）或旧 `relax` 模式；`reselect` 用于完整单点轮次。无匹配模型时继续几何多样性选样，并显示原因。`summary` 核对实际调用，`export-recommended` 导出居中的独立 POSCAR 集合。详见[推荐流程与参数](docs/WORKFLOW.zh-CN.md)。
 
 ## 启动
 
-3.9 推荐基线为 `balanced-offline-3.9.0`，模型计算前执行 `model-applicability-1.1` 分流：核对明确的训练用途、表面／分子元素、吸附物分子图、电子态、参考方法、权重和共享适配器散列。体相、纯分子、未知用途、缺失权重及明确停用的模型跳过；无匹配模型时继续几何多样性选样。支持 MACE／UMA、CHGNet、CPU NEP、DeepMD，以及已安装 uMLPs 平台的 TACE／TECE、Nequix、Prophet、M3GNet、DPA、EquFlash ASE 接口。加载成功与适合界面分别记录；共享目录只读，兼容处理只在隔离工作进程中进行。详见[模型适用域与分流](docs/MODEL_ROUTING.zh-CN.md)与[共享通用势接入](docs/SHARED_MODELS.zh-CN.md)。
+3.9 推荐基线为 `balanced-offline-3.9.1`，模型计算前执行 `model-applicability-1.1` 分流：核对明确的训练用途、表面／分子元素、吸附物分子图、电子态、参考方法、权重和共享适配器散列。体相、纯分子、未知用途、缺失权重及明确停用的模型跳过；无匹配模型时继续几何多样性选样。支持 MACE／UMA、CHGNet、CPU NEP、DeepMD，以及已安装 uMLPs 平台的 TACE／TECE、Nequix、Prophet、M3GNet、DPA、EquFlash ASE 接口。加载成功与适合界面分别记录；共享目录只读，兼容处理只在隔离工作进程中进行。详见[模型适用域与分流](docs/MODEL_ROUTING.zh-CN.md)与[共享通用势接入](docs/SHARED_MODELS.zh-CN.md)。
 
 推荐 Python 3.12，需带 Tcl/Tk。进入本目录安装依赖：
 
@@ -44,6 +44,8 @@ adsorb
 启动器优先使用项目 `.venv` 或当前激活环境，再尝试本机可用 Python。缺少可选组件时，界面明确说明对应功能；生成、结果表和导出可独立使用。
 
 ## 日常操作
+
+初始距离支持新版自动策略 `contact-distance-2.0`：普通接触使用共价半径，弱接触使用范德华半径（缺值时明确回退），双向氢键统一记录为 H···受体距离；可信分子角色和实际表面端点环境可切换非成键探索通道。保留手动距离倍率、桥/空穴几何求解及旧任务的 `legacy` 重放。新推荐基线为 `balanced-offline-3.9.1`，详见[初始接触距离](docs/CONTACT_DISTANCES.zh-CN.md)。
 
 1. 在“准备结构”把 POSCAR/CONTCAR 拖入表面卡片，或点击选择文件。自动读取晶胞、原子和约束，预检真空；文件名可无扩展名，支持中文和空格路径。
 2. 输入分子并核对解析身份。`name:CO` 是一氧化碳，`smiles:CO` 是甲醇；GUI 对裸 `CO` 要求明确选择。

@@ -35,6 +35,7 @@ from .result_selection import (
 from .task_store import TaskStore, atomic_json, cli_command, compare_settings
 from .result_catalog import VIEWS, screening_summary, view_rows
 from .workflow import screening_plan_text, workflow_text
+from .contact_distances import POLICIES as DISTANCE_POLICIES, prior_text
 
 
 def make_embedded_preview(parent, **callbacks):
@@ -69,6 +70,7 @@ DEFAULTS = {
     "site_symmetry": False,
     "pipeline": "periodic_contact_v3",
     "distance_scales": (0.85, 1.0, 1.15),
+    "distance_policy": "auto",
     "free_orientations": 4,
     "off_symmetry": 2,
     "max_denticity": 2,
@@ -124,7 +126,7 @@ def generation_summary(config, *, identity=None, counts=None):
         f"表面：{Path(str(config.get('poscar', ''))).name}；{side}；扩胞 {_display(config.get('repeat'))}",
         f"分子：{formula}；区域：{region_text}（{rule}）",
         f"结合方式：{bindings or '未记录'}；允许锚点：{options.get('anchors', 'heavy')}；必须同时结合：{_display(options.get('required_anchor_indices')) or '未指定'}",
-        f"目标原子对接触距离：元素对先验 × {_display(scales)}，共 {len(scales)} 层；这是原子间距离，非法向高度。",
+        f"目标原子对接触距离：{DISTANCE_POLICIES.get(options.get('distance_policy', 'legacy'))} × {_display(scales)}，共 {len(scales)} 层；这是原子间距离，非法向高度。",
         f"内部构象请求 {options.get('conformers', '未记录')} 个；每分层起点上限 {options.get('budget_per_stratum', '未记录')}；总起点预算上限 {options.get('max_candidates', '未记录')}。",
         "起点预算限制尝试数量；碰撞筛选和去重后保留的文件数会更少，不能预先保证。",
         f"输出根目录：{config.get('output', '')}（正式运行另建独立子目录）",
@@ -263,6 +265,11 @@ def parse_settings(values: dict) -> dict:
     if len(scales) != len(set(scales)):
         raise InputError("distance_scales", "接触距离比例不能重复。")
     options["distance_scales"] = scales
+    policy = values.get("distance_policy", "legacy")
+    policy = {label: key for key, label in DISTANCE_POLICIES.items()}.get(policy, policy)
+    if policy not in DISTANCE_POLICIES:
+        raise InputError("distance_policy", "请选择有效的距离策略。")
+    options["distance_policy"] = policy
     for field, label, minimum in (("free_orientations", "自由取向数", 0), ("off_symmetry", "偏离高对称点采样数", 0), ("max_denticity", "最大结合齿数", 1), ("budget_per_stratum", "每分层起点上限", 1)):
         raw = values.get(field, DEFAULTS[field])
         numbers = _numbers(raw, field, label, integer=True)
@@ -406,6 +413,8 @@ def _contact_summary(row) -> str:
                 label = f"a{molecule}→s{surface}[{','.join(str(item) for item in image)}]"
                 if contact.get("target_distance") is not None:
                     label += f" {float(contact['target_distance']):.2f} Å"
+                if contact.get("distance_prior"):
+                    label += " · " + prior_text(contact["distance_prior"])
                 labels.append(label)
             except (TypeError, ValueError):
                 return f"{len(contacts)} 条 · {_compact(contacts)}"
@@ -451,6 +460,9 @@ class AdsorptionApp:
         supplied = dict(defaults or {})
         settings.update(supplied)
         settings.update(supplied.get("options") or {})
+        prior_settings = supplied or history.get("defaults", {})
+        if prior_settings and "distance_policy" not in prior_settings and "distance_policy" not in (prior_settings.get("options") or {}):
+            settings["distance_policy"] = "legacy"
         from .workflow_controls import fields
         from .workflow import recommended_backend
         new_default = defaults is None and not history.get("defaults")
@@ -461,9 +473,9 @@ class AdsorptionApp:
         for field, value in settings.items():
             if field in {"options", "site_types", "backend"}:
                 continue
-            if field in {"pipeline", "surface_side", "geometry_mode", "chemistry_policy"}:
+            if field in {"pipeline", "surface_side", "geometry_mode", "chemistry_policy", "distance_policy"}:
                 value = {"pipeline": PIPELINES, "surface_side": SURFACE_SIDES, "geometry_mode": GEOMETRY_MODES,
-                         "chemistry_policy": CHEMISTRY_POLICIES}[field].get(value, value)
+                         "chemistry_policy": CHEMISTRY_POLICIES, "distance_policy": DISTANCE_POLICIES}[field].get(value, value)
             self.values[field] = tk.BooleanVar(root, value=value) if isinstance(value, bool) else tk.StringVar(root, value=_display(value))
         self.site_values = {kind: tk.BooleanVar(root, value=kind in settings["site_types"]) for kind in ("ontop", "bridge", "hollow")}
         self.events = queue.Queue()
@@ -726,6 +738,7 @@ class AdsorptionApp:
         for row, field, label in ((2, "max_denticity", "最大结合齿数"), (3, "free_orientations", "自由取向数"), (4, "off_symmetry", "偏离高对称点采样数")):
             self._contact_widgets.append(self._entry(contact, row, field, label))
         self._contact_widgets.append(self._entry(contact, 5, "budget_per_stratum", "每分层起点上限", "按环境、结合模式、构象、接近方向与距离分层轮转采样；不按输出文件数量删除构型。"))
+        self._contact_widgets.append(self._choice(contact, 7, "distance_policy", "初始距离策略", DISTANCE_POLICIES))
         conformers = ttk.LabelFrame(frame, text="内部构象采样", padding=12)
         conformers.grid(row=1, column=0, sticky="nsew", padx=(0, 8), pady=(0, 12))
         conformers.columnconfigure(1, weight=1)
@@ -1570,14 +1583,16 @@ class AdsorptionApp:
             self._applying_settings = previous
 
     def _apply_settings_values(self, values):
+        if "distance_policy" not in values:
+            values = {**values, "distance_policy": "legacy"}
         if "backend" in values:
             from .workflow_controls import fields
             values = {**fields(values["backend"], enabled=values["backend"] is not None), **values}
         for key, value in values.items():
             if key in self.values:
-                if key in {"pipeline", "surface_side", "geometry_mode", "chemistry_policy"}:
+                if key in {"pipeline", "surface_side", "geometry_mode", "chemistry_policy", "distance_policy"}:
                     value = {"pipeline": PIPELINES, "surface_side": SURFACE_SIDES, "geometry_mode": GEOMETRY_MODES,
-                             "chemistry_policy": CHEMISTRY_POLICIES}[key].get(value, value)
+                             "chemistry_policy": CHEMISTRY_POLICIES, "distance_policy": DISTANCE_POLICIES}[key].get(value, value)
                 self.values[key].set(value if isinstance(value, bool) else _display(value))
         for key, variable in self.site_values.items():
             variable.set(key in values.get("site_types", DEFAULTS["site_types"]))

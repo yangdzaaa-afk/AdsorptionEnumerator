@@ -30,6 +30,7 @@ class SamplingOptions:
     site_symmetry: bool = False
     penetration_tolerance: float = 0.5
     distance_scales: tuple = (0.85, 1.0, 1.15)
+    distance_policy: str = "auto"
     free_orientations: int = 4
     off_symmetry: int = 2
     max_denticity: int = 2
@@ -53,9 +54,15 @@ class SamplingOptions:
     @classmethod
     def from_dict(cls, data=None, height=2.0):
         values = dict(data or {})
+        # Old serialized configurations always contain their distance scales.
+        # Replaying them must not silently select the new radius channel.
+        if "distance_scales" in values and "distance_policy" not in values:
+            values["distance_policy"] = "legacy"
         if values.get("heights") is None:
             values["heights"] = (height,)
         result = cls(**values)
+        if result.distance_policy not in {"auto", "legacy"}:
+            raise ValueError("distance_policy 必须为 auto 或 legacy。")
         if result.workflow_preset is not None and (not isinstance(result.workflow_preset, str) or not result.workflow_preset.strip()):
             raise ValueError("workflow_preset 必须为非空版本名称，或留空。")
         for name in ("joint_torsions", "experimental_multidentate"):

@@ -628,6 +628,8 @@ def parser() -> argparse.ArgumentParser:
     p.add_argument("--site-symmetry", action="store_true", help="仅v2预缩减等价位点；v3按完整构型去重")
     p.add_argument("--pipeline", choices=("periodic_contact_v3", "legacy_grid_v2"), default="periodic_contact_v3")
     p.add_argument("--distance-scales", nargs="+", type=float, default=[.85, 1., 1.15], help="元素对接触距离先验的短/中/长倍率")
+    p.add_argument("--distance-policy", choices=("auto", "legacy"), default="auto",
+                   help="auto 按接触机制选择共价/范德华/氢键先验；legacy 重放旧距离规则")
     p.add_argument("--free-orientations", type=int, default=4, help="每局部位点的Haar均匀自由取向数")
     p.add_argument("--off-symmetry", type=int, default=2, help="面片内偏心位置采样预算")
     p.add_argument("--max-denticity", type=int, choices=(1, 2, 3), default=2)
@@ -698,7 +700,7 @@ def cli_settings(args):
                         **{name: getattr(args, name) for name in (
                             "conformers", "anchors", "chemistry_policy", "azimuths", "tilts", "rolls", "heights",
                             "conformer_rmsd", "energy_window", "dedup_tol", "similarity_tol", "collision_scale",
-                            "max_candidates", "site_symmetry", "pipeline", "distance_scales", "free_orientations",
+                            "max_candidates", "site_symmetry", "pipeline", "distance_scales", "distance_policy", "free_orientations",
                             "off_symmetry", "max_denticity", "budget_per_stratum", "surface_side", "geometry_mode",
                             "energy_prune", "molecular_charge", "molecular_multiplicity", "surface_region_indices",
                             "surface_region_rule", "binding_kinds", "required_anchor_indices", "joint_torsions",

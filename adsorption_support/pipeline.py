@@ -13,6 +13,7 @@ import numpy as np
 from pymatgen.core import Structure
 
 from adsorption_support.binding import _graph, enumerate_binding_modes, pose_streams
+from adsorption_support.contact_distances import policy_metadata
 from adsorption_support.chemistry import annotate_surface_sites, apply_chemistry_policy
 from adsorption_support.matching import add_surface_donor_modes, add_weak_contact_modes, match_contacts, JOINT_RULES_VERSION
 from adsorption_support.conformers import build_conformers
@@ -142,7 +143,8 @@ def _cancelled_preparation(output, source, sampling):
              "similarity": 0, "estimated_total": 0, "status": "cancelled"}
     report = write_reports(run, [], [], {**source, "stats": stats,
                            "schema_version": "adsorption-enumerator-3.2",
-                           "scientific_defaults_version": SCIENTIFIC_DEFAULTS_VERSION,
+                           "scientific_defaults_version": "periodic-contact-distance-3.9.1" if sampling.distance_policy == "auto" else SCIENTIFIC_DEFAULTS_VERSION,
+                           "contact_distance_policy": policy_metadata(sampling.distance_policy),
                            "sampling": asdict(sampling), "surface_optimized": False,
                            "adsorption_energy_calculated": False,
                            "cancelled_during": "preparation", "output_files": []})
@@ -157,6 +159,8 @@ def generate_periodic(poscar, adsorbate, output, *, sampling, site_types, repeat
     stage = "读取结构"
     scientific_version = ("periodic-contact-joint-3.6.0" if backend is not None or sampling.joint_torsions
                           or sampling.experimental_multidentate else SCIENTIFIC_DEFAULTS_VERSION)
+    if sampling.distance_policy == "auto":
+        scientific_version = "periodic-contact-distance-3.9.1"
 
     def report_stage(name, *, done=0, total=None, counts=None):
         nonlocal stage
@@ -230,6 +234,7 @@ def generate_periodic(poscar, adsorbate, output, *, sampling, site_types, repeat
     if cancel_event is not None and cancel_event.is_set():
         return _cancelled_preparation(output, source, sampling)
     say(f"算法 {scientific_version}：周期几何候选＋按结合方式分层采样。")
+    say(f"距离策略：{policy_metadata(sampling.distance_policy)['label']}；初始接触先验，不是平衡距离。")
     say(identity_text(molecule, source, formula(molecule)))
     say(f"分子：{formula(molecule)}，{len(molecule)} 个原子；正在准备内部构象和分子图。")
     conformers, conformer_info = build_conformers(
@@ -407,6 +412,7 @@ def generate_periodic(poscar, adsorbate, output, *, sampling, site_types, repeat
                     "height": float(np.dot(np.asarray(coords)[list(anchors) if anchors else np.arange(len(coords))].mean(axis=0)
                                              - np.asarray(site["coordinate"]), variant["normal"])),
                     "distance_scale": variant.get("distance_scale"),
+                    "distance_plan": variant.get("distance_plan"),
                     "expected_contacts": contacts,
                     "surface_atoms": list(contact_atoms.values()),
                     "reference_site_atoms": site["surface_atoms"],
@@ -500,6 +506,7 @@ def generate_periodic(poscar, adsorbate, output, *, sampling, site_types, repeat
     metadata = {
         **source, "schema_version": "adsorption-enumerator-3.2",
         "scientific_defaults_version": scientific_version,
+        "contact_distance_policy": policy_metadata(sampling.distance_policy),
         "runtime_resources": current_budget().summary() if current_budget() is not None else None,
         "formula": formula(molecule), "poscar": str(poscar), "seed": seed,
         "molecular_charge": source["identity"]["molecular_charge"],

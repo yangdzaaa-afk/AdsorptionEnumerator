@@ -160,6 +160,9 @@ class ResultBrowser:
             self.write(f"{caption} {index + 1}：分子 POSCAR#{edge.get('molecule_poscar_index', '未记录')}"
                        f" → 基底 POSCAR#{edge.get('surface_poscar_index', '未记录')}，镜像 {edge.get('image')}；"
                        f"{target}实际 {distance_text(actual)} Å")
+            if row.get("structure_state") != "pre_relaxed" and edge.get("distance_prior"):
+                from .contact_distances import prior_text
+                self.write("  初始距离依据：" + prior_text(edge["distance_prior"]))
         nearest = decoded(row.get("nearest_pair"), {})
         if nearest:
             self.write(f"全局最近对：{nearest.get('molecule_element')}#{nearest.get('molecule_poscar_index')} ··· "

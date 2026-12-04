@@ -8,8 +8,8 @@ from pathlib import Path
 from .backend_config import BackendOptions, load_backend_config
 
 
-PRESET_VERSION = "balanced-offline-3.9.0"
-STARTUP_NOTICE = ("推荐基线：balanced-offline-3.9.0。所有参数和流程开关都可以修改，并非固定不变；"
+PRESET_VERSION = "balanced-offline-3.9.1"
+STARTUP_NOTICE = ("推荐基线：balanced-offline-3.9.1。所有参数和流程开关都可以修改，并非固定不变；"
                   "加载或修改设置后，以开始前显示的实际步骤、预算与输出位置为准。")
 
 

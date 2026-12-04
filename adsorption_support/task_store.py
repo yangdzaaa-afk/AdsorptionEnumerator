@@ -56,6 +56,7 @@ def default_store_path():
 def _settings(settings):
     values = deepcopy(dict(settings or {}))
     values.update(values.pop("options", {}) or {})
+    values.setdefault("distance_policy", "legacy")
     return values
 
 
@@ -181,12 +182,15 @@ def _list(value):
 def cli_argv(settings, *, script=None, python=None):
     """Return argument tokens; never execute the generated command."""
     values = _settings(settings)
+    from .contact_distances import POLICIES
+    values["distance_policy"] = {label: key for key, label in POLICIES.items()}.get(
+        values["distance_policy"], values["distance_policy"])
     script = script or Path(__file__).resolve().parent.parent / "adsorption-C.py"
     argv = [str(python or sys.executable), str(script), "--cli"]
     mappings = {"poscar": "--poscar", "adsorbate": "--adsorbate", "output": "--output-dir"}
     scalar = ("height", "seed", "conformers", "anchors", "conformer_rmsd", "energy_window", "dedup_tol",
               "similarity_tol", "collision_scale", "max_candidates", "pipeline", "free_orientations",
-              "off_symmetry", "max_denticity", "budget_per_stratum", "surface_side", "geometry_mode",
+              "off_symmetry", "max_denticity", "budget_per_stratum", "surface_side", "geometry_mode", "distance_policy",
               "molecular_charge", "molecular_multiplicity", "surface_region_rule", "chemistry_policy", "torsion_max_evaluations", "workflow_preset")
     mappings.update((key, "--" + key.replace("_", "-")) for key in scalar)
     for key, flag in mappings.items():

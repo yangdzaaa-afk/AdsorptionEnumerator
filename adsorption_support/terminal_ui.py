@@ -361,6 +361,8 @@ class TerminalApp:
             if not kinds or set(kinds) - {"ontop", "bridge", "hollow"}:
                 raise ValueError("位点类型需要从 ontop bridge hollow 中选择。")
             self.config["site_types"] = kinds
+            options["distance_policy"] = self.choice("距离策略 auto 自动机制／legacy 旧版", ("auto", "legacy"),
+                                                      options.get("distance_policy", "legacy"))
             for key, label in (("distance_scales", "接触距离倍率"), ("azimuths", "方位角/°"),
                                ("tilts", "倾角/°"), ("rolls", "自转角/°")):
                 options[key] = self.ask(label, " ".join(map(str, options[key]))).split()
