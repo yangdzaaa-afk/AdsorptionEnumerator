@@ -22,7 +22,7 @@ from rdkit import Chem
 from scipy.optimize import least_squares, minimize_scalar
 from scipy.spatial import cKDTree
 from scipy.spatial.transform import Rotation
-from adsorption_support.orientation import rigid_orientation
+from adsorption_support.orientation import contact_reference_rotations, progressive_rotations, rigid_orientation, sampling_seed
 from adsorption_support.matching import match_site
 from adsorption_support.contact_distances import distance_prior
 
@@ -407,6 +407,35 @@ def _round_robin(generators):
         pending.append(generator)
 
 
+def _progressive_samples(conformer, options, count, *, reference_coords=None, anchored=False):
+    count = min(count, int(_option(options, "budget_per_stratum", count)),
+                int(_option(options, "max_candidates", count)))
+    manifold = "identity" if len(conformer) == 1 else "sphere" if _is_linear(conformer.cart_coords) else "so3"
+    identity = _option(options, "orientation_seed", {"root_seed": 61453})
+    seed = sampling_seed(identity, _option(options, "orientation_site_rank", 0))
+    if manifold == "identity":
+        return progressive_rotations(count, seed, manifold=manifold)
+    points = np.asarray(conformer.cart_coords if reference_coords is None else reference_coords)
+    heavy = [i for i, atom in enumerate(conformer) if atom.specie.symbol != "H"]
+    points = points[heavy] if len(heavy) >= 3 else points
+
+    def samples():
+        references = contact_reference_rotations(points, anchored=anchored, linear=manifold == "sphere")
+        phase = 2 * np.pi * (seed % 2**53) / 2**53
+        azimuth = Rotation.from_rotvec([0., 0., phase]).as_matrix()
+        prefix_length = min(count, len(references))
+        for index, (matrix, label) in enumerate(references[:prefix_length]):
+            yield azimuth @ matrix, {"schema_version": "progressive-orientation-1", "manifold": manifold,
+                "sampler": "geometry_reference", "sequence_index": index, "reference_pose": label,
+                "seed_hex": hex(seed), "azimuth_phase_radians": float(phase),
+                "policy": "contact_references_then_sobol-1", "rotation_discrepancy_guarantee": False}
+        for matrix, metadata in progressive_rotations(count - prefix_length, seed, manifold=manifold):
+            yield matrix, {**metadata, "sobol_sequence_index": metadata["sequence_index"],
+                           "sequence_index": prefix_length + metadata["sequence_index"],
+                           "policy": "contact_references_then_sobol-1"}
+    return samples()
+
+
 def _single_poses(conformer, site, mode, options, normal):
     atoms = site.get("surface_atoms", [])
     interaction = mode.get("interaction_type", "chemical")
@@ -421,9 +450,17 @@ def _single_poses(conformer, site, mode, options, normal):
     linear = _is_linear(conformer.cart_coords)
     frame = _frame(normal)
     off_symmetry = site.get("site_type") == "off_symmetry" or "area_sample" in site.get("flags", [])
-    for azimuth, tilt, roll in _angles(options, linear=linear, atom=len(conformer) == 1,
-                                      phase=_option(options, "orientation_phase", 0)):
-        relative = orient_coordinates(conformer, anchor, frame, azimuth, tilt, roll)
+    if _option(options, "search_strategy", "stratified") == "adaptive":
+        body = orient_coordinates(conformer, anchor, np.eye(3), 0., 0., 0.)
+        orientations = ((body @ rotation.T @ frame.T, None, metadata)
+                        for rotation, metadata in _progressive_samples(
+                            conformer, options, int(_option(options, "budget_per_stratum", 24)),
+                            reference_coords=body, anchored=True))
+    else:
+        orientations = ((orient_coordinates(conformer, anchor, frame, *angles), angles, None)
+                        for angles in _angles(options, linear=linear, atom=len(conformer) == 1,
+                                              phase=_option(options, "orientation_phase", 0)))
+    for relative, angles, orientation_metadata in orientations:
         for scale in _option(options, "distance_scales", (0.85, 1.0, 1.15)):
             priors = [_prior(conformer, anchor, atom, site, mode, options, scale) for atom in atoms]
             distances = [prior["target_distance"] for prior in priors]
@@ -441,9 +478,12 @@ def _single_poses(conformer, site, mode, options, normal):
             if interaction == "hydrogen_bond":
                 for contact in contacts:
                     contact["donor_index"] = int(mode["donor_index"])
-            yield _result(relative + target, site, {**mode, "contact_pattern": kind}, contacts,
-                          normal, scale, (azimuth, tilt, roll),
-                          ["contact_prior_residual"] if residual > 0.05 else [], residual)
+            pose = _result(relative + target, site, {**mode, "contact_pattern": kind}, contacts,
+                           normal, scale, angles,
+                           ["contact_prior_residual"] if residual > 0.05 else [], residual)
+            if orientation_metadata is not None:
+                pose["_orientation_sampling"] = orientation_metadata
+            yield pose
 
 
 def _surface_hbond_poses(conformer, site, mode, options, normal):
@@ -722,7 +762,16 @@ def _face_poses(conformer, site, mode, options, normal, rng, surface_atoms=None,
             return
         if len(conformer) == 1:
             count = min(count, 1)
-        rotations = [(rotation, None) for rotation in Rotation.random(count, random_state=rng).as_matrix()]
+        if _option(options, "search_strategy", "stratified") == "adaptive":
+            align = np.eye(3)
+            if len(conformer) > 1 and _is_linear(coords):
+                axis = relative[np.argmax(np.linalg.norm(relative, axis=1))]
+                align = _axis_rotation(axis, [0., 0., 1.])
+            rotations = ((_frame(normal) @ rotation @ align, None, metadata)
+                         for rotation, metadata in _progressive_samples(
+                             conformer, options, count, reference_coords=relative @ align.T))
+        else:
+            rotations = ((rotation, None, None) for rotation in Rotation.random(count, random_state=rng).as_matrix())
     else:
         _, _, vectors = np.linalg.svd(coords[chosen] - center, full_matrices=True)
         # A two-atom π bond defines a side-on axis. A ring defines a plane.
@@ -738,9 +787,9 @@ def _face_poses(conformer, site, mode, options, normal, rng, surface_atoms=None,
         offset = int(_option(options, "orientation_phase", 0)) % len(azimuths)
         azimuths = azimuths[offset:] + azimuths[:offset]
         rotations = [(Rotation.from_rotvec(np.deg2rad(angle) * normal).as_matrix()
-                      @ (flip if face == -1 else np.eye(3)) @ align, face)
+                      @ (flip if face == -1 else np.eye(3)) @ align, face, None)
                      for angle, face in product(azimuths, faces)]
-    for rotation_index, (rotation, face) in enumerate(rotations):
+    for rotation_index, (rotation, face, orientation_metadata) in enumerate(rotations):
         placed_mode = {**mode, "ring_face": face} if face is not None else mode
         oriented = relative @ rotation.T
         for scale in _option(options, "distance_scales", (0.85, 1, 1.15)):
@@ -796,7 +845,7 @@ def _face_poses(conformer, site, mode, options, normal, rng, surface_atoms=None,
                     pose["distance_plan"]["clearance_solver"] = diagnostic
                 pose["orientation"] = rigid_orientation(
                     rotation, center, np.asarray(site["coordinate"]) + height * normal,
-                    _frame(normal), sampling={
+                    _frame(normal), sampling=orientation_metadata if orientation_metadata is not None else {
                         **_option(options, "orientation_seed", {}),
                         "site_rank": _option(options, "orientation_site_rank", 0),
                         "random_sample_index": rotation_index,
@@ -928,7 +977,8 @@ def _site_poses(conformer, site, mode, options, rng, surface_atoms, tree, period
             u, _, vt = np.linalg.svd((conformer.cart_coords - source_center).T @ (pose["coords"] - target_center))
             matrix = vt.T @ np.diag([1, 1, np.linalg.det(vt.T @ u.T)]) @ u.T
             pose["orientation"] = rigid_orientation(matrix, source_center, target_center, _frame(pose["normal"]),
-                                                      sampling={"method": "actual_rigid_contact_transform"})
+                                                      sampling=pose.pop("_orientation_sampling", None)
+                                                      or {"method": "actual_rigid_contact_transform"})
         if _option(options, "joint_torsions", False) and mode["kind"] in {"pair", "triple"} and periodic is not None:
             from .flexible import fit_contact_torsions
             placed, fitting = fit_contact_torsions(pose["coords"], _graph(conformer), pose["contacts"], periodic.slab,
@@ -1116,7 +1166,7 @@ def pose_streams(conformer, sites, modes, options, seed=61453, *, max_streams=No
                                                   _option(options, "surface_region_rule", "any"))
                     generators.append(generator)
                 generator = _round_robin(generators)
-                if region:
+                if region and _option(options, "search_strategy", "stratified") != "adaptive":
                     first = next(generator, None)
                     if first is None:
                         continue

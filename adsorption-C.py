@@ -624,9 +624,12 @@ def parser() -> argparse.ArgumentParser:
     p.add_argument("--dedup-tol", type=float, default=.002, help="完整构型数值去重容差 (Å)")
     p.add_argument("--similarity-tol", type=float, default=0, help="近似归组容差 (Å)；v3保留全部组员，0关闭")
     p.add_argument("--collision-scale", type=float, default=.65, help="共价半径和的碰撞阈值系数")
-    p.add_argument("--max-candidates", type=int, default=200000, help="v3总起点预算；不足每层1个时报错。v2为组合上限")
+    p.add_argument("--max-candidates", type=int, default=200000,
+                   help="v3原始起点预算；稳定分层不足每层1个时报错，adaptive记录部分覆盖；v2为组合上限")
     p.add_argument("--site-symmetry", action="store_true", help="仅v2预缩减等价位点；v3按完整构型去重")
     p.add_argument("--pipeline", choices=("periodic_contact_v3", "legacy_grid_v2"), default="periodic_contact_v3")
+    p.add_argument("--search-strategy", choices=("stratified", "adaptive"), default="stratified",
+                   help="stratified 稳定分层采样（默认）；adaptive 渐进自适应采样（实验）")
     p.add_argument("--distance-scales", nargs="+", type=float, default=[.85, 1., 1.15], help="元素对接触距离先验的短/中/长倍率")
     p.add_argument("--distance-policy", choices=("auto", "legacy"), default="auto",
                    help="auto 按接触机制选择共价/范德华/氢键先验；legacy 重放旧距离规则")
@@ -700,7 +703,7 @@ def cli_settings(args):
                         **{name: getattr(args, name) for name in (
                             "conformers", "anchors", "chemistry_policy", "azimuths", "tilts", "rolls", "heights",
                             "conformer_rmsd", "energy_window", "dedup_tol", "similarity_tol", "collision_scale",
-                            "max_candidates", "site_symmetry", "pipeline", "distance_scales", "distance_policy", "free_orientations",
+                            "max_candidates", "site_symmetry", "pipeline", "search_strategy", "distance_scales", "distance_policy", "free_orientations",
                             "off_symmetry", "max_denticity", "budget_per_stratum", "surface_side", "geometry_mode",
                             "energy_prune", "molecular_charge", "molecular_multiplicity", "surface_region_indices",
                             "surface_region_rule", "binding_kinds", "required_anchor_indices", "joint_torsions",

@@ -24,7 +24,7 @@ from .binding import _graph, enumerate_binding_modes
 from .chemistry import apply_chemistry_policy
 from .conformers import build_conformers
 from .contact_distances import resolve_distance_policy
-from .geometry import SamplingOptions, select_anchors
+from .geometry import SEARCH_STRATEGIES, SamplingOptions, resolve_search_strategy, select_anchors
 from .identity import identity_text, with_identity
 from .molecule_io import inspect_molecular_cif
 from .result_labels import label as status_text
@@ -158,7 +158,8 @@ class TerminalApp:
         self.library_path = self.store.path.with_name("species.json")
         self.config = deepcopy(initial)
         self.config.update(offline=True, make_plot=False)
-        self.config["options"]["pipeline"] = "periodic_contact_v3"
+        self.config["options"].setdefault("pipeline", "periodic_contact_v3")
+        self.config["options"]["search_strategy"] = resolve_search_strategy(self.config["options"])
         self.library = {}
         if self.library_path.is_file():
             self.library = self._library_data(self.library_path)
@@ -223,6 +224,7 @@ class TerminalApp:
 
     def adopt(self, settings):
         """Restore only public generator fields, never old graphical/runtime objects."""
+        resolve_search_strategy(settings)
         for key in self.config:
             if key in settings:
                 self.config[key] = deepcopy(settings[key])
@@ -253,7 +255,6 @@ class TerminalApp:
         if isinstance(self.config.get("repeat"), str):
             self.config["repeat"] = [int(item) for item in re.split(r"[,，;；\s]+", self.config["repeat"].strip()) if item]
         options = SamplingOptions.from_dict(incoming, height=self.config.get("height", 2.))
-        options.pipeline = "periodic_contact_v3"
         self.config["options"] = asdict(options)
         self.slab = self.molecule = None
 
@@ -380,7 +381,14 @@ class TerminalApp:
         options["conformers"] = self.number("内部构象数", options["conformers"])
         options["max_candidates"] = self.number("最多原始起点数（不是最终文件数）", options["max_candidates"])
         options["budget_per_stratum"] = self.number("每个分层起点上限", options["budget_per_stratum"])
-        if self.choice("编辑距离/角度/偏心等高级参数", ("y", "n"), "n") == "y":
+        advanced = self.choice("编辑距离/角度/偏心等高级参数；s 选择采样策略", ("y", "n", "s"), "n")
+        if advanced == "s":
+            choices = {str(index): key for index, key in enumerate(SEARCH_STRATEGIES, 1)}
+            self.write("；".join(f"{index} {SEARCH_STRATEGIES[key]}" for index, key in choices.items()))
+            default = next(index for index, key in choices.items() if key == options.get("search_strategy", "stratified"))
+            selected = choices[self.choice("采样策略", tuple(choices), default)]
+            options["search_strategy"] = resolve_search_strategy({**options, "search_strategy": selected})
+        elif advanced == "y":
             kinds = self.ask("位点类型 ontop/bridge/hollow（空格分隔）", " ".join(self.config["site_types"])).split()
             if not kinds or set(kinds) - {"ontop", "bridge", "hollow"}:
                 raise ValueError("位点类型需要从 ontop bridge hollow 中选择。")

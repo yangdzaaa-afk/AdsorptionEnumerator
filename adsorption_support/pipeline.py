@@ -12,6 +12,7 @@ from pathlib import Path
 import numpy as np
 from pymatgen.core import Structure
 
+from adsorption_support.adaptive_sampling import AdaptiveSampler
 from adsorption_support.binding import _graph, enumerate_binding_modes, pose_streams
 from adsorption_support.contact_distances import policy_metadata
 from adsorption_support.chemistry import annotate_surface_sites, apply_chemistry_policy
@@ -31,6 +32,7 @@ from adsorption_support.surface_input import inspect_surface, preflight_text, re
 
 SCIENTIFIC_DEFAULTS_VERSION = "periodic-contact-3.4.0"
 CONTACT_DISTANCE_DEFAULTS_VERSION = "periodic-contact-distance-3.9.2"
+ADAPTIVE_SEARCH_VERSION = "periodic-adaptive-search-1.0"
 
 
 def _file_identity(path):
@@ -144,7 +146,8 @@ def _cancelled_preparation(output, source, sampling):
              "similarity": 0, "estimated_total": 0, "status": "cancelled"}
     report = write_reports(run, [], [], {**source, "stats": stats,
                            "schema_version": "adsorption-enumerator-3.2",
-                           "scientific_defaults_version": CONTACT_DISTANCE_DEFAULTS_VERSION if sampling.distance_policy == "auto" else SCIENTIFIC_DEFAULTS_VERSION,
+                           "scientific_defaults_version": (ADAPTIVE_SEARCH_VERSION if sampling.search_strategy == "adaptive" else
+                                                           CONTACT_DISTANCE_DEFAULTS_VERSION if sampling.distance_policy == "auto" else SCIENTIFIC_DEFAULTS_VERSION),
                            "contact_distance_policy": policy_metadata(sampling.distance_policy),
                            "sampling": asdict(sampling), "surface_optimized": False,
                            "adsorption_energy_calculated": False,
@@ -162,6 +165,9 @@ def generate_periodic(poscar, adsorbate, output, *, sampling, site_types, repeat
                           or sampling.experimental_multidentate else SCIENTIFIC_DEFAULTS_VERSION)
     if sampling.distance_policy == "auto":
         scientific_version = CONTACT_DISTANCE_DEFAULTS_VERSION
+    adaptive = sampling.search_strategy == "adaptive"
+    if adaptive:
+        scientific_version = ADAPTIVE_SEARCH_VERSION
 
     def report_stage(name, *, done=0, total=None, counts=None):
         nonlocal stage
@@ -291,16 +297,28 @@ def generate_periodic(poscar, adsorbate, output, *, sampling, site_types, repeat
     sampling._distance_search_diagnostics = distance_search_diagnostics
     streams = []
     for ci, conformer in enumerate(conformers):
+        if cancel_event is not None and cancel_event.is_set():
+            return _cancelled_preparation(output, source, sampling)
         for stream in pose_streams(conformer, sites, modes, sampling, seed + ci * 104729,
-                                   max_streams=sampling.max_candidates - len(streams), slab=slab):
+                                   max_streams=None if adaptive else sampling.max_candidates - len(streams), slab=slab):
             stream["conformer"] = conformer
             streams.append(stream)
     if not streams:
         raise ValueError("未生成可用结合方式分层；请检查表面选区是否可接近、选区 any/all 规则及分子锚点/结合方式。")
-    planned, allocations = _plan(streams, sampling)
+    adaptive_sampler = None
+    if adaptive:
+        planned = min(len(streams) * sampling.budget_per_stratum, sampling.max_candidates)
+        adaptive_sampler = AdaptiveSampler(streams, planned, sampling.budget_per_stratum, seed=seed)
+        allocations = adaptive_sampler.initial_allocations
+    else:
+        planned, allocations = _plan(streams, sampling)
     say(f"周期位点 {len(sites)}；结合模式 {len(modes)}；分层 {len(streams)}。")
-    say(f"计划最多采样 {planned:,} 个起点；每层最多 {sampling.budget_per_stratum}，"
-        "各层轮转采样，修复版本另行计数。")
+    if adaptive:
+        say(f"渐进自适应采样（实验）：原始起点最多 {planned:,}，每层最多 {sampling.budget_per_stratum}；"
+            "先分层覆盖，再交替按几何新颖产出和欠采样程度追加；修复变体不另占起点预算。")
+    else:
+        say(f"计划最多采样 {planned:,} 个起点；每层最多 {sampling.budget_per_stratum}，"
+            "各层轮转采样，修复版本另行计数。")
     label = formula(molecule).lower()
     run = output / f"{label}_{datetime.now(timezone.utc):%Y%m%d_%H%M%S_%f}"
     run.mkdir(exist_ok=False)
@@ -333,7 +351,9 @@ def generate_periodic(poscar, adsorbate, output, *, sampling, site_types, repeat
     report_stage("筛选查重", total=planned, counts=stats)
     ledger_path = run / "candidate_ledger.jsonl"
     with ledger_path.open("w", encoding="utf-8") as ledger:
-        while active:
+        while adaptive_sampler is not None or active:
+            if adaptive and stats["sampled"] >= planned:
+                break
             if cancel_event is not None and cancel_event.is_set():
                 stats["status"] = "cancelled"
                 break
@@ -343,21 +363,27 @@ def generate_periodic(poscar, adsorbate, output, *, sampling, site_types, repeat
                 except InterruptedError:
                     stats["status"] = "cancelled"
                     break
-            si = active.popleft()
+            si = adaptive_sampler.next_stream() if adaptive_sampler is not None else active.popleft()
+            if si is None:
+                break
             current = coverage[si]
-            if current["sampled"] >= current["allocation"]:
+            if not adaptive and current["sampled"] >= current["allocation"]:
                 continue
             try:
                 pose = next(streams[si]["generator"])
             except StopIteration:
                 current["generator_exhausted"] = True
+                if adaptive_sampler is not None:
+                    adaptive_sampler.exhausted(si)
+                    continue
                 queued = set(active)
                 for recipient in _redistribute_budget(streams, coverage, sampling.budget_per_stratum):
                     if recipient not in queued:
                         active.append(recipient)
                         queued.add(recipient)
                 continue
-            active.append(si)
+            if not adaptive:
+                active.append(si)
             current["sampled"] += 1
             stats["sampled"] += 1
             sampled_id = stats["sampled"]
@@ -373,6 +399,7 @@ def generate_periodic(poscar, adsorbate, output, *, sampling, site_types, repeat
                 angles = tuple(pose.get(key) for key in ("azimuth", "tilt", "roll"))
                 if any(value is not None for value in angles):
                     current["observed_orientations"].add(angles)
+            raw_accepted_before, raw_duplicate_before = stats["accepted"], stats["duplicate"]
             for variant in screen.variants(pose, symbols):
                 stats["attempted"] += 1
                 stats["repair_attempted"] += bool(variant.get("repair"))
@@ -439,6 +466,8 @@ def generate_periodic(poscar, adsorbate, output, *, sampling, site_types, repeat
                     "isolated_energy_kcal_mol": conformer.properties.get("energy_kcal_mol"),
                     **_mapped_metrics(variant["metrics"], index_map, len(slab)),
                 }
+                if adaptive_sampler is not None:
+                    record["sampling_decision"] = adaptive_sampler.last_selection
                 reason = variant["reason"]
                 filename = f"{label}_{site['site_type']}{site['site_index']:03d}_{cid:07d}.vasp"
                 match = None
@@ -486,6 +515,9 @@ def generate_periodic(poscar, adsorbate, output, *, sampling, site_types, repeat
                                     "reason": reason or "", "repair_of": record["repair_of"] or ""})
                 ledger.write(_json({**record, "coords": coords, "reason": reason,
                                     "file": filename if reason is None else None}) + "\n")
+            if adaptive_sampler is not None:
+                adaptive_sampler.feedback(si, accepted=stats["accepted"] > raw_accepted_before,
+                                          duplicate=stats["duplicate"] > raw_duplicate_before)
             if progress and (stats["sampled"] % 10 == 0 or stats["sampled"] == planned):
                 progress(stats["sampled"], planned, {**stats, "stage": stage})
     if stats["status"] == "running":
@@ -494,6 +526,18 @@ def generate_periodic(poscar, adsorbate, output, *, sampling, site_types, repeat
         skipped = sum(distance_search_diagnostics["skipped_by_reason"].values())
         say(f"初始距离检查：跳过 {skipped} 个无接触约束或未在搜索预算内通过净空复核的自由姿态；原因已记录。")
     report_stage("整理报告", counts=stats)
+    adaptive_summary = None
+    if adaptive_sampler is not None:
+        adaptive_summary = adaptive_sampler.summary()
+        adaptive_summary["run_status"] = stats["status"]
+        if stats["status"] == "cancelled":
+            adaptive_summary["stop_reason"] = "cancelled"
+        for item, state in zip(coverage, adaptive_sampler.per_stream(), strict=True):
+            if item["sampled"] != state["sampled"]:
+                raise RuntimeError("自适应起点预算与候选台账计数不一致。")
+            item.update(allocation=state["allocation"], adaptive_budget=state)
+        say(f"渐进采样完成：有起点的分层 {adaptive_summary['visited_streams']}/{len(streams)}；"
+            f"未覆盖 {adaptive_summary['unvisited_streams']}；未覆盖与枯竭原因已记录，不代表低能搜索收敛。")
     for item in coverage:
         item["observed_site_count"] = len(item.pop("observed_sites"))
         item["observed_free_orientation_count"] = len(item["observed_free_quaternions_xyzw"])
@@ -501,7 +545,7 @@ def generate_periodic(poscar, adsorbate, output, *, sampling, site_types, repeat
         for key in ("observed_approaches", "observed_scales", "observed_contact_patterns", "observed_orientations",
                     "observed_free_quaternions_xyzw"):
             item[key] = sorted(item[key], key=str)
-        item["budget_reached"] = item["sampled"] >= item["allocation"]
+        item["budget_reached"] = item["sampled"] >= (sampling.budget_per_stratum if adaptive else item["allocation"])
     membership_path = run / "membership.csv"
     with membership_path.open("w", encoding="utf-8-sig", newline="") as handle:
         fields = ["candidate_id", "sampled_id", "file", "representative_file", "level", "reason", "repair_of",
@@ -517,6 +561,14 @@ def generate_periodic(poscar, adsorbate, output, *, sampling, site_types, repeat
         "scientific_defaults_version": scientific_version,
         "contact_distance_policy": policy_metadata(sampling.distance_policy),
         "distance_search_diagnostics": distance_search_diagnostics,
+        **({"adaptive_search": {**adaptive_summary,
+                "budget_scope": "constraint_filtered_stream_poses_before_repair;internal_generation_work_not_counted"},
+            "orientation_sampling_policy": {"schema_version": "progressive-orientation-1",
+                "channels": ["single", "free"],
+                "policy": "contact_references_then_sobol-1",
+                "constrained_channels_unchanged": ["surface_donor_hydrogen_bond", "pair", "triple", "pi", "ring"],
+                "scope": "geometry_reference_prefix_then_scrambled_Sobol;linear_S2;atomic_identity;not_energy_or_full_reachability"}}
+           if adaptive else {}),
         "runtime_resources": current_budget().summary() if current_budget() is not None else None,
         "formula": formula(molecule), "poscar": str(poscar), "seed": seed,
         "molecular_charge": source["identity"]["molecular_charge"],
@@ -542,14 +594,17 @@ def generate_periodic(poscar, adsorbate, output, *, sampling, site_types, repeat
         "binding_modes": modes,
         "molecular_chemistry": chemistry,
         "surface_chemistry": surface_chemistry,
-        "joint_matching": {"version": JOINT_RULES_VERSION, "budget_effect": "positive_joint_weights_with_one_start_per_retained_stratum",
+        "joint_matching": {"version": JOINT_RULES_VERSION,
+                           "budget_effect": "hierarchical_coverage_then_geometric_yield_and_exploration" if adaptive
+                                            else "positive_joint_weights_with_one_start_per_retained_stratum",
                            "surface_state_basis": "geometric_candidates_not_electronic_states",
                            "energy_prediction": False},
         "sampling_coverage": coverage,
         "sampling_scope": ("Finite geometry proposals; local exposed slab patches; atomic/pair/pi/ring/whole-molecule modes; no exhaustive continuous search. "
                            + ("Experimental three-anchor mappings enabled, including 2+1. " if sampling.experimental_multidentate else "")
                            + ("Bounded rigid/torsion joint contact fitting. " if sampling.joint_torsions else "Rigid contact placement. ")),
-        "coverage_note": "Per-stratum budget limits sampled poses; observed site counts and generator exhaustion are recorded. No claim that all orientations or conformations were enumerated.",
+        "coverage_note": ("Adaptive budget counts constraint-filtered raw poses before repair; reference poses precede an unskipped Sobol suffix; unvisited strata and exhausted generators remain recorded. No energy convergence or complete-search claim."
+                          if adaptive else "Per-stratum budget limits sampled poses; observed site counts and generator exhaustion are recorded. No claim that all orientations or conformations were enumerated."),
         "screening_policy": "Expected empirical contact deviations flagged; extreme interface overlap rejected even for intended contacts; no global z-plane rejection; bounded rigid repair; numerical coincidence rejected.",
         "extreme_overlap_radius_fraction": EXTREME_OVERLAP_RADIUS_FRACTION,
         "slab_atom_count": len(slab), "adsorbate_atom_count": len(molecule),

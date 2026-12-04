@@ -36,6 +36,7 @@ from .task_store import TaskStore, atomic_json, cli_command, compare_settings
 from .result_catalog import VIEWS, screening_summary, view_rows
 from .workflow import screening_plan_text, workflow_text
 from .contact_distances import POLICIES as DISTANCE_POLICIES, prior_text, resolve_distance_policy
+from .geometry import SEARCH_STRATEGIES, resolve_search_strategy
 
 
 def make_embedded_preview(parent, **callbacks):
@@ -69,6 +70,7 @@ DEFAULTS = {
     "max_candidates": 200000,
     "site_symmetry": False,
     "pipeline": "periodic_contact_v3",
+    "search_strategy": "stratified",
     "distance_scales": (0.85, 1.0, 1.15),
     "distance_policy": "auto",
     "free_orientations": 4,
@@ -254,6 +256,7 @@ def parse_settings(values: dict) -> dict:
         "site_symmetry": bool(values.get("site_symmetry", False)),
     }
     for field, choices, label in (("pipeline", PIPELINES, "生成算法"), ("surface_side", SURFACE_SIDES, "吸附面"),
+                                  ("search_strategy", SEARCH_STRATEGIES, "采样策略"),
                                   ("geometry_mode", GEOMETRY_MODES, "表面模式"),
                                   ("chemistry_policy", CHEMISTRY_POLICIES, "化学分析")):
         value = str(values.get(field, DEFAULTS[field])).strip()
@@ -261,6 +264,10 @@ def parse_settings(values: dict) -> dict:
         if value not in choices:
             raise InputError(field, f"请选择有效的{label}。")
         options[field] = value
+    try:
+        options["search_strategy"] = resolve_search_strategy(options)
+    except ValueError as error:
+        raise InputError("search_strategy", str(error)) from error
     scales = _numbers(values.get("distance_scales", DEFAULTS["distance_scales"]), "distance_scales", "接触距离比例", positive=True)
     if len(scales) != len(set(scales)):
         raise InputError("distance_scales", "接触距离比例不能重复。")
@@ -462,6 +469,7 @@ class AdsorptionApp:
         prior_settings = supplied or history.get("defaults", {})
         if prior_settings:
             settings["distance_policy"] = resolve_distance_policy(prior_settings, historical=not supplied)
+            settings["search_strategy"] = resolve_search_strategy(prior_settings)
         from .workflow_controls import fields
         from .workflow import recommended_backend
         new_default = defaults is None and not history.get("defaults")
@@ -472,9 +480,10 @@ class AdsorptionApp:
         for field, value in settings.items():
             if field in {"options", "site_types", "backend"}:
                 continue
-            if field in {"pipeline", "surface_side", "geometry_mode", "chemistry_policy", "distance_policy"}:
+            if field in {"pipeline", "surface_side", "geometry_mode", "chemistry_policy", "distance_policy", "search_strategy"}:
                 value = {"pipeline": PIPELINES, "surface_side": SURFACE_SIDES, "geometry_mode": GEOMETRY_MODES,
-                         "chemistry_policy": CHEMISTRY_POLICIES, "distance_policy": DISTANCE_POLICIES}[field].get(value, value)
+                         "chemistry_policy": CHEMISTRY_POLICIES, "distance_policy": DISTANCE_POLICIES,
+                         "search_strategy": SEARCH_STRATEGIES}[field].get(value, value)
             self.values[field] = tk.BooleanVar(root, value=value) if isinstance(value, bool) else tk.StringVar(root, value=_display(value))
         self.site_values = {kind: tk.BooleanVar(root, value=kind in settings["site_types"]) for kind in ("ontop", "bridge", "hollow")}
         self.events = queue.Queue()
@@ -737,6 +746,7 @@ class AdsorptionApp:
         for row, field, label in ((2, "max_denticity", "最大结合齿数"), (3, "free_orientations", "自由取向数"), (4, "off_symmetry", "偏离高对称点采样数")):
             self._contact_widgets.append(self._entry(contact, row, field, label))
         self._contact_widgets.append(self._entry(contact, 5, "budget_per_stratum", "每分层起点上限", "按环境、结合模式、构象、接近方向与距离分层轮转采样；不按输出文件数量删除构型。"))
+        self._choice(contact, 6, "search_strategy", "采样策略", SEARCH_STRATEGIES)
         self._contact_widgets.append(self._choice(contact, 7, "distance_policy", "初始距离策略", DISTANCE_POLICIES))
         conformers = ttk.LabelFrame(frame, text="内部构象采样", padding=12)
         conformers.grid(row=1, column=0, sticky="nsew", padx=(0, 8), pady=(0, 12))
@@ -1586,14 +1596,17 @@ class AdsorptionApp:
         values.pop("options", None)
         if "distance_policy" in values or "distance_scales" in values:
             values["distance_policy"] = resolve_distance_policy(values)
+        if "search_strategy" in values:
+            values["search_strategy"] = resolve_search_strategy(values)
         if "backend" in values:
             from .workflow_controls import fields
             values = {**fields(values["backend"], enabled=values["backend"] is not None), **values}
         for key, value in values.items():
             if key in self.values:
-                if key in {"pipeline", "surface_side", "geometry_mode", "chemistry_policy", "distance_policy"}:
+                if key in {"pipeline", "surface_side", "geometry_mode", "chemistry_policy", "distance_policy", "search_strategy"}:
                     value = {"pipeline": PIPELINES, "surface_side": SURFACE_SIDES, "geometry_mode": GEOMETRY_MODES,
-                             "chemistry_policy": CHEMISTRY_POLICIES, "distance_policy": DISTANCE_POLICIES}[key].get(value, value)
+                             "chemistry_policy": CHEMISTRY_POLICIES, "distance_policy": DISTANCE_POLICIES,
+                             "search_strategy": SEARCH_STRATEGIES}[key].get(value, value)
                 self.values[key].set(value if isinstance(value, bool) else _display(value))
         for key, variable in self.site_values.items():
             variable.set(key in values.get("site_types", DEFAULTS["site_types"]))
@@ -1618,7 +1631,8 @@ class AdsorptionApp:
             try:
                 value = json.loads(Path(path).read_text(encoding="utf-8"))
                 loaded = value.get("settings", value)
-                self._apply_settings({**loaded, "distance_policy": resolve_distance_policy(loaded, historical=True)})
+                self._apply_settings({**loaded, "distance_policy": resolve_distance_policy(loaded, historical=True),
+                                      "search_strategy": resolve_search_strategy(loaded)})
                 self.status.set(f"已载入设置：{Path(path).name}；当前结果仍属于上一轮，可比较改动后重新生成。" if self.result
                                 else f"已载入设置：{Path(path).name}；请核对基底与分子身份。")
             except (OSError, ValueError, AttributeError, TypeError) as error:
@@ -2582,7 +2596,8 @@ class AdsorptionApp:
                 if isinstance(value, dict) and isinstance(value.get("settings"), dict):
                     recorded = value["settings"]
                     full = value.get("trial_full_settings")
-                    self._trial_full_settings = ({**full, "distance_policy": resolve_distance_policy(full, historical=True)}
+                    self._trial_full_settings = ({**full, "distance_policy": resolve_distance_policy(full, historical=True),
+                                                  "search_strategy": resolve_search_strategy(full)}
                                                  if isinstance(full, dict) else None)
                 else:
                     raise ValueError("task_settings.json 缺少 settings 字典")
@@ -2611,6 +2626,7 @@ class AdsorptionApp:
         if isinstance(options, dict):
             restored.update(options)
         restored["distance_policy"] = resolve_distance_policy(recorded, historical=True)
+        restored["search_strategy"] = resolve_search_strategy(recorded)
         if "chemistry_policy" not in recorded and not (isinstance(options, dict) and "chemistry_policy" in options):
             # Older runs used the full geometric hypothesis space. Reopening
             # them must not silently substitute the new scientific policy.

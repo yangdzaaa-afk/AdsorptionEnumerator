@@ -6,6 +6,7 @@ import os
 from pathlib import Path
 
 from .backend_config import BackendOptions, load_backend_config
+from .geometry import resolve_search_strategy
 
 
 PRESET_VERSION = "balanced-offline-3.9.2"
@@ -32,6 +33,7 @@ def recommended_settings(config):
     result = deepcopy(config)
     result.update(offline=True)
     result.setdefault("options", {})["workflow_preset"] = PRESET_VERSION
+    result["options"]["search_strategy"] = resolve_search_strategy(result)
     if "backend" not in result:
         result["backend"] = recommended_backend()
     return result
@@ -65,6 +67,8 @@ def workflow_text(config):
     else:
         steps.append("SOAP/模型后处理：未启用")
     steps.append("柔性扭转：" + ("启用" if options.get("joint_torsions") else "未启用"))
+    if resolve_search_strategy(config) == "adaptive":
+        steps.append("渐进预算＋参考姿态/Sobol取向（实验）；不代表低能收敛")
     return " → ".join(steps)
 
 

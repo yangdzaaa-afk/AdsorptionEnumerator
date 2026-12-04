@@ -14,6 +14,24 @@ from scipy.optimize import linear_sum_assignment
 from .contact_distances import resolve_distance_policy
 
 
+SEARCH_STRATEGIES = {"stratified": "稳定分层采样", "adaptive": "渐进自适应采样（实验）"}
+
+
+def resolve_search_strategy(values=None):
+    """Keep missing historical choices stable and reject unsupported combinations."""
+    values = dict(values or {})
+    values.update(values.get("options") or {})
+    value = values.get("search_strategy", "stratified")
+    if not isinstance(value, str):
+        raise ValueError("search_strategy 必须为 stratified 或 adaptive。")
+    value = {label: key for key, label in SEARCH_STRATEGIES.items()}.get(value, value)
+    if value not in SEARCH_STRATEGIES:
+        raise ValueError("search_strategy 必须为 stratified 或 adaptive。")
+    if value == "adaptive" and values.get("pipeline") in ("legacy_grid_v2", "固定高度与角度网格 v2"):
+        raise ValueError("legacy_grid_v2 不支持 search_strategy=adaptive；请使用周期接触 v3 或稳定分层采样。")
+    return value
+
+
 @dataclass
 class SamplingOptions:
     pipeline: str = "periodic_contact_v3"
@@ -52,11 +70,13 @@ class SamplingOptions:
     experimental_multidentate: bool = False
     torsion_max_evaluations: int = 80
     workflow_preset: str | None = None
+    search_strategy: str = "stratified"
 
     @classmethod
     def from_dict(cls, data=None, height=2.0):
         values = dict(data or {})
         values["distance_policy"] = resolve_distance_policy(values)
+        values["search_strategy"] = resolve_search_strategy(values)
         if values.get("heights") is None:
             values["heights"] = (height,)
         result = cls(**values)
