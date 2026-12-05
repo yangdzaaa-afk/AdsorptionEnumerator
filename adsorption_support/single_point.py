@@ -2,6 +2,7 @@
 
 from collections import defaultdict
 from contextlib import ExitStack
+from dataclasses import replace
 from datetime import datetime, timezone
 import hashlib
 import json
@@ -18,13 +19,13 @@ from pymatgen.io.vasp.inputs import Poscar
 from .descriptors import FeatureStore, contact_class, interface_features
 from .energy import compare_model_rankings
 from .models import LocalModelCalculator
-from .runtime_budget import current_budget, resource_limited
+from .runtime_budget import current_budget, resource_limited, ModelEvaluationBudget, peak_rss_bytes
 from .selection_groups import (TRAINING_SELECTION_VERSION, grouped_plan, pose_summary,
-                               training_plan, training_pool_ids)
+                               training_plan, training_pool_ids, search_plan, training_environment, geometry_plan)
 from .task_store import atomic_json
 
 
-VERSION = "all-candidate-single-point-1.1"
+VERSION = "budgeted-single-point-1.2"
 
 
 def accepted_rows(ledger):
@@ -106,11 +107,14 @@ def recommendation_plan(candidates, features, limit, exploration_fraction, **kwa
 
 
 def screen_single_points(run, settings, *, cancel_event=None, log=None, calculator_factory=None, reuse_scores=None,
-                         publish_active=True):
+                         publish_active=True, evaluation_budget=None, primary_reserve=0, fallback_reason=None):
     from .model_routing import route_options, attach_routing
+    if settings.screening_strategy == "geometry" or (settings.research_goal == "training_data" and settings.training_output == "all"):
+        settings = replace(settings, models=())
     settings, routing = route_options(run, settings, injected=calculator_factory is not None)
     training = settings.research_goal == "training_data"
-    if not settings.models and not training:
+    all_training = training and settings.training_output == "all"
+    if not settings.models and not training and settings.screening_strategy == "full_ml":
         if reuse_scores:
             raise ValueError("当前模型不适用，拒绝复用旧分数进行推荐。")
         from .refinement import _refine_result
@@ -152,10 +156,17 @@ def screen_single_points(run, settings, *, cancel_event=None, log=None, calculat
               "DFT_basin_recall_measured": False, "coordinates_changed": False,
               "score_ledger": "single_point_scores.jsonl", "source": "../metadata.json"}
     record["internal_stage"] = not publish_active
+    if fallback_reason:
+        record["model_load_error"] = fallback_reason
+        record["fallback_from_staged_screening"] = True
     if reuse:
         record["score_reuse"] = {"manifest": str(old_path.relative_to(run)), "source_version": cached.get("version"),
                                  "model_evaluations_this_round": 0, "checks": "source_file_and_SHA256_for_every_candidate"}
     started = time.monotonic()
+    started_cpu = time.process_time()
+    evaluation_budget = evaluation_budget or ModelEvaluationBudget(settings.model_evaluation_budget)
+    if not primary_reserve and len(settings.models) > 1 and settings.model_evaluation_budget is not None:
+        primary_reserve = max(1, settings.model_evaluation_budget // 4)
     scores, successful_calls = [], 0
 
     def check_cancel():
@@ -167,16 +178,22 @@ def screen_single_points(run, settings, *, cancel_event=None, log=None, calculat
         record.update(elapsed_seconds=time.monotonic() - started,
                       counts={"original_candidates": record.get("candidate_count", 0),
                               "descriptor_candidates": record.get("descriptor_count", 0),
-                              "model_single_point_attempts": 0 if reuse else sum(bool(i.get("model_attempted")) for i in scores) if training else len(scores),
+                              "model_single_point_attempts": 0 if reuse else sum(bool(i.get("model_attempted")) for i in scores),
                               "model_single_point_successes": 0 if reuse else good,
                               "model_single_point_reused": good if reuse else 0,
                               "model_single_point_available": good,
-                              "model_single_point_failures": sum(i["status"] == "failed" and i["geometry_valid"] for i in scores) if training else len(scores) - good,
+                              "model_single_point_failures": sum(i["status"] == "failed" and i["geometry_valid"] for i in scores),
                               "source_identity_failures": sum(not i["geometry_valid"] for i in scores),
                               "model_single_point_unknown": sum(i["status"] == "not_evaluated" for i in scores),
                               "model_relaxation_attempts": 0, "model_energy_force_evaluations": successful_calls,
+                              "model_secondary_single_point_attempts": record.get("secondary_single_point_attempts", 0),
+                              "model_tuning_evaluations": evaluation_budget.channels.get("cpu_tuning", 0),
                               "numerical_converged": 0, "eligible_endpoint_groups": 0,
                               "recommended": len(record["recommended"])})
+        record["model_evaluation_budget"] = evaluation_budget.summary()
+        record["counts"]["model_energy_force_evaluations"] += record.get("secondary_backend_evaluations", 0)
+        record["process_resources"] = {"cpu_seconds": time.process_time()-started_cpu,
+            "peak_rss_bytes": peak_rss_bytes(), "scope": "controller_process;model_worker_cost_separate"}
         if record.get("final_selection") and not training:
             record["counts"]["similarity_groups"] = record["final_selection"]["group_count"]
             record["counts"]["grouped_candidates"] = record["descriptor_count"]
@@ -208,6 +225,32 @@ def screen_single_points(run, settings, *, cancel_event=None, log=None, calculat
         ledger = run / Path(metadata.get("candidate_ledger", "candidate_ledger.jsonl")).name
         total = sum(1 for _ in accepted_rows(ledger))
         record["candidate_count"] = total
+        geometry_rows = []
+        if total:
+            first_row = next(accepted_rows(ledger))
+            first_geometry = Poscar.from_file(safe_source(run, first_row["file"]), check_for_potcar=False).structure
+            first_slab = Structure.from_sites([first_geometry[i-1] for i in metadata["substrate_poscar_indices"]], to_unit_cell=False)
+            first_symbols = [str(first_geometry[i-1].specie) for i in metadata["adsorbate_poscar_indices"]]
+            for row in accepted_rows(ledger):
+                check_cancel()
+                geometry_rows.append({"candidate_id": row["candidate_id"], "contact_class": contact_class(row),
+                    "conformer_id": row.get("conformer_id"), "status": "not_evaluated",
+                    "geometry_summary": pose_summary(row["coords"], first_slab, first_symbols, row.get("surface_side", "top")),
+                    "training_environment": training_environment(row, first_symbols, first_slab)})
+        exploration_count = max(1, math.ceil(max(settings.selection_budget, settings.relaxation_budget) * settings.bypass_fraction))
+        exploration_ids = training_pool_ids(geometry_rows, min(settings.descriptor_budget, exploration_count), cancel_event=cancel_event)
+        if settings.screening_strategy == "geometry_ml":
+            model_ids = training_pool_ids(geometry_rows, settings.descriptor_budget, cancel_event=cancel_event)
+        else:
+            model_ids = {row["candidate_id"] for row in geometry_rows}
+        # The explicit allowance also bounds the geometry preselection, so a
+        # small allowance is spent across categories rather than file order.
+        if settings.model_evaluation_budget is not None and len(model_ids) > max(0, settings.model_evaluation_budget-primary_reserve):
+            model_ids = training_pool_ids([row for row in geometry_rows if row["candidate_id"] in model_ids],
+                                         max(0, settings.model_evaluation_budget-primary_reserve), cancel_event=cancel_event)
+        record.update(screening_strategy=settings.screening_strategy,
+                      geometry_preselection_ids=sorted(model_ids), independent_exploration_ids=sorted(exploration_ids))
+        del geometry_rows
         if not total:
             record["status"] = "no_valid_candidates"
             publish()
@@ -217,30 +260,28 @@ def screen_single_points(run, settings, *, cancel_event=None, log=None, calculat
             raise ValueError("当前模型未验证带电或指定自旋体系；原始候选保留，未进行 ML 单点筛选。")
         factory = calculator_factory or (lambda config: LocalModelCalculator(config, cancel_event=cancel_event))
         if budget is not None:
-            budget.expected_evaluations = 0 if reuse else total
+            budget.expected_evaluations = 0 if reuse else len(model_ids)
         record["phase"] = "validate_existing_scores" if reuse else "model_single_points"
         say(f"复用已有单点分数：逐个核对 {total} 个源结构；本轮不加载模型。" if reuse else
-            f"ML 单点预筛选：全部 {total} 个候选逐个计算能量和力；原子坐标保持不变。")
+            f"单点评价：有效候选 {total}；策略 {settings.screening_strategy}；几何预选 {len(model_ids)}；调用上限 {settings.model_evaluation_budget}；坐标不变。")
         if not reuse and settings.models:
             say("正在加载本地 ML 模型…")
         with ExitStack() as model_resources, (directory / record["score_ledger"]).open("x", encoding="utf-8") as score_log:
             calculator = None
-            if not reuse and settings.models:
+            if not reuse and settings.models and model_ids and settings.model_evaluation_budget != 0:
                 try:
                     calculator = model_resources.enter_context(factory(settings.models[0]))
                 except InterruptedError:
                     raise
                 except Exception as error:
-                    if not training:
-                        raise
                     record["model_load_error"] = f"{type(error).__name__}: {error}"
-                    say("本地模型未能加载；训练数据按几何覆盖继续选样，预测能量和力保持未知。")
+                    say("本地模型未能加载；按几何覆盖继续选样，预测能量和力保持未知。")
             record["models"] = cached["models"][:1] if reuse else [calculator.model_info] if calculator is not None else []
             if reuse and len(settings.models) > 1:
                 record["secondary_review"] = "not_repeated_during_score_reselection"
             publish()
             last_publish = time.monotonic()
-            evaluated = 0
+            evaluated = failed_count = 0
             reference_species, reference_cell = None, None
             for index, row in enumerate(accepted_rows(ledger), 1):
                 check_cancel()
@@ -273,6 +314,11 @@ def screen_single_points(run, settings, *, cancel_event=None, log=None, calculat
                         raise ValueError("候选台账坐标与实际打分 POSCAR 不一致。")
                     item["geometry_summary"] = pose_summary(row["coords"], reference_slab, molecule_symbols, row.get("surface_side", "top"))
                     item["geometry_valid"] = True
+                    if not all_training:
+                        item["training_environment"] = training_environment(row, molecule_symbols, reference_slab)
+                    for key in ("training_proposal", "internal_deformation"):
+                        if key in row:
+                            item[key] = row[key]
                     prediction_available = False
                     if reuse:
                         if saved["status"] == "evaluated":
@@ -280,20 +326,34 @@ def screen_single_points(run, settings, *, cancel_event=None, log=None, calculat
                             if not math.isfinite(energy) or not math.isfinite(maximum_force):
                                 raise ValueError("已有单点分数含非有限值。")
                             prediction_available = True
+                            for key in ("adsorbate_max_force_eV_per_angstrom", "interface_max_force_eV_per_angstrom"):
+                                item[key] = saved.get(key)
                         else:
                             item.update(status=saved["status"], error=saved.get("error"),
                                         prediction_reason=saved.get("prediction_reason"))
-                    elif calculator is not None:
+                    elif calculator is not None and row["candidate_id"] in model_ids and evaluation_budget.claim("primary", reserve=primary_reserve):
                         item["model_attempted"] = True
+                        calculator.single_point_evaluation_budget = evaluation_budget
+                        calculator.single_point_evaluation_reserve = primary_reserve
                         atoms = scoring_atoms(structure, metadata, calculator)
                         energy = float(atoms.get_potential_energy())
                         forces = np.asarray(atoms.get_forces(), dtype=float)
                         if not math.isfinite(energy) or forces.shape != (len(atoms), 3) or not np.isfinite(forces).all():
                             raise ValueError("模型返回非有限能量或无效原子力。")
                         maximum_force = float(np.linalg.norm(forces, axis=1).max())
+                        ads_forces = np.linalg.norm(forces[adsorbate_ids], axis=1)
+                        # Interface substrate atoms use periodic distances to
+                        # the adsorbate; fixed atoms retain their raw forces.
+                        distances = structure.lattice.get_all_distances(structure.frac_coords[substrate_ids], structure.frac_coords[adsorbate_ids])
+                        interface = [substrate_ids[i] for i in range(len(substrate_ids)) if distances[i].min() <= settings.soap.get("r_cut", 5.)]
+                        item.update(adsorbate_max_force_eV_per_angstrom=float(ads_forces.max()),
+                                    interface_max_force_eV_per_angstrom=float(np.linalg.norm(forces[interface], axis=1).max()) if interface else None)
                         prediction_available = True
                     else:
-                        item.update(status="not_evaluated", prediction_reason=record.get("model_load_error") or "no_applicable_model")
+                        item.update(status="not_evaluated", prediction_reason=record.get("model_load_error") or (
+                            "geometry_only" if settings.screening_strategy == "geometry" else
+                            "outside_geometry_preselection" if row["candidate_id"] not in model_ids else
+                            "model_evaluation_budget" if calculator is not None else "no_applicable_model"))
                     if prediction_available:
                         item.update(status="evaluated", energy_eV=energy,
                                     max_force_eV_per_angstrom=maximum_force,
@@ -305,29 +365,36 @@ def screen_single_points(run, settings, *, cancel_event=None, log=None, calculat
                         raise ValueError(f"候选 {row['candidate_id']} 的分数/几何核对失败：{error}") from error
                     item["error"] = f"{type(error).__name__}: {error}"
                 evaluated += item["status"] == "evaluated"
+                failed_count += item["status"] == "failed"
                 successful_calls = 0 if reuse else max(getattr(calculator, "calls", 0), evaluated)
                 item["model_force_calls_total"] = successful_calls
                 scores.append(item)
                 score_log.write(json.dumps(item, ensure_ascii=False, allow_nan=False) + "\n")
                 score_log.flush()
-                say(f"{'分数核对' if reuse else 'ML 单点进度'} {index}/{total}；成功 {evaluated}；失败 {index - evaluated}")
+                say(f"{'分数核对' if reuse else 'ML 单点进度'} {index}/{total}；成功 {evaluated}；失败 {failed_count}；预测未知 {index-evaluated-failed_count}")
                 if index == total or time.monotonic() - last_publish >= 10:
                     publish()
                     last_publish = time.monotonic()
                 if getattr(calculator, "process", None) is not None and calculator.process.poll() is not None:
-                    if not training:
-                        raise ValueError("模型进程已退出；已完成的单点结果保留，未将未计算候选标为成功。")
                     record["model_load_error"] = "模型进程退出，剩余候选预测未知。"
                     calculator = None
         check_cancel()
         good = [item for item in scores if item["status"] == "evaluated"]
-        if not good and not training:
-            raise ValueError("没有成功的 ML 单点结果；未生成能量推荐。")
-        eligible = [item for item in scores if item["geometry_valid"]] if training else good
+        eligible = [item for item in scores if item["geometry_valid"]]
         if not eligible:
             raise ValueError("没有通过源文件及几何身份核对的候选。")
-        chosen_ids = (training_pool_ids(eligible, settings.descriptor_budget, cancel_event=cancel_event) if training
-                      else descriptor_ids(scores, settings.descriptor_budget))
+        pool_budget = settings.descriptor_budget
+        chosen_ids = ({row["candidate_id"] for row in eligible} if all_training else
+                      training_pool_ids(eligible, pool_budget, cancel_event=cancel_event) if training or not good else
+                      descriptor_ids(scores, settings.descriptor_budget))
+        if not training and exploration_ids:
+            independent = [row for row in eligible if row["candidate_id"] in exploration_ids]
+            rest = [row for row in eligible if row["candidate_id"] in chosen_ids and row["candidate_id"] not in exploration_ids]
+            remaining = max(0, settings.descriptor_budget-len(independent))
+            chosen_ids = {row["candidate_id"] for row in independent} | training_pool_ids(rest, remaining, cancel_event=cancel_event)
+        descriptor_ids_selected = set(chosen_ids)
+        if training and settings.training_output == "custom":
+            chosen_ids = {row["candidate_id"] for row in eligible}
         by_id = {item["candidate_id"]: item for item in eligible}
         minimum = min((item["energy_eV"] for item in good), default=None)
         for item in good:
@@ -339,7 +406,7 @@ def screen_single_points(run, settings, *, cancel_event=None, log=None, calculat
                 source = safe_source(run, row["file"])
                 if hashlib.sha256(source.read_bytes()).hexdigest() != item["input_sha256"]:
                     raise ValueError("候选文件在单点计算后发生变化；拒绝使用过期能量。")
-                candidates.append({**row, "energy_eV": item.get("energy_eV"),
+                candidates.append({**row, **item, "file": row["file"], "energy_eV": item.get("energy_eV"),
                                    "max_force_eV_per_angstrom": item.get("max_force_eV_per_angstrom"),
                                    "status": item["status"], "contact_class": item["contact_class"],
                                    "geometry_summary": item["geometry_summary"]})
@@ -353,20 +420,78 @@ def screen_single_points(run, settings, *, cancel_event=None, log=None, calculat
                       relative_energy_reference_eV=minimum,
                       energy_quantity="same_composition_combined_system_single_point;not_adsorption_energy")
         publish()
-        say(f"训练数据选样：对 {len(candidates)} 个几何有效候选计算 SOAP，已知预测和未知预测分别记录。" if training else
-            f"预选阶段：已完成全库单点计算，对 {len(candidates)} 个候选计算 SOAP 并形成推荐…")
+        say(f"候选核验完成：几何有效 {len(eligible)}；进入选样 {len(candidates)}；SOAP 池上限 {settings.descriptor_budget}。")
+        secondary_failed = False
+        secondary_winners = set()
+        if len(settings.models) > 1 and not reuse:
+            from .staged_screening import secondary_scores
+            # Review starts with independently sampled geometries, before
+            # final selection; primary model winners cannot gate this pool.
+            review_pool = sorted(candidates, key=lambda row: (row["candidate_id"] not in exploration_ids, row["candidate_id"]))
+            review_pool = review_pool[:max(len(exploration_ids), 3*settings.relaxation_budget)]
+            tables, models, calls = secondary_scores(run, review_pool, settings.models[1:], metadata,
+                factory, check_cancel, evaluation_budget=evaluation_budget)
+            record["models"].extend(models)
+            primary_table = [{"candidate_id": row["candidate_id"], "energy_eV": row.get("energy_eV"), "status": row["status"]} for row in candidates]
+            record["secondary_evaluations"] = [{"model": config.get("name", config.get("kind")), "evaluations": table}
+                                               for config, table in zip(settings.models[1:], tables, strict=True)]
+            record["secondary_single_point_attempts"] = calls
+            record["secondary_backend_evaluations"] = sum(model.get("single_point_force_evaluations", 0) for model in models)
+            record["model_agreement"] = compare_model_rankings([primary_table, *tables])
+            for table in tables:
+                valid = [row for row in table if row["status"] == "evaluated"]
+                if valid:
+                    winner = min(valid, key=lambda row: (row["energy_eV"], row["candidate_id"]))["candidate_id"]
+                    exploration_ids.add(winner)
+                    secondary_winners.add(winner)
+                secondary_failed |= any(row["status"] == "failed" for row in table)
         with ExitStack() as resources:
-            store = resources.enter_context(FeatureStore(directory))
-            features, descriptor = interface_features(slab, symbols, candidates, **settings.soap,
-                                                       cancel_event=cancel_event, feature_store=store)
-            record["descriptor"] = {**descriptor, "storage": "temporary_disk", "cache_limit_bytes": store.cache_limit}
+            geometry_only = settings.screening_strategy == "geometry" or not good
+            if all_training or geometry_only:
+                features = None
+                record["descriptor_count"] = 0
+                record["descriptor"] = {"policy": "not_needed_for_all_valid_output" if all_training else "observed_geometry_categories_not_SOAP"}
+            else:
+                store = resources.enter_context(FeatureStore(directory))
+                descriptor_indices = [i for i, row in enumerate(candidates) if row["candidate_id"] in descriptor_ids_selected]
+                descriptor_candidates = [candidates[i] for i in descriptor_indices]
+                record["descriptor_count"] = len(descriptor_candidates)
+                record["descriptor_candidate_ids"] = [row["candidate_id"] for row in descriptor_candidates]
+                features, descriptor = interface_features(slab, symbols, descriptor_candidates, **settings.soap,
+                                                           cancel_event=cancel_event, feature_store=store)
+                record["descriptor"] = {**descriptor, "storage": "temporary_disk", "cache_limit_bytes": store.cache_limit}
             from pymatgen.core import Molecule
             from .equivalence import graph_permutations
             molecule = Molecule(symbols, candidates[0]["coords"], properties={"source_molblock":metadata.get("molecular_graph_molblock")})
             permutations, _ = graph_permutations(molecule)
-            plan = training_plan(candidates, features, settings.selection_budget, cancel_event=cancel_event) if training else recommendation_plan(candidates, features, settings.selection_budget, settings.bypass_fraction,
-                thresholds=settings.grouping, permutations=permutations, cancel_event=cancel_event,
-                progress=lambda n,t,g:say(f"相似分组 {n}/{t}；当前 {g} 组"))
+            selection_limit = settings.selection_budget
+            if all_training:
+                plan = {"version": TRAINING_SELECTION_VERSION, "indices": list(range(len(candidates))),
+                     "reasons": {i: "all_valid_training_geometries" for i in range(len(candidates))},
+                     "selection_details": {i: {} for i in range(len(candidates))}, "group_count": 0,
+                     "stop_reason": "all_valid_candidates", "energy_window_applied": False}
+            elif geometry_only:
+                plan = geometry_plan(candidates, selection_limit, settings.research_goal, cancel_event=cancel_event)
+            elif training:
+                plan = training_plan(descriptor_candidates, features, selection_limit, cancel_event=cancel_event)
+                plan["indices"] = [descriptor_indices[i] for i in plan["indices"]]
+                for key in ("reasons", "selection_details"):
+                    plan[key] = {descriptor_indices[i]: value for i, value in plan[key].items()}
+                if settings.training_output == "custom" and len(plan["indices"]) < selection_limit:
+                    already = set(plan["indices"])
+                    remaining_indices = [i for i in range(len(candidates)) if i not in already]
+                    extra = geometry_plan([candidates[i] for i in remaining_indices], selection_limit-len(plan["indices"]),
+                                          settings.research_goal, cancel_event=cancel_event)
+                    plan["indices"].extend(remaining_indices[i] for i in extra["indices"])
+                    for key in ("reasons", "selection_details"):
+                        plan[key].update({remaining_indices[i]: value for i, value in extra[key].items()})
+                    plan["custom_geometry_fill_count"] = len(extra["indices"])
+            else:
+                plan = search_plan(candidates, features, settings.selection_budget, settings.bypass_fraction,
+                    exploration_ids=exploration_ids if settings.bypass_fraction else (),
+                    model_winner_ids=secondary_winners,
+                    thresholds=settings.grouping, permutations=permutations, cancel_event=cancel_event,
+                    progress=lambda n,t,g:say(f"相似分组 {n}/{t}；当前 {g} 组"))
             record["final_selection"] = plan
             atomic_json(directory/("training_selection.json" if training else "similarity_groups.json"), plan)
             say(f"训练数据选样：推荐 {len(plan['indices'])} 个原始构型供 VASP 能量和力标注，未应用低能窗口。" if training else
@@ -394,31 +519,8 @@ def screen_single_points(run, settings, *, cancel_event=None, log=None, calculat
                     "numerical_converged": None, "coordinates_changed": False,
                     "energy_quantity": "same_system_single_point;not_adsorption_energy",
                     "sha256": item["input_sha256"]})
-        secondary_failed = False
-        if len(settings.models) > 1 and not reuse and not training:
-            primary = [{"candidate_id": row["candidate_id"], "energy_eV": row["primary_model_energy_eV"], "status": "evaluated"}
-                       for row in record["recommended"]]
-            tables = [primary]
-            for config in settings.models[1:]:
-                with factory(config) as calculator:
-                    record["models"].append(calculator.model_info)
-                    evaluations = []
-                    for row in record["recommended"]:
-                        check_cancel()
-                        structure = Poscar.from_file(directory / row["file"], check_for_potcar=False).structure
-                        atoms = scoring_atoms(structure, metadata, calculator)
-                        try:
-                            evaluations.append({"candidate_id": row["candidate_id"], "energy_eV": float(atoms.get_potential_energy()), "status": "evaluated"})
-                        except InterruptedError:
-                            raise
-                        except Exception as error:
-                            secondary_failed = True
-                            evaluations.append({"candidate_id": row["candidate_id"], "status": "failed", "error": str(error)})
-                    tables.append(evaluations)
-                    record.setdefault("secondary_evaluations", []).append({"model": calculator.model_info, "evaluations": evaluations})
-            record["model_agreement"] = compare_model_rankings(tables)
         if training:
-            record["secondary_review"] = "not_used_for_training_selection;no_calibrated_uncertainty_claim"
+            record["secondary_review"] = "independent_geometry_pool;no_calibrated_uncertainty_claim"
             selected_ids = {row["candidate_id"] for row in record["recommended"]}
             dispositions = defaultdict(int)
             with (directory / "candidate_disposition.jsonl").open("x", encoding="utf-8") as handle:

@@ -16,6 +16,46 @@ import time
 _CURRENT = ContextVar("adsorption_runtime_budget", default=None)
 
 
+class FitBudgetExceeded(RuntimeError):
+    """A completed residual exhausted the separate geometry-fit allowance."""
+
+
+class ModelEvaluationBudget:
+    """One ledger for primary and review single-point attempts, including failures.
+
+    Optimizer evaluations belong to the separate start/step budgets.
+    """
+
+    def __init__(self, limit, *, used=0):
+        self.limit, self.used = limit, used
+        self.channels = {}
+
+    def claim(self, channel, *, reserve=0):
+        if self.limit is not None and self.used >= max(0, self.limit - reserve):
+            return False
+        self.used += 1
+        self.channels[channel] = self.channels.get(channel, 0) + 1
+        return True
+
+    def summary(self):
+        return {"version": "model-single-point-budget-1", "limit": self.limit,
+                "attempts": self.used, "channels": dict(self.channels),
+                "scope": "primary_and_secondary_single_point_attempts;failures_charged;optimizer_separate"}
+
+
+def count_fit_work(diagnostics, key):
+    if diagnostics is None:
+        return
+    if key.endswith("residual_evaluations"):
+        used = diagnostics.get("fit_evaluations", 0)
+        limit = diagnostics.get("fit_evaluation_budget")
+        if limit is not None and used >= limit:
+            diagnostics.update(status="fit_budget_exhausted", exhausted_at=key)
+            raise FitBudgetExceeded("内部接触拟合残差评价预算已用完；保留已生成结构。")
+        diagnostics["fit_evaluations"] = used + 1
+    diagnostics[key] = diagnostics.get(key, 0) + 1
+
+
 def peak_rss_bytes():
     """Process lifetime high-water RSS; unknown on platforms without getrusage."""
     try:

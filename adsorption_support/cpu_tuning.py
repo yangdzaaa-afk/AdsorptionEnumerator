@@ -67,16 +67,35 @@ def tune(calculator, request, budget):
     probe_request = {**request, "recompute": True}
     reference = None
     calls_before = calculator.calls
+    evaluation_budget = getattr(calculator, "single_point_evaluation_budget", None)
+    reserve = getattr(calculator, "single_point_evaluation_reserve", 0)
+    requested, last_result = 0, None
+
+    def probe():
+        nonlocal requested, last_result
+        # The caller has already charged the first request for this geometry.
+        if requested and evaluation_budget is not None and not evaluation_budget.claim("cpu_tuning", reserve=reserve):
+            return None
+        requested += 1
+        last_result = calculator._request(probe_request)
+        return last_result
+
     for threads in probe_counts(cap):
         if threads > budget.available_cpu_budget():
             break
         calculator.set_threads(threads)
-        calculator._request(probe_request)  # Per-setting warm-up, excluded from timing.
+        if probe() is None:
+            break
         durations = []
         for _ in range(3):
             started = time.monotonic()
-            result = calculator._request(probe_request)
+            result = probe()
+            if result is None:
+                break
             durations.append(time.monotonic() - started)
+        if not durations:
+            break
+        result = last_result
         if reference is None:
             reference = result
         elif (not np.isclose(result["energy"], reference["energy"], rtol=1e-10, atol=1e-6)
@@ -85,7 +104,7 @@ def tune(calculator, request, budget):
             calculator.tuning = {"policy": POLICY_VERSION, "selected_threads": 1,
                                  "reason": "thread_results_disagree", "cache_hit": False}
             budget.selected_threads = 1
-            return calculator._request(request)
+            return reference
         row = {"threads": threads, "median_seconds": statistics.median(durations), "samples_seconds": durations}
         measurements.append(row)
         outputs[threads] = result
@@ -94,7 +113,7 @@ def tune(calculator, request, budget):
         calculator.set_threads(1)
         calculator.tuning = {"policy": POLICY_VERSION, "selected_threads": 1, "reason": "node_became_busy"}
         budget.selected_threads = 1
-        return calculator._request(request)
+        return last_result if last_result is not None else calculator._request(request)
     optimal = efficient_threads(measurements)
     selected = min(optimal, budget.available_cpu_budget())
     calculator.set_threads(selected)
@@ -117,4 +136,4 @@ def tune(calculator, request, budget):
         if temporary is not None:
             temporary.unlink(missing_ok=True)
     budget.log(f"资源调度：自动选择 {selected} 核；速度在最快档的 10% 范围内，保留其余 CPU。")
-    return outputs[selected] if selected in outputs else calculator._request(request)
+    return outputs[selected] if selected in outputs else reference

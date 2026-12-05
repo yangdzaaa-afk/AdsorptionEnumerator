@@ -10,7 +10,7 @@ from __future__ import annotations
 
 from collections import defaultdict, deque, OrderedDict
 from copy import copy, deepcopy
-from itertools import chain, combinations, islice, product
+from itertools import chain, combinations, islice, product, zip_longest
 from hashlib import sha256
 import json
 import math
@@ -25,6 +25,7 @@ from scipy.spatial.transform import Rotation
 from adsorption_support.orientation import contact_reference_rotations, progressive_rotations, repaired_orientation, rigid_orientation, sampling_seed
 from adsorption_support.matching import match_site
 from adsorption_support.contact_distances import distance_prior
+from adsorption_support.runtime_budget import count_fit_work
 
 from adsorption_support.geometry import orient_coordinates, select_anchors
 
@@ -520,8 +521,8 @@ def _generation_work(options, key=None):
     if cancel is not None and cancel.is_set():
         raise InterruptedError("接触拟合已取消。")
     diagnostics = _option(options, "_generation_work", None)
-    if diagnostics is not None and key is not None:
-        diagnostics[key] = diagnostics.get(key, 0) + 1
+    if key is not None:
+        count_fit_work(diagnostics, key)
 
 
 def _pair_targets(coords, anchors, centers, distances, normal, azimuth, *, options=None):
@@ -1127,6 +1128,83 @@ def replay_local_coords(parent_coords, proposal):
             or not np.isclose(np.linalg.det(matrix), 1., atol=1e-8, rtol=0)):
         raise ValueError("局部采样需要有限且保持手性的刚体旋转、旋转中心和位移。")
     return (coords - pivot) @ matrix.T + pivot + shift
+
+
+TRAINING_PRODUCTION_VERSION = "constrained-training-perturbations-1.0"
+
+
+def replay_training_coords(parent_coords, proposal):
+    points = np.asarray(parent_coords, dtype=float)
+    if sha256(np.asarray(points, dtype="<f8").tobytes()).hexdigest() != proposal["parent_coords_sha256"]:
+        raise ValueError("非平衡采样父构型坐标散列不匹配。")
+    motion = proposal["motion"]
+    moving = np.asarray(motion.get("moving_atoms", list(range(len(points)))), dtype=int)
+    if len(set(moving.tolist())) != len(moving) or np.any(moving < 0) or np.any(moving >= len(points)):
+        raise ValueError("扰动原子编号无效。")
+    result = points.copy()
+    if "rotation_vector_radians" in motion:
+        pivot = np.asarray(motion["pivot_cartesian"], dtype=float)
+        rotation = Rotation.from_rotvec(motion["rotation_vector_radians"]).as_matrix()
+        result[moving] = (result[moving] - pivot) @ rotation.T + pivot
+    result[moving] += np.asarray(motion.get("translation_cartesian", [0., 0., 0.]))
+    if not np.isfinite(result).all():
+        raise ValueError("非平衡采样产生非有限坐标。")
+    return result
+
+
+def training_contact_poses(parent, candidate_id, molecule, scales):
+    """Finite, dimensionless, contact-constrained children; no recursive expansion."""
+    from .flexible import internal_training_motions
+    points = np.asarray(parent["coords"], dtype=float)
+    anchors = list(parent["mode"].get("anchors", ()))
+    normal = _unit(parent["normal"])
+    frame = _frame(normal)
+    contacts = parent.get("contacts", [])
+    contact_length = float(np.median([edge["target_distance"] for edge in contacts])) if contacts else None
+    if contact_length is None:
+        numbers = [atomic_numbers[str(site.specie)] for site in molecule]
+        contact_length = float(2 * np.median(covalent_radii[numbers]))
+    # Both endpoints move together: multidentate internal anchor geometry is
+    # preserved. The normal shift intentionally changes interface distances.
+    motions = []
+    for kind, fraction, axes in (("contact_distance", scales["contact"], (2,)),
+                                  ("surface_position", scales["position"], (0, 1))):
+        if fraction:
+            motions.extend({"kind": kind, "translation_cartesian": (sign * fraction * contact_length * frame[:, axis]).tolist(),
+                            "fraction": sign * fraction, "scale_basis_A": contact_length}
+                           for axis in axes for sign in (1, -1))
+    pivot = points[anchors].mean(axis=0) if anchors else points.mean(axis=0)
+    rank = np.linalg.matrix_rank(points[anchors] - pivot, tol=1e-7) if anchors else 0
+    axes = [frame[:, i] for i in (2, 0, 1)] if len(anchors) < 2 else ([ _unit(points[anchors[-1]] - points[anchors[0]]) ] if rank == 1 else [])
+    if parent["mode"].get("interaction_type", "chemical") not in {"chemical", "weak_atomic_contact"}:
+        axes = []
+    lever = max(contact_length, float(np.linalg.norm(points - pivot, axis=1).max()))
+    angle = scales["rotation"] * contact_length / lever
+    if angle:
+        motions.extend({"kind": "constrained_rotation", "rotation_vector_radians": (sign * angle * axis).tolist(),
+                        "pivot_cartesian": pivot.tolist(), "scale_basis_A": contact_length,
+                        "lever_arm_A": lever, "fraction": sign * scales["rotation"]}
+                       for axis in axes for sign in (1, -1))
+    internal = internal_training_motions(points, _graph(molecule), anchors, scales["internal"])
+    digest = sha256(np.asarray(points, dtype="<f8").tobytes()).hexdigest()
+    interleaved = (motion for pair in zip_longest(motions, internal) for motion in pair if motion is not None)
+    for index, motion in enumerate(interleaved):
+        proposal = {"version": TRAINING_PRODUCTION_VERSION, "parent_candidate_id": candidate_id,
+                    "parent_coords_sha256": digest, "proposal_index": index, "motion": motion,
+                    "protected_anchor_indices": anchors,
+                    "constraint": "anchors_fixed_for_rotation_and_internal_motion;joint_translation_for_interface_scan",
+                    "stage": "raw_proposal_before_screen_repair", "energy_validated": False}
+        result = deepcopy(parent)
+        coords = replay_training_coords(points, proposal)
+        graph = _graph(molecule)
+        changes = [abs(np.linalg.norm(coords[b.GetBeginAtomIdx()] - coords[b.GetEndAtomIdx()])
+                       - np.linalg.norm(points[b.GetBeginAtomIdx()] - points[b.GetEndAtomIdx()]))
+                   for b in graph.GetBonds()] if graph is not None else []
+        result.update(coords=coords, training_proposal=proposal, repair=None, orientation=None,
+                      azimuth=None, tilt=None, roll=None,
+                      internal_deformation={"max_bond_length_change_A": max(changes, default=0.),
+                                            "reference": "parent_candidate", "motion": motion["kind"]})
+        yield result
 
 
 def local_contact_poses(parent, candidate_id, *, policy="fixed"):

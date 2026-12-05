@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field as dataclass_field
 from itertools import product
 
 import numpy as np
@@ -95,6 +95,10 @@ class SamplingOptions:
     novelty_archive: str = "bounded"
     local_search_policy: str = "fixed"
     local_max_depth: int = 3
+    training_perturbations: bool = False
+    perturbation_scales: dict = dataclass_field(default_factory=lambda: {
+        "contact": .08, "position": .06, "rotation": .10, "internal": .025})
+    fit_evaluation_budget: int | None = None
 
     @classmethod
     def from_dict(cls, data=None, height=2.0):
@@ -105,6 +109,18 @@ class SamplingOptions:
         if values.get("heights") is None:
             values["heights"] = (height,)
         result = cls(**values)
+        if not isinstance(result.training_perturbations, bool):
+            raise ValueError("training_perturbations 必须为布尔值。")
+        scales = cls().perturbation_scales
+        if not isinstance(result.perturbation_scales, dict) or set(result.perturbation_scales) - set(scales):
+            raise ValueError("未知的非平衡扰动幅度。")
+        result.perturbation_scales = {**scales, **result.perturbation_scales}
+        for key, value in result.perturbation_scales.items():
+            if isinstance(value, bool) or not isinstance(value, (int, float)) or not np.isfinite(value) or not 0 <= value <= .25:
+                raise ValueError(f"扰动 {key} 必须为 0–0.25 的有限比例。")
+        limit = result.fit_evaluation_budget
+        if limit is not None and (isinstance(limit, bool) or not isinstance(limit, int) or limit < 0):
+            raise ValueError("fit_evaluation_budget 必须为非负整数或留空。")
         if not isinstance(result.novelty_policy, str) or result.novelty_policy not in {"retention", "structural"}:
             raise ValueError("novelty_policy 必须为 retention 或 structural。")
         if not isinstance(result.local_refinement, bool):

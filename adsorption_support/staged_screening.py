@@ -28,13 +28,13 @@ from .energy import compare_model_rankings, pre_relax
 from .equivalence import graph_permutations
 from .models import LocalModelCalculator
 from .provenance import package_versions
-from .runtime_budget import current_budget, resource_limited
-from .selection_groups import grouped_plan, pose_summary
+from .runtime_budget import current_budget, resource_limited, ModelEvaluationBudget
+from .selection_groups import grouped_plan, pose_summary, training_pool_ids
 from .single_point import accepted_rows, safe_source, scoring_atoms, screen_single_points
 from .task_store import atomic_json
 
 
-VERSION = "staged-interface-screening-1.0"
+VERSION = "staged-interface-screening-1.1"
 
 
 def digest(path):
@@ -84,6 +84,7 @@ def input_identity(run, metadata, settings, injected=False):
         raise ValueError("本地模型权重缺失，不能建立可复用的阶段记录。")
     implementation = {name: digest(Path(__file__).with_name(name + ".py")) for name in
                       ("staged_screening", "endpoint_review", "single_point", "selection_groups", "descriptors", "energy", "models", "model_worker", "model_routing", "model_artifacts", "model_identity", "catalog_models", "shared_models", "nequix_io", "equflash_cpu")}
+    implementation.update({name: digest(Path(__file__).with_name(name + ".py")) for name in ("runtime_budget", "cpu_tuning")})
     packages = package_versions(("numpy", "scipy", "ase", "dscribe", "rdkit"))
     data = {"version": VERSION, "review_version": REVIEW_VERSION, "settings": settings.as_dict(),
             "ledger_sha256": digest(ledger), "source_sha256": sources, "roles": roles, "model_sha256": weights,
@@ -92,15 +93,29 @@ def input_identity(run, metadata, settings, injected=False):
     return hashlib.sha256(encoded).hexdigest()
 
 
-def secondary_scores(root, rows, configs, metadata, factory, check_cancel):
+def secondary_scores(root, rows, configs, metadata, factory, check_cancel, *, evaluation_budget=None):
     tables, models, calls = [], [], 0
-    for config in configs:
+    for model_index, config in enumerate(configs):
         table = []
+        if evaluation_budget is not None and evaluation_budget.limit is not None and evaluation_budget.used >= evaluation_budget.limit:
+            tables.append([{"candidate_id": r["candidate_id"], "status": "not_evaluated", "reason": "model_evaluation_budget"} for r in rows])
+            continue
+        reserve = 0
+        if evaluation_budget is not None and evaluation_budget.limit is not None:
+            remaining = evaluation_budget.limit-evaluation_budget.used
+            share = math.ceil(remaining / (len(configs)-model_index))
+            reserve = remaining-share
         try:
             with factory(config) as calculator:
-                models.append(calculator.model_info)
+                models.append(dict(calculator.model_info))
                 for row in rows:
                     check_cancel()
+                    if evaluation_budget is not None and not evaluation_budget.claim("secondary", reserve=reserve):
+                        table.append({"candidate_id": row["candidate_id"], "status": "not_evaluated", "reason": "model_evaluation_budget"})
+                        continue
+                    calculator.single_point_evaluation_budget = evaluation_budget
+                    calculator.single_point_evaluation_reserve = reserve
+                    calls += 1
                     try:
                         structure = Poscar.from_file(safe_source(root, row["file"]), check_for_potcar=False).structure
                         atoms = scoring_atoms(structure, metadata, calculator)
@@ -108,11 +123,11 @@ def secondary_scores(root, rows, configs, metadata, factory, check_cancel):
                         if not math.isfinite(energy) or forces.shape != (len(structure), 3) or not np.isfinite(forces).all():
                             raise ValueError("额外模型返回无效能量或力。")
                         table.append({"candidate_id": row["candidate_id"], "energy_eV": energy, "status": "evaluated"})
-                        calls += 1
                     except InterruptedError:
                         raise
                     except Exception as error:
                         table.append({"candidate_id": row["candidate_id"], "status": "failed", "error": str(error)})
+                models[-1]["single_point_force_evaluations"] = max(getattr(calculator, "calls", 0), sum(row["status"] == "evaluated" for row in table))
         except InterruptedError:
             raise
         except Exception as error:
@@ -122,7 +137,7 @@ def secondary_scores(root, rows, configs, metadata, factory, check_cancel):
     return tables, models, calls
 
 
-def shortlist(rows, features, tables, limit):
+def shortlist(rows, features, tables, limit, *, exploration_ids=()):
     """Bounded union of model winners, low-energy groups and geometry novelty."""
     by_id = {r["candidate_id"]: i for i, r in enumerate(rows)}
     selected, reasons = [], {}
@@ -134,6 +149,9 @@ def shortlist(rows, features, tables, limit):
         valid = [r for r in table if r.get("status") == "evaluated"]
         if valid:
             add(by_id[min(valid, key=lambda r: (r["energy_eV"], r["candidate_id"]))["candidate_id"]], "model_winner")
+    for cid in exploration_ids:
+        if cid in by_id:
+            add(by_id[cid], "independent_geometry_exploration")
     agreement = compare_model_rankings(tables)
     ranks = {r["candidate_id"]: r["consensus_rank"] for r in agreement["candidates"]}
     ordered = sorted(range(len(rows)), key=lambda i: (ranks.get(rows[i]["candidate_id"], math.inf),
@@ -214,6 +232,9 @@ def screen_relax(run, settings, *, cancel_event=None, log=None, calculator_facto
                   "adsorption_energy_calculated": False, "DFT_basin_recall_measured": False,
                   "coordinates_changed": True, "counts": {}, "source": "../metadata.json"}
     directory = path.parent
+    saved_budget = record.get("model_evaluation_budget", {})
+    evaluation_budget = ModelEvaluationBudget(settings.model_evaluation_budget, used=saved_budget.get("attempts", 0))
+    evaluation_budget.channels.update(saved_budget.get("channels", {}))
     budget = current_budget()
     factory = calculator_factory or (lambda config: LocalModelCalculator(config, cancel_event=cancel_event))
 
@@ -222,9 +243,12 @@ def screen_relax(run, settings, *, cancel_event=None, log=None, calculator_facto
             raise InterruptedError("分阶段筛选已停止；已完成阶段可续接。")
 
     def publish():
+        record["model_evaluation_budget"] = evaluation_budget.summary()
         scores = record.get("prescreen_counts", {})
         items = record["candidates"]
         record["counts"] = {"original_candidates": scores.get("original_candidates", 0),
+            "model_single_point_attempts": evaluation_budget.used,
+            "model_tuning_evaluations": evaluation_budget.channels.get("cpu_tuning", 0),
             "descriptor_candidates": scores.get("descriptor_candidates", 0),
             "model_single_point_successes": scores.get("model_single_point_successes", 0),
             "model_relaxation_attempts": len(items), "numerical_converged": sum(bool(i.get("numerical_converged")) for i in items),
@@ -261,16 +285,24 @@ def screen_relax(run, settings, *, cancel_event=None, log=None, calculator_facto
             publish()
             primary = replace(settings, model_mode="single_point", models=settings.models[:1])
             scored = screen_single_points(run, primary, cancel_event=cancel_event, log=log,
-                                          calculator_factory=calculator_factory, publish_active=False)
+                calculator_factory=calculator_factory, publish_active=False, evaluation_budget=evaluation_budget,
+                primary_reserve=max(1, settings.model_evaluation_budget // 4) if settings.model_evaluation_budget is not None and len(settings.models) > 1 else 0)
             if scored["status"] == "cancelled":
                 raise InterruptedError("单点阶段停止；未完成的评分阶段续接时重新运行。")
-            if scored["status"] != "completed":
+            if scored["status"] not in {"completed", "completed_with_errors"}:
                 raise ValueError(scored.get("error") or "全库单点阶段未完成。")
             score_path = Path(scored["manifest"])
             record.update(prescreen=str(score_path.relative_to(run)), prescreen_sha256=digest(score_path),
                           prescreen_counts=scored["counts"], models=scored["models"])
             publish()
         scored = _load_checked(run, record, "prescreen")
+        if not scored["counts"]["model_single_point_successes"] and settings.model_evaluation_budget != 0:
+            reason = scored.get("model_load_error") or "主模型没有成功的单点结果，未继续预优化；改用几何覆盖推荐。"
+            record.update(status="failed", error=reason)
+            fallback = screen_single_points(run, replace(settings, models=(), screening_strategy="geometry", model_mode="single_point"),
+                cancel_event=cancel_event, log=log, evaluation_budget=evaluation_budget, fallback_reason=reason)
+            record["geometry_fallback_manifest"] = fallback["manifest"]
+            return attach_routing(fallback, routing)
         ledger = run / Path(metadata.get("candidate_ledger", "candidate_ledger.jsonl")).name
         originals = {r["candidate_id"]: r for r in accepted_rows(ledger)}
         first = Poscar.from_file(safe_source(run, next(iter(originals.values()))["file"]), check_for_potcar=False).structure
@@ -291,20 +323,28 @@ def screen_relax(run, settings, *, cancel_event=None, log=None, calculator_facto
         if "shortlist" not in record:
             record["phase"] = "representative_selection"
             publish()
-            score_by_id = {r["candidate_id"]: r for r in scored["candidates"] if r["status"] == "evaluated"}
+            score_by_id = {r["candidate_id"]: r for r in scored["candidates"] if r["geometry_valid"]}
             reps = [g["representative_candidate_id"] for g in scored["final_selection"]["groups"]]
-            pool = [{**originals[cid], "energy_eV": score_by_id[cid]["energy_eV"],
+            independent = sorted(training_pool_ids([row for row in score_by_id.values()],
+                max(1, math.ceil(settings.relaxation_budget * settings.bypass_fraction)))) if settings.bypass_fraction else []
+            reps = list(dict.fromkeys([*independent, *reps, *scored.get("descriptor_candidate_ids", [])]))[:settings.descriptor_budget]
+            pool = [{**originals[cid], "energy_eV": score_by_id[cid].get("energy_eV", math.inf),
                      "geometry_summary": score_by_id[cid]["geometry_summary"]} for cid in reps]
             # Secondary models evaluate a bounded pool before the final choice.
-            tables = [[{"candidate_id": r["candidate_id"], "energy_eV": r["energy_eV"], "status": "evaluated"} for r in pool]]
+            tables = [[{"candidate_id": r["candidate_id"], "energy_eV": r["energy_eV"], "status": "evaluated"}
+                       for r in pool if math.isfinite(r["energy_eV"])]]
             extra, models, calls = secondary_scores(run, pool[:3 * settings.relaxation_budget],
-                settings.models[1:], metadata, factory, check_cancel)
+                settings.models[1:], metadata, factory, check_cancel, evaluation_budget=evaluation_budget)
             record["models"] = scored["models"] + models
-            record["secondary_evaluations"] = record.get("secondary_evaluations", 0) + calls
+            record["secondary_evaluations"] = record.get("secondary_evaluations", 0) + sum(model.get("single_point_force_evaluations", 0) for model in models)
             tables.extend(extra)
             with FeatureStore(directory) as features:
                 interface_features(slab, symbols, pool, feature_store=features, cancel_event=cancel_event, **settings.soap)
-                selected, agreement = shortlist(pool, features, tables, settings.relaxation_budget)
+                selected, agreement = shortlist(pool, features, tables, settings.relaxation_budget, exploration_ids=independent)
+            # JSON remains finite even when a candidate has no prediction.
+            for row in selected:
+                if not math.isfinite(row["energy_eV"]):
+                    row["energy_eV"] = None
             _save_stage(run, record, "shortlist", directory / "shortlist.json", selected)
             record.update(initial_model_agreement=agreement, initial_model_tables=tables)
             publish()
@@ -340,6 +380,9 @@ def screen_relax(run, settings, *, cancel_event=None, log=None, calculator_facto
                     endpoint = _endpoint(row, slab, symbols, relaxed["positions"])
                     energy = relaxed["trajectory"][-1]["energy_eV"] if relaxed["trajectory"] else None
                     item = {"candidate_id": row["candidate_id"], "source_file": "../" + row["file"],
+                        "shortlist_reason": row.get("shortlist_reason"),
+                        "initial_energy_eV": row.get("energy_eV"),
+                        "replacement_after_failed_endpoint": bool(record["candidates"] and not record["candidates"][-1]["admitted"]),
                         "status": relaxed["status"], "error": relaxed.get("error"), "events": relaxed["events"],
                         "numerical_converged": relaxed["numerical_converged"], "energy_eV": energy,
                         "trajectory_frames": len(relaxed["trajectory"]), "steps": relaxed["steps"],
@@ -368,15 +411,16 @@ def screen_relax(run, settings, *, cancel_event=None, log=None, calculator_facto
             if len(settings.models) > 1:
                 say("正在对审核通过的实际终点进行额外模型复核。")
             publish()
-            extra, _, calls = secondary_scores(directory, admitted, settings.models[1:], metadata, factory, check_cancel)
+            extra, review_models, calls = secondary_scores(directory, admitted, settings.models[1:], metadata, factory, check_cancel,
+                                               evaluation_budget=evaluation_budget)
             tables = [[{"candidate_id": i["candidate_id"], "energy_eV": i["energy_eV"], "status": "evaluated"} for i in admitted], *extra]
             _save_stage(run, record, "endpoint_scores", directory / "endpoint_scores.json", tables)
-            record["secondary_evaluations"] = record.get("secondary_evaluations", 0) + calls
+            record["secondary_evaluations"] = record.get("secondary_evaluations", 0) + sum(model.get("single_point_force_evaluations", 0) for model in review_models)
             publish()
         if admitted:
             tables = _load_checked(run, record, "endpoint_scores")
             record["model_agreement"] = compare_model_rankings(tables)
-            record["secondary_review_failed"] = any(r["status"] != "evaluated" for t in tables for r in t)
+            record["secondary_review_failed"] = any(r["status"] == "failed" for t in tables for r in t)
         endpoints = []
         for item in admitted:
             row = {**item["endpoint"], "energy_eV": item["energy_eV"]}

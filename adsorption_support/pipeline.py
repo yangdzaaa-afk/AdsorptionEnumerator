@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections import Counter, deque
+from collections import Counter, deque, OrderedDict
 from contextlib import ExitStack
 import csv
 from dataclasses import asdict
@@ -16,6 +16,7 @@ from pymatgen.core import Structure
 
 from adsorption_support.adaptive_sampling import AdaptiveSampler
 from adsorption_support.binding import _graph, enumerate_binding_modes, local_contact_poses, LocalSearchFrontier, pose_streams
+from adsorption_support.binding import training_contact_poses, TRAINING_PRODUCTION_VERSION
 from adsorption_support.contact_distances import policy_metadata
 from adsorption_support.chemistry import annotate_surface_sites, apply_chemistry_policy
 from adsorption_support.matching import add_surface_donor_modes, add_weak_contact_modes, match_contacts, JOINT_RULES_VERSION
@@ -28,7 +29,7 @@ from adsorption_support.sites import enumerate_periodic_sites
 from adsorption_support.identity import identity_text, with_identity
 from adsorption_support.poscar_writer import CandidatePoscarWriter
 from adsorption_support.provenance import file_identity, generation_provenance
-from adsorption_support.runtime_budget import current_budget, resource_limited, peak_rss_bytes
+from adsorption_support.runtime_budget import current_budget, resource_limited, peak_rss_bytes, FitBudgetExceeded
 from adsorption_support.surface_input import inspect_surface, preflight_text, read_surface_structure
 
 
@@ -176,6 +177,10 @@ def generate_periodic(poscar, adsorbate, output, *, sampling, site_types, repeat
     if sampling.distance_policy == "auto":
         scientific_version = CONTACT_DISTANCE_DEFAULTS_VERSION
     adaptive = sampling.search_strategy == "adaptive"
+    training_production = bool(backend is not None and backend.research_goal == "training_data"
+                               and sampling.training_perturbations)
+    if backend is not None and backend.research_goal == "training_data" and sampling.energy_prune:
+        raise ValueError("训练构型生产不使用未经验证的孤立分子能量剪枝；请关闭 energy_prune。")
     if adaptive:
         scientific_version = _adaptive_version(sampling)
 
@@ -306,7 +311,8 @@ def generate_periodic(poscar, adsorbate, output, *, sampling, site_types, repeat
         "evaluated": 0, "verified": 0, "total_iterations": 0, "skipped_by_reason": {}}
     sampling._distance_search_diagnostics = distance_search_diagnostics
     sampling._cancel_event = cancel_event
-    work = {"version": "generation-work-counters-1",
+    work = {"version": "generation-work-counters-2", "fit_evaluation_budget": sampling.fit_evaluation_budget,
+            "fit_evaluations": 0, "status": "running",
             "scope": "pair_triple_torsion_fits_and_free_clearance_cancellation;not_all_single_contact_solves"}
     sampling._generation_work = work
     preparation_start, preparation_cpu = time.perf_counter(), time.process_time()
@@ -356,6 +362,8 @@ def generate_periodic(poscar, adsorbate, output, *, sampling, site_types, repeat
     frontier = LocalSearchFrontier(max_depth=sampling.local_max_depth) if sampling.local_refinement and sampling.local_search_policy == "multiscale" else None
     local_queues, yield_visits = {}, Counter()
     local_draws = 0
+    training_queues = OrderedDict()
+    training_draws = 0
     approximate = (ContactEquivalence(slab, molecule, sampling.similarity_tol, approximate=True)
                    if sampling.similarity_tol > 0 else None)
     elements = list(dict.fromkeys([site.specie.symbol for site in slab] + symbols))
@@ -386,6 +394,7 @@ def generate_periodic(poscar, adsorbate, output, *, sampling, site_types, repeat
     with ExitStack() as cleanup, ledger_path.open("w", encoding="utf-8") as ledger:
         if frontier is not None:
             cleanup.callback(frontier.close)
+        cleanup.callback(lambda: [generator.close() for generator in training_queues.values()])
         for stream in streams:
             cleanup.callback(stream.get("close", lambda: None))
         while adaptive_sampler is not None or active:
@@ -408,7 +417,13 @@ def generate_periodic(poscar, adsorbate, output, *, sampling, site_types, repeat
                 continue
             try:
                 pose = None
-                if sampling.local_refinement and adaptive_sampler.last_phase == "yield":
+                if training_production and current["sampled"] % 2 == 1 and si in training_queues:
+                    pose = next(training_queues[si], None)
+                    if pose is None:
+                        training_queues.pop(si).close()
+                    else:
+                        training_draws += 1
+                if pose is None and sampling.local_refinement and adaptive_sampler.last_phase == "yield":
                     yield_visits[si] += 1
                     if yield_visits[si] % 2 == 1:
                         if frontier is not None:
@@ -420,6 +435,9 @@ def generate_periodic(poscar, adsorbate, output, *, sampling, site_types, repeat
                 if pose is None:
                     pose = next(streams[si]["generator"])
                 local_draws += bool(pose.get("local_proposal"))
+            except FitBudgetExceeded:
+                stats["status"] = "fit_budget_exhausted"
+                break
             except InterruptedError:
                 stats["status"] = "cancelled"
                 if adaptive_sampler is not None:
@@ -526,6 +544,9 @@ def generate_periodic(poscar, adsorbate, output, *, sampling, site_types, repeat
                     record["sampling_decision"] = adaptive_sampler.last_selection
                 if variant.get("local_proposal") is not None:
                     record["local_proposal"] = variant["local_proposal"]
+                if variant.get("training_proposal") is not None:
+                    record["training_proposal"] = variant["training_proposal"]
+                    record["internal_deformation"] = variant["internal_deformation"]
                 reason = variant["reason"]
                 filename = f"{label}_{site['site_type']}{site['site_index']:03d}_{cid:07d}.vasp"
                 match = None
@@ -572,6 +593,9 @@ def generate_periodic(poscar, adsorbate, output, *, sampling, site_types, repeat
                     stats["accepted"] += 1
                     stats["flagged"] += bool(flags)
                     stats["repaired"] += bool(variant.get("repair"))
+                    if (training_production and not variant.get("training_proposal")
+                            and si not in training_queues and len(training_queues) < 32):
+                        training_queues[si] = training_contact_poses(variant, cid, conformer, sampling.perturbation_scales)
                 memberships.append({"candidate_id": cid, "sampled_id": sampled_id,
                                     "file": filename if reason is None else "",
                                     "representative_file": match["file"] if match else (filename if reason is None else ""),
@@ -590,6 +614,8 @@ def generate_periodic(poscar, adsorbate, output, *, sampling, site_types, repeat
                 progress(stats["sampled"], planned, {**stats, "stage": stage})
     if stats["status"] == "running":
         stats["status"] = "completed" if files else "no_valid_candidates"
+    if work["status"] == "running":
+        work["status"] = "completed" if stats["status"] != "cancelled" else "cancelled"
     if distance_search_diagnostics["skipped_by_reason"]:
         skipped = sum(distance_search_diagnostics["skipped_by_reason"].values())
         say(f"初始距离检查：跳过 {skipped} 个无接触约束或未在搜索预算内通过净空复核的自由姿态；原因已记录。")
@@ -630,6 +656,11 @@ def generate_periodic(poscar, adsorbate, output, *, sampling, site_types, repeat
         "contact_distance_policy": policy_metadata(sampling.distance_policy),
         "distance_search_diagnostics": distance_search_diagnostics,
         "generation_work": work,
+        "training_production": {"version": TRAINING_PRODUCTION_VERSION, "enabled": training_production,
+            "sampled": training_draws, "scales": sampling.perturbation_scales,
+            "shares_raw_and_stratum_budget": True, "parent_queue_limit": 32,
+            "schedule": "alternate_global_and_nonrecursive_parent_children",
+            "scale_basis": "actual_contact_distance_or_covalent_radius;actual_bond_length;lever_arm"},
         "search_preparation": {"policy": "lazy-site-generators-1",
             "scope": "site_generators_lazy;stream_descriptors_and_site_metadata_eager;internal_fit_work_not_raw_budgeted",
             "site_generators_constructed": sum(s.get("preparation", {}).get("constructed", 0) for s in streams),

@@ -9,7 +9,7 @@ from .backend_config import BackendOptions, load_backend_config
 from .geometry import resolve_search_strategy
 
 
-PRESET_VERSION = "balanced-offline-3.9.2"
+PRESET_VERSION = "balanced-offline-3.9.3"
 STARTUP_NOTICE = (f"推荐基线：{PRESET_VERSION}。所有参数和流程开关都可以修改，并非固定不变；"
                   "加载或修改设置后，以开始前显示的实际步骤、预算与输出位置为准。")
 
@@ -22,7 +22,7 @@ def recommended_backend():
     installed = Path(__file__).resolve().parents[1] / ".backends/default-backend.json"
     if installed.is_file():
         return load_backend_config(installed).as_dict()
-    options = BackendOptions(model_mode="screen_relax").as_dict()
+    options = BackendOptions(model_mode="screen_relax", screening_strategy="geometry_ml", model_evaluation_budget=2000).as_dict()
     catkit = Path(__file__).resolve().parents[1] / ".backends/catkit"
     if catkit.is_dir():
         options["catkit_path"] = str(catkit)
@@ -48,8 +48,15 @@ def workflow_text(config):
         settings = BackendOptions.from_dict(backend)
         settings.validate_sampling(options)
         steps.insert(0, "联合位点 " + "+".join(settings.site_backends))
+        from .backend_config import SCREENING_STRATEGIES, TRAINING_OUTPUTS
+        steps.append(f"评价策略：{SCREENING_STRATEGIES[settings.screening_strategy]}，单点尝试上限 {settings.model_evaluation_budget}")
         if settings.research_goal == "training_data":
             steps.append("科研用途：势函数训练数据准备")
+            steps.append("受约束非平衡生产" if options.get("training_perturbations") else "参考构型生产（未启用非平衡扰动）")
+            steps.append("输出：" + TRAINING_OUTPUTS[settings.training_output])
+            if settings.training_output == "all":
+                steps.append("核验来源后全部输出，跳过模型和 SOAP")
+                return " → ".join(steps)
             if settings.postprocess:
                 steps.append("适用模型单点评价，保持原始坐标" if settings.models else "几何多样性选样（ML 未启用）")
                 steps.append(f"覆盖几何与可用能量/受力区域，VASP 单点标注上限 {settings.selection_budget}")
@@ -57,13 +64,16 @@ def workflow_text(config):
             else:
                 steps.append("自动选样未启用，保留几何候选供人工选择")
             return " → ".join(steps)
-        single_point = bool(settings.models) and settings.model_mode == "single_point"
-        staged = bool(settings.models) and settings.model_mode == "screen_relax"
+        if settings.screening_strategy == "geometry":
+            steps.append("按实际几何覆盖选样，不调用模型或 SOAP")
+            return " → ".join(steps)
+        single_point = bool(settings.models) and settings.effective_model_mode == "single_point"
+        staged = bool(settings.models) and settings.effective_model_mode == "screen_relax"
         if not single_point and not staged:
             steps.append(f"SOAP 多样性选样（推荐上限 {settings.selection_budget}）" if settings.postprocess else "SOAP/模型后处理：未启用")
         if settings.models:
             steps.append("按输入核对模型适用域（无匹配则几何选样）")
-            steps.append("全库单点初筛 → 不同组代表预优化 → 身份/接触审核 → 终点分组推荐" if staged else
+            steps.append(("预算内几何预选单点" if settings.screening_strategy == "geometry_ml" else "全库单点初筛") + " → 不同组代表预优化 → 身份/接触审核 → 终点分组推荐" if staged else
                          "ML 全库单点能量/力筛选（坐标不变）" if settings.model_mode == "single_point" else
                          f"本地模型预弛豫（总起点上限 {settings.relaxation_budget}，最多 {settings.relaxation.get('max_steps', 50)} 步）")
             if single_point:
@@ -91,14 +101,24 @@ def screening_plan_text(config):
     if options.research_goal == "training_data":
         if not options.postprocess:
             return "科研用途：训练数据准备；自动推荐已关闭，保留原始几何候选供人工选样。"
+        if options.training_output == "all":
+            return "科研用途：训练构型准备；核验来源后输出全部有效构型，跳过模型和 SOAP，不受推荐数量上限限制。"
         prediction = ("适用模型做单点能量和力评价，预测失败不自动排除有效几何。" if options.models else
                       "ML 未启用，仅按几何多样性选样，不计算模型能量或力。")
-        return ("科研用途：势函数训练数据准备；" + prediction +
+        from .backend_config import TRAINING_OUTPUTS, SCREENING_STRATEGIES
+        return (f"科研用途：势函数训练数据准备；输出 {TRAINING_OUTPUTS[options.training_output]}；"
+                f"评价策略 {SCREENING_STRATEGIES[options.screening_strategy]}；单点尝试上限 {options.model_evaluation_budget}；" + prediction +
                 f"保持原始坐标，不做模型预优化；覆盖几何与可用预测区域，最多推荐 {options.selection_budget} 个供 VASP 单点能量/力标注。"
                 "不用低能窗口或收敛要求筛除非平衡结构，完整候选库保留。")
     if not options.postprocess:
         return "筛选模式：几何生成；SOAP 推荐与 ML 预筛选均已关闭，结果需自行选样。"
     target = f"最终推荐上限 {options.selection_budget} 个／中间体；完整候选库保留用于追溯。"
+    if options.screening_strategy == "geometry":
+        return "筛选模式：纯几何，不调用势函数。" + target
+    if options.screening_strategy == "geometry_ml":
+        return (f"筛选模式：几何预选后 ML；几何池上限 {options.descriptor_budget}；"
+                f"主模型＋复核单点尝试总上限 {options.model_evaluation_budget}；独立几何探索，失败回退。"
+                f"预优化总起点上限 {options.relaxation_budget}，每起点最多 {options.relaxation.get('max_steps', 50)} 步。" + target)
     if not options.models:
         return "筛选模式：SOAP 几何多样性；ML 未启用，不计算模型能量或力。" + target
     names = "、".join(model.get("name") or model.get("kind", "未命名") for model in options.models)
@@ -131,7 +151,8 @@ def validate_runtime(config):
     options = BackendOptions.from_dict(backend)
     options.validate_sampling(config.get("options", {}))
     missing = []
-    if options.postprocess and importlib.util.find_spec("dscribe") is None:
+    needs_soap = options.screening_strategy != "geometry" and not (options.research_goal == "training_data" and options.training_output == "all")
+    if options.postprocess and needs_soap and importlib.util.find_spec("dscribe") is None:
         missing.append("SOAP 需要 DScribe：安装 requirements-backend.txt")
     if "catkit" in options.site_backends and not options.catkit_python:
         local = Path(options.catkit_path) if options.catkit_path else None

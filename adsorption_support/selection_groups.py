@@ -5,8 +5,9 @@ Every member is checked directly against its lowest-energy representative.
 """
 
 import math
-from collections import defaultdict, deque
+from collections import Counter, defaultdict, deque
 import hashlib
+import heapq
 import json
 
 import numpy as np
@@ -19,13 +20,14 @@ GROUPING_VERSION = "observed-pose-groups-1.1"
 DEFAULTS = {"soap_distance": .08, "height_angstrom": .35, "angle_degrees": 15.,
             "internal_angstrom": .15, "energy_window_eV": .5}
 
-TRAINING_SELECTION_VERSION = "training-coverage-1.0"
+TRAINING_SELECTION_VERSION = "training-coverage-1.1"
 
 
 def training_regions(candidates, bins=4):
     """Record actual numerical bin boundaries, including ties and absent predictions."""
     regions = {}
-    for key in ("energy_eV", "max_force_eV_per_angstrom"):
+    for key in ("energy_eV", "max_force_eV_per_angstrom", "adsorbate_max_force_eV_per_angstrom",
+                "interface_max_force_eV_per_angstrom"):
         values = [row[key] for row in candidates if row.get("status") == "evaluated"
                   and row.get(key) is not None and math.isfinite(row[key])]
         boundaries = (np.unique(np.quantile(values, np.arange(1, bins) / bins)).tolist()
@@ -51,6 +53,12 @@ def training_tags(candidates, bins=4, *, regions=None):
             tags[key] = (str(int(np.searchsorted(region["boundaries"], value, side="left")))
                          if tags["prediction"] == "evaluated" and value is not None and math.isfinite(value)
                          else "unknown")
+        environment = row.get("training_environment")
+        if environment:
+            for axis in ("surface_elements", "contact_graph", "pair_distance_regions", "deformation"):
+                tags[axis] = json.dumps(environment.get(axis), sort_keys=True)
+            tags["contact_distance_joint"] = json.dumps([environment.get("contact_graph"), environment.get("pair_distance_regions")])
+            tags["energy_adsorbate_force_joint"] = json.dumps([tags["energy_eV"], tags["adsorbate_max_force_eV_per_angstrom"]])
         result.append(tags)
     return result
 
@@ -70,7 +78,7 @@ def training_pool_ids(candidates, budget, *, cancel_event=None):
     # strata can consume a small pool. This is exploration, not uncertainty.
     axes = {name: i for i, name in enumerate(("prediction", "energy_eV", "max_force_eV_per_angstrom",
                                              "contact", "conformer", "pose"))}
-    active = deque(buckets[key] for key in sorted(buckets, key=lambda key: (axes[key[0]], key[1])))
+    active = deque(buckets[key] for key in sorted(buckets, key=lambda key: (axes.get(key[0], len(axes)), key)))
     chosen = set()
     while active and len(chosen) < min(budget, len(candidates)):
         if cancel_event is not None and cancel_event.is_set():
@@ -128,6 +136,119 @@ def training_plan(candidates, features, limit, *, cancel_event=None):
             "one_per_similarity_group": False, "coordinates_changed": False,
             "stop_reason": "selection_budget" if len(selected) == limit else "candidate_pool_exhausted",
             "scientific_training_value_measured": False}
+
+
+def search_plan(candidates, features, limit, exploration_fraction, *, exploration_ids=(), model_winner_ids=(), **kwargs):
+    """Energy groups plus an independent geometry channel with no energy window.
+
+    Unknown predictions remain eligible for exploration. This is a bounded
+    selection policy, never proof that unselected initial states are unstable.
+    """
+    good = [i for i, row in enumerate(candidates) if row.get("status") == "evaluated"]
+    if len(good) == len(candidates) and not exploration_ids:
+        return grouped_plan(candidates, features, limit, exploration_fraction, **kwargs)
+    cancel = kwargs.get("cancel_event")
+    if not good:
+        plan = training_plan(candidates, features, limit, cancel_event=cancel)
+        plan.update(version="geometry-fallback-selection-1", policy="geometry_diversity_predictions_unknown")
+        for detail in plan["selection_details"].values():
+            detail.update(research_goal="structure_search", vasp_task="geometry_optimization")
+        return plan
+    exploration = [i for i, row in enumerate(candidates) if row["candidate_id"] in exploration_ids]
+    exploration.sort(key=lambda i: (candidates[i]["candidate_id"] not in model_winner_ids, candidates[i]["candidate_id"]))
+    slots = min(len(exploration), max(1, math.ceil(limit * exploration_fraction))) if exploration_fraction else 0
+    base = grouped_plan([candidates[i] for i in good], [features[i] for i in good], max(1, limit-slots), 0., **kwargs)
+    selected = [good[i] for i in base["indices"]]
+    details = {good[i]: value for i, value in base["selection_details"].items()}
+    reasons = {good[i]: value for i, value in base["reasons"].items()}
+    for i in exploration:
+        if len(selected) >= limit:
+            break
+        if i not in selected:
+            selected.append(i)
+            reasons[i] = "independent_geometry_exploration"
+            details[i] = {"selection_explanation": "独立几何探索通道；不受主模型初始能量窗口限制。",
+                          "selection_policy": "independent-exploration-1"}
+    return {**base, "indices": selected, "reasons": reasons, "selection_details": details,
+            "exploration_candidate_ids": [candidates[i]["candidate_id"] for i in exploration],
+            "unfilled_slots": limit-len(selected), "initial_energy_is_not_relaxed_energy": True}
+
+
+def geometry_plan(candidates, limit, research_goal, *, cancel_event=None):
+    """Dependency-free observed-geometry coverage, explicitly not a SOAP result."""
+    tags = training_tags([{**row, "status": "not_evaluated"} for row in candidates])
+    selected, covered, reasons, details = [], set(), {}, {}
+    tagsets = [set(row.items()) for row in tags]
+    buckets = defaultdict(list)
+    for i, values in enumerate(tagsets):
+        for value in values:
+            buckets[value].append(i)
+    gains = [len(values) for values in tagsets]
+    queue = [(-gain, int(candidates[i]["candidate_id"]), i) for i, gain in enumerate(gains)]
+    heapq.heapify(queue)
+    available = set(range(len(candidates)))
+    while available and len(selected) < limit:
+        if cancel_event is not None and cancel_event.is_set():
+            raise InterruptedError("几何覆盖选样已取消。")
+        while queue:
+            negative_gain, _, i = heapq.heappop(queue)
+            if i in available and -negative_gain == gains[i]:
+                break
+        added = dict(sorted(tagsets[i] - covered))
+        selected.append(i)
+        available.remove(i)
+        newly_covered = tagsets[i] - covered
+        covered.update(tagsets[i])
+        for value in newly_covered:
+            for number, j in enumerate(buckets.pop(value, [])):
+                if cancel_event is not None and number % 256 == 0 and cancel_event.is_set():
+                    raise InterruptedError("几何覆盖索引更新已取消。")
+                if j in available:
+                    gains[j] -= 1
+                    heapq.heappush(queue, (-gains[j], int(candidates[j]["candidate_id"]), j))
+        reasons[i] = "geometry_only_coverage"
+        details[i] = {"selection_explanation": "按接触、局部环境、姿态与构象覆盖选择；没有可用模型能量排名。",
+                      "research_goal": research_goal, "coverage_added": added,
+                      "selection_policy": "observed-geometry-coverage-1",
+                      "vasp_task": "single_point_energy_forces" if research_goal == "training_data" else "geometry_optimization"}
+    return {"version": "observed-geometry-coverage-1", "indices": selected, "reasons": reasons,
+            "selection_details": details, "groups": [], "group_count": 0,
+            "energy_window_applied": False, "stop_reason": "selection_budget" if available else "candidate_pool_exhausted",
+            "descriptor": "none;observed_geometry_categories_not_SOAP", "unfilled_slots": max(0, limit-len(selected))}
+
+
+def training_environment(row, symbols, slab):
+    """Actual atom roles and relative distances; a few joint labels, no product grid."""
+    points = np.asarray(row["coords"])
+    graph, regions, elements = [], [], set()
+    from ase.data import atomic_numbers, covalent_radii
+    for edge in row.get("expected_contacts", []):
+        i, j = int(edge["molecule_index"]), int(edge["surface_index"])
+        molecule_element, surface_element = symbols[i], str(slab[j].specie)
+        distance = float(np.linalg.norm(points[i] - slab[j].coords - np.asarray(edge["image"]) @ slab.lattice.matrix))
+        radii = covalent_radii[atomic_numbers[molecule_element]] + covalent_radii[atomic_numbers[surface_element]]
+        graph.append([i, molecule_element, surface_element, edge.get("contact_class", "contact")])
+        regions.append([molecule_element, surface_element, int(distance / radii / .15)])
+        elements.add(surface_element)
+    # Include the actual local surface neighborhood, rather than site names.
+    distances = slab.lattice.get_all_distances(slab.frac_coords, slab.lattice.get_fractional_coords(points))
+    composition = Counter()
+    for i, site in enumerate(slab):
+        if distances[i].min() <= 4.:
+            elements.add(str(site.specie))
+            composition[str(site.specie)] += 1
+    molecule_radii = np.array([covalent_radii[atomic_numbers[symbol]] for symbol in symbols])
+    surface_radii = np.array([covalent_radii[atomic_numbers[str(site.specie)]] for site in slab])
+    actual = np.where(distances.T / (molecule_radii[:, None] + surface_radii[None, :]) <= 1.5)
+    actual_graph = sorted([int(i), symbols[i], str(slab[j].specie)] for i, j in zip(*actual, strict=True))
+    deformation = row.get("internal_deformation", {})
+    return {"surface_elements": {symbol: composition.get(symbol, 0) for symbol in sorted(elements)},
+            "contact_graph": actual_graph, "declared_contact_graph": sorted(graph),
+            "pair_distance_regions": sorted(regions),
+            "deformation": deformation.get("motion", "reference_or_contact_fit"),
+            "max_bond_length_change_A": deformation.get("max_bond_length_change_A"),
+            "distance_region_width_radius_ratio": .15, "surface_neighbor_cutoff_A": 4.,
+            "actual_contact_radius_ratio": 1.5, "contact_graph_is_geometric_not_bond_order": True}
 
 
 def pose_summary(coords, slab, symbols, side="top"):

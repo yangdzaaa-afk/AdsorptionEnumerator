@@ -30,14 +30,16 @@ from typing import Callable
 
 from .result_selection import (
     export_selected, load_browser_state, load_run, safe_candidate_path,
-    save_browser_state,
+    save_browser_state, export_preview,
 )
 from .task_store import TaskStore, atomic_json, cli_command, compare_settings
-from .result_catalog import VIEWS, screening_summary, view_rows
+from .result_catalog import VIEWS, CATEGORIES, in_category, decoded, screening_summary, view_rows
 from .workflow import screening_plan_text, workflow_text
 from .contact_distances import POLICIES as DISTANCE_POLICIES, prior_text, resolve_distance_policy
 from .geometry import (SEARCH_STRATEGIES, NOVELTY_POLICIES, NOVELTY_ARCHIVES, LOCAL_SEARCH_POLICIES,
                        SamplingOptions, resolve_search_strategy)
+from .backend_config import SCREENING_STRATEGIES, TRAINING_OUTPUTS
+from .result_labels import label as status_label
 
 
 def make_embedded_preview(parent, **callbacks):
@@ -105,6 +107,7 @@ CHOICE_FIELDS = {"pipeline": PIPELINES, "surface_side": SURFACE_SIDES, "geometry
                 "chemistry_policy": CHEMISTRY_POLICIES, "distance_policy": DISTANCE_POLICIES,
                 "search_strategy": SEARCH_STRATEGIES, "novelty_policy": NOVELTY_POLICIES,
                 "novelty_archive": NOVELTY_ARCHIVES, "local_search_policy": LOCAL_SEARCH_POLICIES}
+CHOICE_FIELDS.update(screening_strategy=SCREENING_STRATEGIES, training_output=TRAINING_OUTPUTS)
 
 
 def _experiment_settings(values):
@@ -351,6 +354,12 @@ def parse_settings(values: dict) -> dict:
     options["joint_torsions"] = bool(values.get("joint_torsions", False))
     options["experimental_multidentate"] = False
     options["torsion_max_evaluations"] = int(values.get("torsion_max_evaluations", 80))
+    options["training_perturbations"] = bool(values.get("training_perturbations", False))
+    raw_limit = values.get("fit_evaluation_budget")
+    options["fit_evaluation_budget"] = int(raw_limit) if raw_limit is not None and str(raw_limit).strip() else None
+    raw_scales = values.get("perturbation_scales")
+    if raw_scales:
+        options["perturbation_scales"] = json.loads(raw_scales) if isinstance(raw_scales, str) else raw_scales
     options["local_refinement"] = bool(values.get("local_refinement", False))
     raw_depth = values.get("local_max_depth", DEFAULTS["local_max_depth"])
     depth = _numbers(raw_depth, "local_max_depth", "局部最大代数", integer=True)
@@ -377,6 +386,8 @@ def _display(value) -> str:
         return ""
     if isinstance(value, (list, tuple)):
         return ",".join(str(item) for item in value)
+    if isinstance(value, dict):
+        return json.dumps(value, ensure_ascii=False)
     return str(value)
 
 
@@ -573,6 +584,7 @@ class AdsorptionApp:
         self.backend_status_text = tk.StringVar(root, value="")
         self.element_filter = tk.StringVar(root, value="")
         self.flag_filter = tk.StringVar(root, value="全部")
+        self.category_filter = tk.StringVar(root, value="全部类别")
         self.export_layout = tk.StringVar(root, value="独立目录 / POSCAR")
         self.selection_text = tk.StringVar(root, value="已勾选 0 个")
         self._entries = {}
@@ -1019,6 +1031,7 @@ class AdsorptionApp:
         ttk.Button(reference, text="固定当前为参考", command=self.pin_reference).pack(side="left")
         ttk.Button(reference, text="清除参考", command=lambda: self.pin_reference(clear=True)).pack(side="left", padx=5)
         ttk.Button(reference, text="同视角对照", command=self.show_reference).pack(side="left")
+        ttk.Button(reference, text="以父构型为参考", command=self.pin_parent).pack(side="left", padx=5)
         ttk.Label(comparison, textvariable=self.compare_text, wraplength=450).grid(row=1, column=0, sticky="ew", pady=(3, 0))
         table_frame.columnconfigure(0, weight=1)
         table_frame.rowconfigure(1, weight=1)
@@ -1059,6 +1072,10 @@ class AdsorptionApp:
         flag_combo.grid(row=4, column=1, sticky="ew", pady=(4, 0))
         flag_combo.bind("<<ComboboxSelected>>", lambda _event: self._filter_changed())
         ttk.Button(filters, text="清除筛选", command=self.clear_filters).grid(row=5, column=0, columnspan=2, sticky="w", pady=(4, 0))
+        ttk.Label(filters, text="构型类别").grid(row=6, column=0, sticky="w")
+        self.category_combo = ttk.Combobox(filters, textvariable=self.category_filter, values=list(CATEGORIES.values()), state="readonly")
+        self.category_combo.grid(row=6, column=1, sticky="ew", pady=(4, 0))
+        self.category_combo.bind("<<ComboboxSelected>>", lambda _event: self._filter_changed())
         def scroll_filters(event):
             steps = -1 if getattr(event, "num", None) == 4 or getattr(event, "delta", 0) > 0 else 1
             filter_canvas.yview_scroll(steps, "units")
@@ -1135,6 +1152,7 @@ class AdsorptionApp:
         selection_actions.grid(row=1, column=0, columnspan=3, sticky="ew", pady=(5, 0))
         self.export_selected_button = ttk.Button(selection_actions, text="导出勾选的 POSCAR…", command=self.export_checked, state="disabled")
         self.export_selected_button.pack(side="right")
+        ttk.Button(selection_actions, text="导出预览", command=self.preview_export).pack(side="right", padx=5)
         self.retry_excel_button = ttk.Button(selection_actions, text="重试 Excel 导出", command=self.retry_excel, state="disabled")
         ttk.Combobox(selection_actions, textvariable=self.export_layout,
                      values=("集中 .vasp 文件", "独立目录 / POSCAR"), state="readonly", width=20).pack(side="left")
@@ -1717,10 +1735,10 @@ class AdsorptionApp:
             try:
                 value = json.loads(Path(path).read_text(encoding="utf-8"))
                 loaded = value.get("settings", value)
-                from .workflow_controls import restored_goal
+                from .workflow_controls import restored_goal, restored_production
                 self._apply_settings({**loaded, "distance_policy": resolve_distance_policy(loaded, historical=True),
                                       "search_strategy": resolve_search_strategy(loaded), "research_goal": restored_goal(loaded),
-                                      **_experiment_settings(loaded)})
+                                      **_experiment_settings(loaded), **restored_production(loaded)})
                 self.status.set(f"已载入设置：{Path(path).name}；当前结果仍属于上一轮，可比较改动后重新生成。" if self.result
                                 else f"已载入设置：{Path(path).name}；请核对基底与分子身份。")
             except (OSError, ValueError, AttributeError, TypeError) as error:
@@ -2203,6 +2221,28 @@ class AdsorptionApp:
         if self._closing:
             self._maybe_finish_close()
 
+    def preview_export(self):
+        if not self.result or self.running or self._selection_busy:
+            return
+        rows = [row for row in self._result_rows if str(row["file"]) in self._checked_files]
+        try:
+            preview = export_preview(self.result["output"], rows)
+        except (OSError, ValueError) as error:
+            self.status.set(str(error))
+            return
+        window = tk.Toplevel(self.root)
+        window.title("POSCAR 导出预览")
+        window.geometry("720x420")
+        ttk.Label(window, text=f"共 {preview['count']} 个结构；非平衡扰动 {preview['non_equilibrium_count']} 个；源文件合计 {preview['source_bytes']/1024:.1f} KiB。\n已核对源文件与已记录的散列；导出时再次核验。", padding=10).pack(fill="x")
+        listing = ttk.Treeview(window, columns=("id", "file", "state"), show="headings", height=12)
+        for key, title in (("id", "构型编号"), ("file", "源文件（预览前100项）"), ("state", "结构状态")):
+            listing.heading(key, text=title)
+            listing.column(key, width=100 if key != "file" else 420)
+        for row in preview["candidates"][:100]:
+            listing.insert("", "end", values=(row["candidate_id"], row["source_file"], status_label(row["structure_state"])))
+        listing.pack(fill="both", expand=True, padx=10)
+        ttk.Button(window, text="关闭预览", command=window.destroy).pack(pady=8)
+
     def export_checked(self):
         if not self.result or self.running or self._selection_busy:
             return
@@ -2302,6 +2342,7 @@ class AdsorptionApp:
                                environment_filter=self.environment_filter.get(),
                                side_filter=self.side_filter.get(), element_filter=self.element_filter.get(),
                                flag_filter=self.flag_filter.get(), notes=self._notes,
+                               category_filter=self.category_filter.get(),
                                result_view=next((key for key, label in VIEWS.items() if label == self.result_view.get()), "all"),
                                refinement_filter=None if self.refinement_filter.get() == "所有轮次" else self.refinement_filter.get(),
                                preview_state=self.embedded_preview.get_state(),
@@ -2623,6 +2664,7 @@ class AdsorptionApp:
                 variable.set(state[field])
         for variable, field in ((self.side_filter, "side_filter"), (self.element_filter, "element_filter"), (self.flag_filter, "flag_filter")):
             variable.set(state.get(field, "" if field == "element_filter" else "全部"))
+        self.category_filter.set(state.get("category_filter", "全部类别"))
         stats = result.get("stats") or {}
         self._update_progress(stats.get("attempted", 0), stats.get("estimated_total", 0), stats)
         cancelled = cancelled or stats.get("status") == "cancelled"
@@ -2630,6 +2672,9 @@ class AdsorptionApp:
         if cancelled:
             self.status.set(f"已取消，保留 {count:,} 个构型。")
             self.progress_text.set(f"已取消 · 保留 {count:,} 个构型")
+        elif stats.get("status") == "fit_budget_exhausted":
+            self.status.set(f"内部拟合预算已用完；保留 {count:,} 个有效构型，可浏览、导出或调整预算重跑。")
+            self.progress_text.set(f"内部拟合预算用尽 · 保留 {count:,} 个构型")
         elif stats.get("status") == "no_valid_candidates":
             reasons = [(label, int(stats.get(key, 0))) for key, label in STAT_LABELS
                        if key in {"collision", "periodic_collision", "below_surface", "outside_cell", "invalid"}
@@ -2710,6 +2755,8 @@ class AdsorptionApp:
         restored = {**DEFAULTS, **recorded}
         from .workflow_controls import restored_goal
         restored["research_goal"] = restored_goal(recorded)
+        from .workflow_controls import restored_production
+        restored.update(restored_production(recorded))
         if "backend" not in recorded and "backend_enabled" not in recorded:
             restored["backend"] = None
         options = recorded.get("options")
@@ -2918,6 +2965,7 @@ class AdsorptionApp:
                    None if refinement == "所有轮次" else refinement, (self.result or {}).get("active_refinement"))}
         return [index for index, row in enumerate(self._result_rows)
                    if row.get("file") in allowed
+                   and in_category(row, self.category_filter.get() if hasattr(self, "category_filter") else "all")
                    and (self.mode_filter.get() == "全部" or str(row.get("binding_mode", "") or "未标记") == self.mode_filter.get())
                    and (self.environment_filter.get() == "全部" or (_compact(row.get("local_environment", "")) or "未标记") == self.environment_filter.get())
                    and (self.side_filter.get() == "全部" or row.get("surface_side") == self.side_filter.get())
@@ -2928,6 +2976,7 @@ class AdsorptionApp:
                         self.flag_filter.get() in _compact(_flags(row)))]
 
     def clear_filters(self):
+        self.category_filter.set("全部类别")
         for variable in (self.mode_filter, self.environment_filter, self.side_filter, self.flag_filter):
             variable.set("全部")
         self.element_filter.set("")
@@ -3164,6 +3213,22 @@ class AdsorptionApp:
 
     def pin_reference(self, *, clear=False):
         self._reference_index = None if clear else self._current_index
+        self._update_comparison()
+        self._queue_browser_save()
+
+    def pin_parent(self):
+        if self._current_index is None:
+            return
+        current = self._result_rows[self._current_index]
+        proposal = decoded(current.get("training_proposal"), {}) or decoded(current.get("local_proposal"), {})
+        cid = str(proposal.get("parent_candidate_id", current.get("candidate_id")))
+        index = next((i for i, row in enumerate(self._result_rows) if i != self._current_index and
+            (row.get("structure_id") == current.get("parent_structure_id") or
+             row.get("structure_state", "original") == "original" and str(row.get("candidate_id")) == cid)), None)
+        if index is None:
+            self.status.set("当前构型没有可用的父构型记录。")
+            return
+        self._reference_index = index
         self._update_comparison()
         self._queue_browser_save()
 

@@ -202,7 +202,7 @@ def cli_argv(settings, *, script=None, python=None):
               "similarity_tol", "collision_scale", "max_candidates", "pipeline", "search_strategy", "novelty_policy",
               "novelty_archive", "local_search_policy", "local_max_depth", "free_orientations",
               "off_symmetry", "max_denticity", "budget_per_stratum", "surface_side", "geometry_mode", "distance_policy",
-              "molecular_charge", "molecular_multiplicity", "surface_region_rule", "chemistry_policy", "torsion_max_evaluations", "workflow_preset")
+              "molecular_charge", "molecular_multiplicity", "surface_region_rule", "chemistry_policy", "torsion_max_evaluations", "workflow_preset", "fit_evaluation_budget")
     mappings.update((key, "--" + key.replace("_", "-")) for key in scalar)
     for key, flag in mappings.items():
         value = values.get(key)
@@ -214,10 +214,16 @@ def cli_argv(settings, *, script=None, python=None):
         if value:
             argv.append("--" + key.replace("_", "-"))
             argv.extend(str(item) for item in _list(value))
+    if values.get("perturbation_scales") is not None:
+        scales = values["perturbation_scales"]
+        if isinstance(scales, str):
+            scales = json.loads(scales)
+        argv.extend(("--perturbation-scales", json.dumps(scales)))
     for key, flag, default in (("offline", "--offline", False), ("site_symmetry", "--site-symmetry", False),
                                ("energy_prune", "--energy-prune", False),
                                ("joint_torsions", "--joint-torsions", False),
                                ("local_refinement", "--local-refinement", False),
+                               ("training_perturbations", "--training-perturbations", False),
                                ("experimental_multidentate", "--experimental-multidentate", False)):
         if values.get(key, default):
             argv.append(flag)

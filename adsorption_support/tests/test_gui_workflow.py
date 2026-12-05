@@ -28,7 +28,7 @@ def test_research_goal_controls_restore_search_preferences_and_replay_cli(ui_roo
                                      "model_mode": "screen_relax", "descriptor_budget": 20, "relaxation_budget": 10}})
     assert app.collect_config()["backend"]["research_goal"] == "training_data"
     assert all(str(w.cget("state")) == "disabled" for w in app._search_workflow_widgets)
-    assert str(app._entries["secondary_enabled"].cget("state")) == "disabled"
+    assert str(app._entries["secondary_enabled"].cget("state")) == "normal"
     app.values["research_goal"].set("structure_search")
     assert app.collect_config()["backend"]["model_mode"] == "screen_relax"
     assert all(str(w.cget("state")) == "normal" for w in app._search_workflow_widgets)

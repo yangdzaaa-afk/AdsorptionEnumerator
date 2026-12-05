@@ -173,7 +173,7 @@ def test_workflow_notice_changes_only_for_explicit_adaptive_and_baseline_is_unch
     assert workflow_text({}) == stable
     assert workflow_text({"options": {"search_strategy": "stratified"}}) == stable
     assert workflow_text({"options": {"search_strategy": "adaptive"}}) == stable + " → 渐进预算＋参考姿态/Sobol取向（实验）；不代表低能收敛"
-    assert PRESET_VERSION == "balanced-offline-3.9.2"
+    assert PRESET_VERSION == "balanced-offline-3.9.3"
     config = recommended_settings({"backend": None})
     assert config["options"]["search_strategy"] == "stratified"
     assert recommended_settings({"options": {"search_strategy": "adaptive"}, "backend": None})["options"]["search_strategy"] == "adaptive"

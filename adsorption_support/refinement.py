@@ -110,6 +110,9 @@ def _write_pose(root, name, slab, symbols, candidate, order):
 def refine_result(run, options=None, *, cancel_event=None, log=None, calculator_factory=None):
     from .model_routing import attach_routing, route_options
     settings = options if isinstance(options, BackendOptions) else BackendOptions.from_dict(options)
+    if settings.screening_strategy == "geometry" or (settings.research_goal == "training_data" and settings.training_output == "all"):
+        from dataclasses import replace
+        settings = replace(settings, models=())
     routed, report = route_options(run, settings, injected=calculator_factory is not None, log=log)
     result = _refine_result(run, routed, cancel_event=cancel_event, log=log, calculator_factory=calculator_factory,
                             routing=report)
@@ -124,11 +127,11 @@ def _refine_result(run, options=None, *, cancel_event=None, log=None, calculator
     Each invocation creates a new refinement directory, preserving old runs.
     """
     settings = options if isinstance(options, BackendOptions) else BackendOptions.from_dict(options)
-    if settings.research_goal == "training_data":
+    if settings.research_goal == "training_data" or settings.screening_strategy == "geometry":
         from .single_point import screen_single_points
         return screen_single_points(run, settings, cancel_event=cancel_event, log=log,
                                     calculator_factory=calculator_factory)
-    if settings.models and settings.model_mode == "screen_relax":
+    if settings.models and settings.effective_model_mode == "screen_relax":
         from .staged_screening import screen_relax
         return screen_relax(run, settings, cancel_event=cancel_event, log=log,
                             calculator_factory=calculator_factory)
@@ -326,6 +329,7 @@ def _refine_result(run, options=None, *, cancel_event=None, log=None, calculator
                         identity_events = {e["event"] for e in relaxed["events"]} & {"internal_dissociation", "hydrogen_transfer", "desorption_trend"}
                         item["identity_events"] = sorted(identity_events)
                         item["file"] = _write_pose(directory, f"structures/{initial['candidate_id']}", slab, symbols, endpoint, order)
+                        item["sha256"] = hashlib.sha256((directory / item["file"]).read_bytes()).hexdigest()
                         if endpoint["endpoint_geometry_reason"] is None and not identity_events:
                             endpoints.append(endpoint)
                             energies.append(item["energy_eV"])

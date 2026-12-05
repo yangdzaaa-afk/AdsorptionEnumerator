@@ -241,6 +241,33 @@ def _table_value(value):
     return value
 
 
+def export_preview(output, selected_rows):
+    """Read-only source audit and size/category preview; creates no directories."""
+    from .result_catalog import in_category
+    root, rows, seen = _root(output), [], set()
+    for row in selected_rows:
+        path = safe_candidate_path(root, row.get("file", ""))
+        if path in seen:
+            continue
+        seen.add(path)
+        data = path.read_bytes()
+        digest = hashlib.sha256(data).hexdigest()
+        expected = row.get("content_sha256") or row.get("sha256")
+        if not expected and row.get("structure_state") != "pre_relaxed":
+            expected = row.get("source_file_sha256")
+        if expected and digest != expected:
+            raise ValueError(f"候选源结构散列已改变：{path.name}；请重新核对构型。")
+        rows.append({"candidate_id": row.get("candidate_id"), "source_file": path.relative_to(root).as_posix(),
+                     "source_sha256": digest, "previous_digest_verified": bool(expected), "bytes": len(data),
+                     "structure_state": row.get("structure_state", "original"),
+                     "research_goal": row.get("research_goal", "structure_search"),
+                     "non_equilibrium": in_category(row, "non_equilibrium")})
+    return {"count": len(rows), "source_bytes": sum(row["bytes"] for row in rows),
+            "unregistered_digest_count": sum(not row["previous_digest_verified"] for row in rows),
+            "non_equilibrium_count": sum(row["non_equilibrium"] for row in rows),
+            "candidates": rows, "read_only": True}
+
+
 def export_selected(output, selected_rows, destination, *, layout="flat") -> dict:
     """Export periodic-equivalent centred POSCARs with source and output hashes.
 
@@ -250,6 +277,9 @@ def export_selected(output, selected_rows, destination, *, layout="flat") -> dic
     """
     if layout not in {"flat", "directories"}:
         raise ValueError("导出布局必须为 flat 或 directories。")
+    selected_rows = list(selected_rows)
+    preview = export_preview(output, selected_rows)
+    checked_hashes = {row["source_file"]: row["source_sha256"] for row in preview["candidates"]}
     root = _root(output)
     source_metadata = root / "metadata.json"
     metadata = json.loads(source_metadata.read_text(encoding="utf-8")) if source_metadata.is_file() else {}
@@ -286,6 +316,8 @@ def export_selected(output, selected_rows, destination, *, layout="flat") -> dic
                 name = (directory.relative_to(exported) / "POSCAR").as_posix()
             target = exported / name
             source_digest = hashlib.sha256(source.read_bytes()).hexdigest()
+            if source_digest != checked_hashes[source.relative_to(root).as_posix()]:
+                raise OSError(f"候选文件在导出预检后发生变化：{source.name}")
             representation = None
             if center:
                 from .cell_representation import write_centered

@@ -9,6 +9,8 @@ from pathlib import Path
 
 
 RESEARCH_GOALS = {"structure_search": "较优吸附构型搜索", "training_data": "势函数训练数据准备"}
+SCREENING_STRATEGIES = {"geometry": "纯几何", "geometry_ml": "几何预选后 ML", "full_ml": "全库 ML"}
+TRAINING_OUTPUTS = {"all": "全部有效构型", "representative": "代表性选样", "custom": "自定义数量"}
 
 
 @dataclass
@@ -28,6 +30,9 @@ class BackendOptions:
     postprocess: bool = True
     model_mode: str = "relax"
     research_goal: str = "structure_search"
+    screening_strategy: str = "full_ml"
+    model_evaluation_budget: int | None = None
+    training_output: str = "representative"
     admission: dict = field(default_factory=lambda: {
         "contact_mode": "near_surface", "anchor_elements": [], "contact_radius_ratio": 1.5,
         "fixed_tolerance_angstrom": .002, "surface_motion_angstrom": 1.})
@@ -38,6 +43,13 @@ class BackendOptions:
     @classmethod
     def from_dict(cls, value=None):
         result = cls(**dict(value or {}))
+        if not isinstance(result.screening_strategy, str) or result.screening_strategy not in SCREENING_STRATEGIES:
+            raise ValueError("screening_strategy 必须为 geometry / geometry_ml / full_ml。")
+        if not isinstance(result.training_output, str) or result.training_output not in TRAINING_OUTPUTS:
+            raise ValueError("training_output 必须为 all / representative / custom。")
+        limit = result.model_evaluation_budget
+        if limit is not None and (isinstance(limit, bool) or not isinstance(limit, int) or limit < 0):
+            raise ValueError("model_evaluation_budget 必须为非负整数或留空。")
         if not isinstance(result.research_goal, str) or result.research_goal not in RESEARCH_GOALS:
             raise ValueError("research_goal 必须为 structure_search 或 training_data。")
         if result.model_mode not in {"single_point", "screen_relax", "relax"}:
@@ -81,7 +93,8 @@ class BackendOptions:
             setattr(result, name, int(number))
         if result.max_image_extent < 2:
             raise ValueError("max_image_extent 必须至少为 2。")
-        if result.descriptor_budget < max(result.selection_budget, result.relaxation_budget if result.effective_model_mode in {"relax", "screen_relax"} else 1):
+        flexible_output = result.research_goal == "training_data" and result.training_output in {"all", "custom"}
+        if not flexible_output and result.descriptor_budget < max(result.selection_budget, result.relaxation_budget if result.effective_model_mode in {"relax", "screen_relax"} else 1):
             raise ValueError("descriptor_budget 不能小于选样或预弛豫预算。")
         if isinstance(result.adaptive_rounds, bool) or int(result.adaptive_rounds) != result.adaptive_rounds or not 0 <= result.adaptive_rounds <= 3:
             raise ValueError("adaptive_rounds 必须为 0–3 的整数。")
@@ -178,7 +191,11 @@ class BackendOptions:
     @property
     def effective_model_mode(self):
         """The goal selects computation without overwriting the saved search preference."""
-        return "single_point" if self.research_goal == "training_data" else self.model_mode
+        if self.research_goal == "training_data" or self.screening_strategy == "geometry":
+            return "single_point"
+        if self.model_mode == "relax" and self.screening_strategy == "geometry_ml":
+            return "screen_relax"
+        return self.model_mode
 
     def validate_sampling(self, sampling):
         if self.research_goal == "training_data" and sampling.get("energy_prune"):

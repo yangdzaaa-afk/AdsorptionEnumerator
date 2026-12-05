@@ -136,7 +136,7 @@ def test_cancel_preserves_partial_score_ledger_and_originals(tmp_path):
     assert all(Path(path).is_file() for path in result['files'])
 
 
-def test_failed_model_scores_are_never_recommended(tmp_path):
+def test_failed_model_scores_return_explicit_geometry_fallback(tmp_path):
     result = geometric_run(tmp_path / 'source')
     @contextmanager
     def factory(config):
@@ -145,7 +145,8 @@ def test_failed_model_scores_are_never_recommended(tmp_path):
                 raise ValueError('intentional failure')
         yield Failing()
     record = refine_result(result['output'], options(), calculator_factory=factory)
-    assert record['status'] == 'failed' and not record['recommended']
+    assert record['status'] == 'completed_with_errors' and record['recommended']
+    assert all(row['primary_model_energy_eV'] is None and row['prediction_status'] == 'failed' for row in record['recommended'])
     assert record['counts']['model_single_point_failures'] == len(result['files'])
     assert record['counts']['model_energy_force_evaluations'] == 0
 

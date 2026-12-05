@@ -5,6 +5,16 @@ import re
 
 
 LABELS = {
+    "fit_budget_exhausted": "内部拟合预算用尽，已保留部分结果",
+    "model_evaluation_budget": "单点评价预算用尽，保留几何候选",
+    "outside_geometry_preselection": "几何预选池之外，预测未知",
+    "geometry_only": "纯几何，未调用模型",
+    "geometry_only_coverage": "按实际几何类别覆盖选样",
+    "independent_geometry_exploration": "独立几何探索，不受初态能量窗口限制",
+    "all_valid_training_geometries": "全部有效训练构型，未经能量筛除",
+    "training_proposal": "非平衡扰动来源", "internal_deformation": "分子内部形变",
+    "adsorbate_max_force_eV_per_angstrom": "吸附物最大原子力（eV/Å）",
+    "interface_max_force_eV_per_angstrom": "界面基底最大原子力（eV/Å）",
     "training_prediction_unknown": "保留预测未知的有效几何，供标注探索",
     "training_energy_force_coverage": "覆盖不同预测能量和受力区域",
     "training_geometry_coverage": "覆盖不同接触、姿态或内部构象",

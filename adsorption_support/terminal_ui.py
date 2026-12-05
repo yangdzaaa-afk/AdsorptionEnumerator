@@ -458,6 +458,18 @@ class TerminalApp:
             if backend["postprocess"]:
                 backend["selection_budget"] = self.number("每个中间体最终推荐上限", backend["selection_budget"])
                 backend["descriptor_budget"] = self.number("SOAP 候选池上限", backend["descriptor_budget"])
+                backend["screening_strategy"] = self.choice("评价策略：geometry 纯几何；geometry_ml 几何预选后 ML；full_ml 全库 ML",
+                    ("geometry", "geometry_ml", "full_ml"), backend.get("screening_strategy", "full_ml"))
+                raw_limit = self.ask("主模型＋复核单点尝试上限；- 不限", str(backend.get("model_evaluation_budget") if backend.get("model_evaluation_budget") is not None else "-"))
+                backend["model_evaluation_budget"] = None if raw_limit == "-" else int(raw_limit)
+                if backend["research_goal"] == "training_data":
+                    backend["training_output"] = self.choice("训练输出：all 全部有效；representative 代表性；custom 自定义数量（使用推荐上限）",
+                        ("all", "representative", "custom"), backend.get("training_output", "representative"))
+                    options = self.config["options"]
+                    options["training_perturbations"] = self.choice("生产受约束非平衡构型（共用起点预算）", ("y", "n"), "y" if options.get("training_perturbations") else "n") == "y"
+                    if options["training_perturbations"]:
+                        scales = options.get("perturbation_scales", SamplingOptions().perturbation_scales)
+                        options["perturbation_scales"] = json.loads(self.ask("无量纲扰动比例 JSON（contact/position/rotation/internal）", json.dumps(scales)))
             if backend.get("models") and backend["research_goal"] == "structure_search":
                 backend["model_mode"] = self.choice("模型模式：screen_relax 单点初筛＋代表预优化；single_point 仅单点；relax 旧预优化", ("screen_relax", "single_point", "relax"), backend.get("model_mode", "relax"))
                 if backend["model_mode"] in {"relax", "screen_relax"}:
@@ -469,6 +481,8 @@ class TerminalApp:
         options = self.config["options"]
         options["joint_torsions"] = self.choice("启用实验柔性扭转联合拟合", ("y", "n"),
                                                   "y" if options.get("joint_torsions") else "n") == "y"
+        raw_limit = self.ask("内部拟合残差调用总上限；- 不限", str(options.get("fit_evaluation_budget") if options.get("fit_evaluation_budget") is not None else "-"))
+        options["fit_evaluation_budget"] = None if raw_limit == "-" else int(raw_limit)
         self.config["options"] = asdict(SamplingOptions.from_dict(options))
         self.write("实际流程：" + workflow_text(self.config))
 

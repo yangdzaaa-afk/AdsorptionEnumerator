@@ -8,6 +8,7 @@ import numpy as np
 from scipy.optimize import least_squares
 from scipy.spatial.transform import Rotation
 from rdkit import Chem
+from .runtime_budget import count_fit_work
 
 
 def anchor_span_bound(coords, graph, first, second):
@@ -61,8 +62,7 @@ def fit_contact_torsions(coords, graph, contacts, slab, normal, *, max_evaluatio
             if diagnostics is not None:
                 diagnostics["torsion_cancel_checks_triggered"] = diagnostics.get("torsion_cancel_checks_triggered", 0) + 1
             raise InterruptedError("柔性接触拟合已取消。")
-        if diagnostics is not None:
-            diagnostics[key] = diagnostics.get(key, 0) + 1
+        count_fit_work(diagnostics, key)
     count("torsion_attempts")
     original = np.asarray(coords, dtype=float)
     if not groups or len(contacts) < 2:
@@ -110,3 +110,57 @@ def fit_contact_torsions(coords, graph, contacts, slab, normal, *, max_evaluatio
                       "change_degrees": float(np.rad2deg(angle)) if use_fit else 0.}
                      for angle, (first, second, moving) in zip(fit.x[6:], groups, strict=True)],
         "internal_energy_calculated": False}
+
+
+def internal_training_motions(coords, graph, anchors, fraction):
+    """Cut acyclic bonds; only move branches without a protected contact atom.
+
+    Stretch and bend use the actual bond length. Torsions use only the
+    non-conjugated heavy-atom rotors used by the contact fitter. Rings are
+    preserved and no force-field qualification is implied.
+    """
+    if graph is None or fraction <= 0:
+        return
+    points = np.asarray(coords, dtype=float)
+    protected = set(anchors)
+    rotors = {frozenset((i, j)) for i, j, _ in rotatable_groups(graph)}
+    for bond in graph.GetBonds():
+        if bond.IsInRing():
+            continue
+        first, second = bond.GetBeginAtomIdx(), bond.GetEndAtomIdx()
+        seen, queue = {second}, deque([second])
+        while queue:
+            i = queue.popleft()
+            for neighbor in graph.GetAtomWithIdx(i).GetNeighbors():
+                j = neighbor.GetIdx()
+                if {i, j} == {first, second} or j in seen:
+                    continue
+                seen.add(j)
+                queue.append(j)
+        if seen & protected:
+            other = set(range(len(points))) - seen
+            if other & protected:
+                continue
+            first, second, seen = second, first, other
+        moving = sorted(seen)
+        vector = points[second] - points[first]
+        length = float(np.linalg.norm(vector))
+        if length < 1e-8:
+            continue
+        axis = vector / length
+        perpendicular = np.cross(axis, np.eye(3)[np.argmin(np.abs(axis))])
+        perpendicular /= np.linalg.norm(perpendicular)
+        for sign in (1, -1):
+            yield {"kind": "bond_stretch", "moving_atoms": moving, "bond": [first, second],
+                   "translation_cartesian": (sign * fraction * vector).tolist(),
+                   "reference_bond_length_A": length, "fraction": sign * fraction}
+            if any(n.GetIdx() != second for n in graph.GetAtomWithIdx(first).GetNeighbors()):
+                yield {"kind": "bond_angle", "moving_atoms": moving, "bond": [first, second],
+                       "pivot_cartesian": points[first].tolist(),
+                       "rotation_vector_radians": (sign * fraction * perpendicular).tolist(),
+                       "reference_bond_length_A": length, "fraction": sign * fraction}
+            if frozenset((first, second)) in rotors:
+                yield {"kind": "torsion", "moving_atoms": moving, "bond": [first, second],
+                       "pivot_cartesian": points[first].tolist(),
+                       "rotation_vector_radians": (sign * fraction * axis).tolist(),
+                       "reference_bond_length_A": length, "fraction": sign * fraction}

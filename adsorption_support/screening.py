@@ -67,6 +67,8 @@ class ContactScreen:
         np.fill_diagonal(internal, np.inf)
         if np.any(internal < 1e-4):
             return "nuclear_coincidence", flags, metrics
+        if getattr(self.options, "training_perturbations", False) and np.any(internal / (radii[:, None] + radii[None, :]) < EXTREME_OVERLAP_RADIUS_FRACTION - 1e-8):
+            return "collision", flags, metrics
         expected = set()
         short_expected = False
         for edge in contacts:

@@ -649,6 +649,12 @@ def parser() -> argparse.ArgumentParser:
     p.add_argument("--joint-torsions", action="store_true", help="联合拟合可转单键与多锚点接触距离")
     p.add_argument("--experimental-multidentate", action="store_true", help="显式启用三锚点实验通道，含2+1分配")
     p.add_argument("--torsion-max-evaluations", type=int, default=80)
+    p.add_argument("--fit-evaluation-budget", type=int, help="独立的双齿/三齿/柔性拟合残差调用上限；0 禁用拟合")
+    p.add_argument("--training-perturbations", action="store_true", help="训练用途：同原始预算内生产可重放的受约束非平衡结构")
+    p.add_argument("--perturbation-scales", type=json.loads, help='无量纲扰动比例 JSON：contact、position、rotation、internal')
+    p.add_argument("--screening-strategy", choices=("geometry", "geometry_ml", "full_ml"))
+    p.add_argument("--model-evaluation-budget", type=int, help="主模型及复核模型共用的单点尝试上限，不含优化步")
+    p.add_argument("--training-output", choices=("all", "representative", "custom"))
     p.add_argument("--budget-per-stratum", type=int, default=24, help="每环境×结合模式×内部构象的有限起点预算")
     p.add_argument("--surface-side", choices=("top", "bottom", "both"), default="top")
     p.add_argument("--geometry-mode", choices=("slab", "manual"), default="slab",
@@ -685,6 +691,9 @@ def cli(argv: list[str] | None = None) -> int:
         return 3
     if result["stats"].get("status") == "cancelled":
         return 130
+    if result["stats"].get("status") == "fit_budget_exhausted":
+        print("内部拟合预算用尽；已生成的有效结构与进度记录保留。", file=sys.stderr)
+        return 5
     if result.get("backend", {}).get("status") == "cancelled":
         return 130
     if result.get("backend", {}).get("status") in {"failed", "completed_with_errors", "completed_with_model_skips"}:
@@ -718,7 +727,10 @@ def cli_settings(args):
                             "off_symmetry", "max_denticity", "budget_per_stratum", "surface_side", "geometry_mode",
                             "energy_prune", "molecular_charge", "molecular_multiplicity", "surface_region_indices",
                             "surface_region_rule", "binding_kinds", "required_anchor_indices", "joint_torsions",
-                            "experimental_multidentate", "torsion_max_evaluations", "workflow_preset")}}}
+                            "experimental_multidentate", "torsion_max_evaluations", "workflow_preset",
+                            "training_perturbations", "fit_evaluation_budget")}}}
+    if args.perturbation_scales is not None:
+        settings["options"]["perturbation_scales"] = args.perturbation_scales
     surface = terminal_surface_argument(args)
     if surface:
         settings["poscar"] = str(Path(surface).expanduser().resolve())
@@ -732,6 +744,10 @@ def cli_settings(args):
         from adsorption_support.backend_config import BackendOptions
         backend = settings.get("backend") or {"site_backends": ["native"]}
         settings["backend"] = BackendOptions.from_dict({**backend, "research_goal": args.research_goal}).as_dict()
+    overrides = {key: getattr(args, key) for key in ("screening_strategy", "model_evaluation_budget", "training_output") if getattr(args, key) is not None}
+    if overrides:
+        from adsorption_support.backend_config import BackendOptions
+        settings["backend"] = BackendOptions.from_dict({**(settings.get("backend") or {"site_backends": ["native"]}), **overrides}).as_dict()
     return settings
 
 
