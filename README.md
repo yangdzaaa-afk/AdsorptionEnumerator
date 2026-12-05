@@ -93,6 +93,8 @@ GUI 在高级接触设置选择“渐进自适应采样（实验）”；终端�
 
 可选结构反馈与父候选局部采样已接入 CLI、Python 和桌面“实验搜索设置”：在 `--search-strategy adaptive` 后添加 `--novelty-policy structural`；`--novelty-archive stratified` 启用最多 512 个代表的分层替换档案，`--local-refinement --local-search-policy multiscale --local-max-depth 3` 启用经过几何审核的子候选递归加密。全局和局部共用原始预算，稳定默认不变。`tools/compare_search.py --suite representative12 --isolated` 支持冻结的逐体系多构象／多齿配置与独立进程资源对照；`tools/read_dft_results.py` 可冻结原始候选台账、真实选样顺序与 DFT 输入散列，再回读已有 VASP 结果。真实 DFT 盆地召回和 ML 能量／力误差仍未测量。实现与 504 次固定预算消融见[复杂体系搜索验收](docs/SEARCH_BENCHMARK_20261205.zh-CN.md)，上轮实现记录见[首次科学搜索验收](docs/SCIENTIFIC_SEARCH_ACCEPTANCE.zh-CN.md)。
 
+通用内部搜索新增三个可选参数：`--conformer-policy reference_ensemble` 保留原始参考坐标并补充同图、同原子顺序的有限构象；`--terminal-hydrogen-rotations 3` 在表面放置后采样末端显式氢朝向；`--chemical-exploration-fraction 0.1` 为软化学规则排除的模式保留有上限的弱接触探索。后两类提案共用原始起点预算，化学探索要求 `adaptive`。默认仍为 `legacy`／0／0。每次生成写出 `coverage.json`，记录计划执行、未访问分支、几何拒绝及化学决策。两条预优化路径统一区分几何有效、ML 收敛与 ML 审核，保存原始力、约束后的力及内部几何变化；达到步数上限的结构保留待检查。用法与六体系独立输入对照见[通用搜索验收](docs/GENERAL_SEARCH_ACCEPTANCE_20261205.zh-CN.md)。
+
 ## 科学能力与验证边界
 
 默认方法为周期几何候选加结合方式分层采样，支持单齿、刚体双齿、π/环面接触和自由取向，保留跨晶胞端点及分子内部参考几何。默认只合并严格等价结构；近似关系用于归组。默认 GUI/CLI 输出几何起点；显式联合后端可进行带约束的模型预弛豫，输出仍不宣称 DFT 盆地或吸附能。

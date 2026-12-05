@@ -52,6 +52,28 @@ python adsorption-C.py --cli 'smiles:[C-]#[O+]' --poscar /path/to/POSCAR \
 
 两种用途导出的集合都保留目标、VASP 任务类型、原结构身份及源／导出散列。居中导出仍按既有周期等价变换记录处理，不能将改变后的文件散列冒充原始文件。没有新增 VASP 任务提交或自动标注，已有 DFT 回读框架的科学资格边界保持不变。
 
+## 可选的通用内部搜索
+
+桌面高级设置的“内部构象采样”可选择参考处理策略、末端氢取向份数及化学探索份额。终端在高级采样提示输入 `i` 才展开这些设置；原有快速问答保持原样。参数 CLI 示例：
+
+```bash
+python adsorption-C.py --cli 'smiles:CCO' \
+  --poscar adsorption_support/examples/POSCAR_Cu111 \
+  --offline --no-opt --no-plot --search-strategy adaptive \
+  --conformers 4 --conformer-policy reference_ensemble \
+  --terminal-hydrogen-rotations 3 --chemical-exploration-fraction 0.1 \
+  --max-candidates 128 --budget-per-stratum 64 \
+  --output-dir /path/to/new-output
+```
+
+参考策略 `legacy` 保留旧行为，`reference_only` 只使用参考，`reference_ensemble` 将精确参考放在首位、按相同分子图和原子顺序补充 ETKDG 构象，`resample` 重新采样。`conformers` 是包含参考的总数上限，有限嵌入及去重后可以少于请求数。可信图无法获得时保留输入并记录原因。原始参考不参与分子力场优化；额外构象是否优化由原 `optimize` 设置决定，孤立分子能量不代表吸附能。默认策略仍为 `legacy`。
+
+末端氢取向支持 0（关闭）、2、3、4、6 份，沿末端基团与其唯一重原子邻居间的键旋转显式 H；重原子及作为接触锚点的 H 保持不动。子候选经过原有碰撞、周期检查与全原子严格去重，记录父编号、父坐标散列和可重放变换。它是有限的局部朝向搜索，不是一般环内变形或完整多锚点联合柔性。
+
+`chemical_exploration_fraction` 范围为 0–0.25，正值要求 `adaptive`。它将原本被软化学规则排除的模式标为弱接触探索，保留原排除理由。探索流最多消耗 `floor(计划原始起点预算 × 份额)` 次原始抽样，与全局及局部候选共用总预算；这是上限，不保证填满。严重重叠、身份和严格等价检查仍执行。默认 0，旧任务恢复为 0，不继承上一任务的探索设置。
+
+每个新任务的 `coverage.json` 与 metadata 内 `coverage_assessment` 一致：分别记录计划分支、至少产出一个原始姿态或确认空流的已执行分支、实际采样分支、未采样位点／机制／构象、拒绝原因和化学探索用量。已执行计划分支比例只描述有限计划的执行；它不估计完整内部空间或势能面覆盖，也不表示低能搜索收敛。导出子集保留来源任务的覆盖审计，不把它当作子集自身的覆盖结果。独立六体系对照与当前限制见[通用搜索验收](GENERAL_SEARCH_ACCEPTANCE_20261205.zh-CN.md)。
+
 ## 原有搜索推荐流程
 
 2026-12-04 距离策略更新：新任务采用 `balanced-offline-3.9.2` 与 `contact-distance-2.1`。相对 `3.9.1`／`2.0`，物理半径与手动距离倍率不变，补齐倾斜／面内自由接近的最终坐标周期净空复核；最多 64 步，纯面内方向另有明确的有限位移预算，未能复核通过的姿态跳过并记录原因。旧结果按原版本解释，不自动重跑。[初始距离规则与验收](CONTACT_DISTANCES.zh-CN.md)。
@@ -70,7 +92,13 @@ python adsorption-C.py --cli 'smiles:[C-]#[O+]' --poscar /path/to/POSCAR \
 
 预优化复用已有 FIRE/BFGS 与原始 Selective Dynamics 约束，默认最多 50 步、力目标 0.1 eV/Å。到达步数上限不等于收敛。只让数值收敛、分子连接保持、终点几何审核通过的结构进入最终推荐；其余保存在“模型终点／待检查”，没有合格终点时显示缺口，不用未优化初态补满。单一合格候选明确显示缺少候选间排序证据。
 
-终点审核版本 `intact-interface-admission-1.0`：检查末帧连接图（包括 H 归属）、轨迹身份事件、严重碰撞、周期镜像自接触、固定分数坐标自由度及基底位移。默认 `admission.contact_mode="near_surface"` 用重原子与基底的半径和比例 1.5 检查接近表面，纯氢物种单独适用；这是初筛几何策略，不是成键证明。`anchors` 可通过 `anchor_elements` 明确限定 N/O 等接触元素，并显式设置距离比例；`geometry_only` 不要求接近表面。没有把硝酸根专用 N/O 判据应用到全部分子。缺少多原子连接身份时不自动放行。默认固定分量位移阈值 0.002 Å、基底最大位移 1 Å，都保留在实际参数中。
+终点审核版本 `intact-interface-admission-1.1`：检查末帧连接图（包括 H 归属）、轨迹身份事件、严重碰撞、周期镜像自接触、固定分数坐标自由度及基底位移。默认 `admission.contact_mode="near_surface"` 用重原子与基底的半径和比例 1.5 检查接近表面，纯氢物种单独适用；这是初筛几何策略，不是成键证明。`anchors` 可通过 `anchor_elements` 明确限定 N/O 等接触元素，并显式设置距离比例；`geometry_only` 不要求接近表面。没有把硝酸根专用 N/O 判据应用到全部分子。缺少多原子连接身份时不自动放行。默认固定分量位移阈值 0.002 Å、基底最大位移 1 Å，都保留在实际参数中。
+
+`relax` 与 `screen_relax` 共用 `endpoint-evidence-levels-1` 准入，分别保存 `geometry_valid`、`ML_converged`、`ML_reviewed`、`DFT_validated`。推荐的已审核终点必须数值收敛、几何与身份审核通过且终态能量有限；`step_limit` 保留输出但不满足准入。程序内部的 ML 审核不会将 `DFT_validated` 置为真。旧 `relax` 流程版本升级为 `offline-interface-refinement-1.1`。
+
+预优化开始前显示完全固定、部分约束和可移动基底原子数，晶胞保持固定；输入没有 Selective Dynamics 时明确显示全部基底可动，不自动猜固定层。轨迹在初态、第一步、预设步数中点（若到达）及最终帧保存原始逐原子力与施加约束后的力，其他帧保留分区最大原始力。吸附物、锚点、表面接触原子、可移动与完全固定基底均保存 0-based 索引映射。原始力复用同次计算结果，不为诊断额外调用势函数。
+
+终点还记录最大相对键长变化、最大键角变化及有定义的二面角变化。它们帮助识别“连接未变但内部形变明显”的情况，不等于已计算内部应变能，也没有新增通用形变淘汰阈值。
 
 审核后的终点重新计算 SOAP。分组除姿态和内部形状外，还要求实际接触的分子图对称角色／表面元素一致；每组直接选较低主模型能量代表，不做传递链合并。分组版本 `observed-pose-groups-1.1`。终点组是可逆相似组，尚未证明对应不同 DFT 能量盆地。
 
