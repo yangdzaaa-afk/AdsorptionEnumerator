@@ -44,7 +44,26 @@ if [ -n "${DISPLAY:-}" ] && [ -f "$xauthority_file" ]; then
     binds+=(--bind "$xauthority_file:$xauthority_file:ro")
 fi
 
+# Tk is present in the container's Python, but its X11 library lives in the
+# already staged graphics runtime. Keep this loader change out of batch/TUI.
+needs_desktop=1
+case "${1:-}" in
+    cli|tui|view) needs_desktop=0 ;;
+esac
+for argument in "$@"; do
+    case "$argument" in
+        --cli|--tui|--help|-h) needs_desktop=0 ;;
+    esac
+done
+graphics_libraries="$SCRIPT_DIR/.backends/native-runtime/lib"
+if [ "$needs_desktop" -eq 1 ] && [ -d "$graphics_libraries" ]; then
+    export SINGULARITYENV_LD_LIBRARY_PATH="$graphics_libraries${SINGULARITYENV_LD_LIBRARY_PATH:+:$SINGULARITYENV_LD_LIBRARY_PATH}"
+    if [ -f "$SCRIPT_DIR/.backends/native-runtime/fonts.conf" ]; then
+        export SINGULARITYENV_FONTCONFIG_FILE="${SINGULARITYENV_FONTCONFIG_FILE:-$SCRIPT_DIR/.backends/native-runtime/fonts.conf}"
+    fi
+fi
+
 exec nice -n 10 "$SINGULARITY" exec --cleanenv \
     "${binds[@]}" \
     "$IMAGE" "$SCRIPT_DIR/.venv/bin/python" -B \
-    "$SCRIPT_DIR/adsorption-C.py" --tui "$@"
+    "$SCRIPT_DIR/adsorption_support/launcher.py" --linux-entry "$@"
