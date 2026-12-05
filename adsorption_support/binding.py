@@ -8,7 +8,7 @@ No energetic interface model or internal molecular deformation is used here.
 
 from __future__ import annotations
 
-from collections import defaultdict, deque
+from collections import defaultdict, deque, OrderedDict
 from copy import copy, deepcopy
 from itertools import chain, combinations, islice, product
 from hashlib import sha256
@@ -515,7 +515,17 @@ def _surface_hbond_poses(conformer, site, mode, options, normal):
                               [edge], direction, scale, (azimuth, tilt, roll), flags=["surface_donor_geometry_inferred"])
 
 
-def _pair_targets(coords, anchors, centers, distances, normal, azimuth):
+def _generation_work(options, key=None):
+    cancel = _option(options, "_cancel_event", None)
+    if cancel is not None and cancel.is_set():
+        raise InterruptedError("接触拟合已取消。")
+    diagnostics = _option(options, "_generation_work", None)
+    if diagnostics is not None and key is not None:
+        diagnostics[key] = diagnostics.get(key, 0) + 1
+
+
+def _pair_targets(coords, anchors, centers, distances, normal, azimuth, *, options=None):
+    _generation_work(options, "pair_target_attempts")
     """Construct external target points, keeping the anchor separation exact."""
     first, second = [np.asarray(atom["coordinate"], dtype=float) for atom in centers]
     length = float(np.linalg.norm(coords[anchors[1]] - coords[anchors[0]]))
@@ -559,12 +569,16 @@ def _pair_targets(coords, anchors, centers, distances, normal, azimuth):
         return (initial - center) @ Rotation.from_rotvec(parameters[3:]).as_matrix().T + center + parameters[:3]
 
     def errors(parameters):
+        _generation_work(options, "pair_residual_evaluations")
         placed = transformed(parameters)
         contact_errors = np.linalg.norm(placed - np.array([first, second]), axis=1) - distances
         outside = np.minimum(0.0, (placed - np.array([first, second])) @ normal)
         return np.r_[contact_errors, outside, 1e-7 * parameters]
 
+    _generation_work(options, "pair_numerical_fits")
     fit = least_squares(errors, np.zeros(6), max_nfev=200, ftol=1e-12, xtol=1e-12, gtol=1e-12)
+    if not fit.success:
+        _generation_work(options, "pair_optimizer_failures")
     return transformed(fit.x)
 
 
@@ -581,7 +595,7 @@ def _pair_pattern(conformer, site, mode, centers, options, normal):
         priors = [_prior(conformer, index, atom, site, mode, options, scale)
                   for index, atom in zip(anchors, centers, strict=True)]
         distances = np.array([prior["target_distance"] for prior in priors])
-        targets = _pair_targets(conformer.cart_coords, anchors, centers, distances, normal, azimuth)
+        targets = _pair_targets(conformer.cart_coords, anchors, centers, distances, normal, azimuth, options=options)
         placed = _rigid_pair(conformer.cart_coords, anchors, targets, roll)
         actual = [np.linalg.norm(placed[index] - atom["coordinate"])
                   for index, atom in zip(anchors, centers, strict=True)]
@@ -701,6 +715,7 @@ def _periodic_free_clearance(conformer, oriented, site, mode, options, normal, p
                   "bound_basis": bound, "pairs_checked": 0, "max_distance_violation": None,
                   "coordinate_scope": "generated_pose_before_any_rigid_repair"}
     for step in range(diagnostic["max_steps"]):
+        _generation_work(options)
         if height > maximum_shift + 1e-7:
             diagnostic.update(status="shift_budget_exhausted", shift=height)
             return None, limiting, diagnostic
@@ -925,6 +940,7 @@ def _triple_poses(conformer, site, mode, options, normal, periodic=None):
                         yield first, second, third
     for centers, scale in ((centers, scale) for centers in assignments()
                            for scale in _option(options, "distance_scales", (0.85, 1, 1.15))):
+        _generation_work(options, "triple_mapping_attempts")
         priors = [_prior(conformer, i, atom, site, mode, options, scale)
                   for i, atom in zip(anchors, centers, strict=True)]
         distances = np.array([prior["target_distance"] for prior in priors])
@@ -943,12 +959,16 @@ def _triple_poses(conformer, site, mode, options, normal, periodic=None):
             return (initial - pivot) @ Rotation.from_rotvec(parameters[3:]).as_matrix().T + pivot + parameters[:3]
 
         def errors(parameters):
+            _generation_work(options, "triple_residual_evaluations")
             placed = transform(parameters)[anchors]
             centers_xyz = np.array([atom["coordinate"] for atom in centers])
             return np.r_[np.linalg.norm(placed - centers_xyz, axis=1) - distances,
                          np.minimum(0, (placed - centers_xyz) @ normal), 1e-7 * parameters]
 
+        _generation_work(options, "triple_numerical_fits")
         fit = least_squares(errors, np.zeros(6), max_nfev=200)
+        if not fit.success:
+            _generation_work(options, "triple_optimizer_failures")
         placed = transform(fit.x)
         residual = float(np.max(np.abs(errors(fit.x)[:3])))
         contacts = [_contact(i, atom, distance, "three_anchor", interval=prior["interval"], prior=prior)
@@ -982,7 +1002,8 @@ def _site_poses(conformer, site, mode, options, rng, surface_atoms, tree, period
         if _option(options, "joint_torsions", False) and mode["kind"] in {"pair", "triple"} and periodic is not None:
             from .flexible import fit_contact_torsions
             placed, fitting = fit_contact_torsions(pose["coords"], _graph(conformer), pose["contacts"], periodic.slab,
-                                                   pose["normal"], max_evaluations=_option(options, "torsion_max_evaluations", 80))
+                pose["normal"], max_evaluations=_option(options, "torsion_max_evaluations", 80),
+                cancel_event=_option(options, "_cancel_event", None), diagnostics=_option(options, "_generation_work", None))
             pose = {**pose, "coords": placed, "torsion_fit": fitting}
             if fitting["status"] == "improved":
                 fitting["input_rigid_orientation"] = pose.get("orientation")
@@ -1108,7 +1129,7 @@ def replay_local_coords(parent_coords, proposal):
     return (coords - pivot) @ matrix.T + pivot + shift
 
 
-def local_contact_poses(parent, candidate_id):
+def local_contact_poses(parent, candidate_id, *, policy="fixed"):
     """Finite rigid neighbourhood, admitted only through the usual screen.
 
     Single-anchor rotation fixes the anchor and all its contact distances.
@@ -1127,10 +1148,13 @@ def local_contact_poses(parent, candidate_id):
         return
     pivot = coords[int(anchors[0])] if kind == "single" and len(anchors) == 1 else coords.mean(axis=0)
     frame = _frame(parent["normal"])
+    depth = int(parent.get("local_proposal", {}).get("generation", 0))
+    angle_scale = 24. / (2 ** depth) if policy == "multiscale" else 12.
+    shift_scale = .3 / (2 ** depth) if policy == "multiscale" else .15
     motions = [(Rotation.from_rotvec(np.deg2rad(angle) * frame[:, axis]).as_matrix(), np.zeros(3))
-               for axis in (2, 0, 1) for angle in (12., -12.)]
+               for axis in (2, 0, 1) for angle in (angle_scale, -angle_scale)]
     if kind == "free":
-        motions.extend((np.eye(3), .15 * sign * frame[:, axis]) for axis in (0, 1, 2) for sign in (1, -1))
+        motions.extend((np.eye(3), shift_scale * sign * frame[:, axis]) for axis in (0, 1, 2) for sign in (1, -1))
     digest = sha256(np.asarray(coords, dtype="<f8").tobytes()).hexdigest()
     for index, (matrix, shift) in enumerate(motions):
         proposal = {"policy": "local-contact-neighbourhood-1", "parent_candidate_id": candidate_id,
@@ -1139,6 +1163,10 @@ def local_contact_poses(parent, candidate_id):
                     "translation_cartesian": shift.tolist(), "stage": "raw_proposal_before_screen_repair",
                     "constraint": "fixed_single_anchor" if kind == "single" else "free_rigid_body",
                     "reason": "structurally_novel_parent_neighbourhood_not_energy_selected"}
+        if policy == "multiscale":
+            proposal.update(policy="multiscale-contact-neighbourhood-1", generation=depth + 1,
+                            rotation_scale_degrees=angle_scale, translation_scale_A=shift_scale,
+                            parent_audit="unflagged_geometry_and_contact_screen;no_energy_validation")
         result = deepcopy(parent)
         orientation = repaired_orientation(parent["orientation"], matrix, pivot, shift)
         if not parent["orientation"].get("repair_applied"):
@@ -1148,6 +1176,64 @@ def local_contact_poses(parent, candidate_id):
                       orientation=orientation,
                       azimuth=None, tilt=None, roll=None, repair=None)
         yield result
+
+
+class LocalSearchFrontier:
+    """Bounded round-robin parent queue; proposals still spend the caller's raw budget."""
+
+    def __init__(self, *, max_depth=3, limit=32, per_stream_limit=4):
+        self.max_depth, self.limit, self.per_stream_limit = max_depth, limit, per_stream_limit
+        self.parents = OrderedDict()
+        self.enqueued = self.child_parents = self.proposals = self.evicted = self.peak = 0
+
+    def add(self, stream, parent, candidate_id):
+        depth = int(parent.get("local_proposal", {}).get("generation", 0))
+        if (depth >= self.max_depth or parent.get("reason") is not None or parent.get("flags")
+                or parent.get("orientation") is None or parent["mode"]["kind"] not in {"single", "free"}
+                or parent["mode"].get("interaction_type", "chemical") not in {"chemical", "weak_atomic_contact"}):
+            return False
+        for key, (si, generator) in list(self.parents.items()):
+            if si == stream and sum(p[0] == stream for p in self.parents.values()) >= self.per_stream_limit:
+                self.parents.pop(key)
+                generator.close()
+                self.evicted += 1
+                break
+        if len(self.parents) >= self.limit:
+            _, (_, generator) = self.parents.popitem(last=False)
+            generator.close()
+            self.evicted += 1
+        self.parents[candidate_id] = (stream, local_contact_poses(parent, candidate_id, policy="multiscale"))
+        self.enqueued += 1
+        self.child_parents += depth > 0
+        self.peak = max(self.peak, len(self.parents))
+        return True
+
+    def next(self, stream):
+        for key, (si, generator) in list(self.parents.items()):
+            if si != stream:
+                continue
+            self.parents.pop(key)
+            pose = next(generator, None)
+            if pose is None:
+                generator.close()
+                continue
+            self.parents[key] = (si, generator)
+            self.proposals += 1
+            return pose
+        return None
+
+    def close(self):
+        for _, generator in self.parents.values():
+            generator.close()
+        self.parents.clear()
+
+    def summary(self):
+        return {"policy": "multiscale-contact-neighbourhood-1", "max_depth": self.max_depth,
+                "parent_limit": self.limit, "per_stream_parent_limit": self.per_stream_limit,
+                "parents_enqueued": self.enqueued, "child_parents_enqueued": self.child_parents,
+                "proposals_sampled": self.proposals, "parents_evicted": self.evicted,
+                "peak_parent_count": self.peak, "remaining_parent_count": len(self.parents),
+                "parent_audit": "unflagged_geometry_and_contact_screen;no_energy_validation"}
 
 
 def pose_streams(conformer, sites, modes, options, seed=61453, *, max_streams=None, slab=None):

@@ -8,7 +8,9 @@ merging chemically different atom assignments.
 
 from __future__ import annotations
 
-from collections import defaultdict
+from collections import defaultdict, OrderedDict
+import hashlib
+import json
 from itertools import product
 
 import numpy as np
@@ -166,6 +168,15 @@ class ContactEquivalence:
         self._fingerprint_buckets[self._bucket(fingerprint)].append(len(self.entries) - 1)
         return None
 
+    def replace(self, index, coords, contacts=(), *, side="top", file=None):
+        """Replace one feedback representative while preserving its bucket index."""
+        coords = np.asarray(coords, dtype=float)
+        self._fingerprint_buckets[self._bucket(self.fingerprints[index])].remove(index)
+        fingerprint = self.base._fingerprint(coords)
+        self.entries[index] = {"coords": coords.copy(), "contacts": list(contacts), "side": side, "file": file}
+        self.fingerprints[index] = fingerprint
+        self._fingerprint_buckets[self._bucket(fingerprint)].append(index)
+
 
 class StructuralNovelty:
     """Bounded, geometry-only feedback; never a filter or energy surrogate.
@@ -226,3 +237,120 @@ class StructuralNovelty:
                 "maximum_displacement_A": self.equivalence.tolerance, "slab_symmetry_tolerance_A": 1e-5,
                 "levels": {"near_existing_interface": 0., "new_interface_geometry": .5, "new_contact_topology": 1.},
                 "energy_signal_used": False, "SOAP_signal_used": False, "used_to_delete_candidates": False}
+
+
+class StratifiedStructuralNovelty(StructuralNovelty):
+    """Bounded topology partitions with replacement rather than zero-credit saturation.
+
+    Evict from the largest contact family, then its least recently seen
+    representative. A bounded topology history survives geometry eviction.
+    Forgotten geometries may earn credit again: this is finite-memory search
+    feedback, never strict deduplication or a complete coverage estimate.
+    """
+
+    VERSION = "stratified-structural-archive-1"
+
+    def __init__(self, slab, molecule, *, tolerance=.35, limit=512):
+        if isinstance(limit, bool) or not isinstance(limit, int) or limit < 1:
+            raise ValueError("分层新颖性档案容量必须为正整数。")
+        super().__init__(slab, molecule, tolerance=tolerance, limit=limit)
+        self.partitions = defaultdict(set)
+        self._entry_partition, self._last_seen = [], []
+        self._history, self._key_cache = OrderedDict(), OrderedDict()
+        self.replacements = self.history_evictions = 0
+
+    def _remember(self, key):
+        self._history.pop(key, None)
+        self._history[key] = None
+        if len(self._history) > 4 * self.limit:
+            self._history.popitem(last=False)
+            self.history_evictions += 1
+
+    def _topology_key(self, contacts, side):
+        eq, slab = self.equivalence, self.equivalence.base.slab
+        if not contacts:
+            return f"{side}:no_expected_contacts"
+        fields = ("molecule_index", "surface_index", "image", "contact_type", "contact_class",
+                  "donor_index", "surface_donor_index", "surface_donor_image")
+        cache = json.dumps([side, [{k: edge.get(k) for k in fields} for edge in contacts]], sort_keys=True)
+        if cache in self._key_cache:
+            self._key_cache.move_to_end(cache)
+            return self._key_cache[cache]
+        cell = slab.lattice
+        points = np.array([slab[int(edge["surface_index"])].coords +
+            np.asarray(edge.get("image", (0, 0, 0))) @ cell.matrix for edge in contacts])
+        best = None
+        def coordinate_key(point):
+            rounded = np.round(point, 4)
+            rounded[np.abs(rounded) < .00005] = 0.
+            return rounded.tolist()
+        for rotation, translation in eq.operations:
+            transformed = points @ rotation.T + translation
+            # One coherent cell shift for every endpoint and donor.
+            shift = -np.floor(np.round(cell.get_fractional_coords(transformed).mean(axis=0), 5)) @ cell.matrix
+            transformed += shift
+            for permutation in eq.permutations:
+                inverse = {int(value): i for i, value in enumerate(permutation)}
+                rows = []
+                for point, edge in zip(transformed, contacts, strict=True):
+                    donor = None
+                    if edge.get("surface_donor_index") is not None:
+                        atom = slab[int(edge["surface_donor_index"])]
+                        position = atom.coords + np.asarray(edge.get("surface_donor_image", (0, 0, 0))) @ cell.matrix
+                        donor = [str(atom.specie), coordinate_key(position @ rotation.T + translation + shift)]
+                    rows.append([inverse[int(edge["molecule_index"])], str(slab[int(edge["surface_index"])].specie),
+                        edge.get("contact_type"), edge.get("contact_class", "chemical"), coordinate_key(point),
+                        inverse[int(edge["donor_index"])] if edge.get("donor_index") is not None else None, donor])
+                serialized = json.dumps([side, sorted(json.dumps(r, sort_keys=True) for r in rows)], sort_keys=True)
+                best = serialized if best is None else min(best, serialized)
+        key = hashlib.sha256(best.encode("utf-8")).hexdigest()
+        self._key_cache[cache] = key
+        if len(self._key_cache) > 4 * self.limit:
+            self._key_cache.popitem(last=False)
+        return key
+
+    def observe(self, coords, contacts=(), *, side="top", candidate_id=None):
+        self.observations += 1
+        eq = self.equivalence
+        match = eq.match_or_add(coords, contacts, side=side, add=False)
+        if match is not None:
+            index = match["index"]
+            self._last_seen[index] = self.observations
+            self._remember(self._entry_partition[index])
+            return {"policy": self.VERSION, "credit": 0., "level": "near_existing_interface",
+                    "representative_candidate_id": match["file"], "match": match}
+        key = self._topology_key(contacts, side)
+        seen = key in self._history or key in self.partitions
+        self._remember(key)
+        replacement = None
+        if len(eq.entries) < self.limit:
+            index = len(eq.entries)
+            eq.match_or_add(coords, contacts, side=side, file=candidate_id)
+            self._entry_partition.append(key)
+            self._last_seen.append(self.observations)
+        else:
+            family = min(self.partitions, key=lambda p: (-len(self.partitions[p]),
+                min(self._last_seen[i] for i in self.partitions[p]), p))
+            index = min(self.partitions[family], key=lambda i: (self._last_seen[i], i))
+            replacement = eq.entries[index]["file"]
+            self.partitions[family].remove(index)
+            if not self.partitions[family]:
+                del self.partitions[family]
+            eq.replace(index, coords, contacts, side=side, file=candidate_id)
+            self._entry_partition[index] = key
+            self._last_seen[index] = self.observations
+            self.replacements += 1
+        self.partitions[key].add(index)
+        return {"policy": self.VERSION, "credit": .5 if seen else 1.,
+                "level": "new_interface_geometry" if seen else "new_contact_topology",
+                "topology_partition": key, "replaced_candidate_id": replacement,
+                "geometry_memory_is_bounded": True}
+
+    def summary(self):
+        return {**super().summary(), "policy": self.VERSION, "replacements": self.replacements,
+                "partition_sizes": sorted(len(v) for v in self.partitions.values()),
+                "topology_history_size": len(self._history), "topology_history_limit": 4 * self.limit,
+                "topology_history_evictions": self.history_evictions,
+                "topology_coordinate_rounding_A": .0001,
+                "replacement_policy": "largest_partition_then_least_recent_representative",
+                "forgotten_geometry_may_reearn_credit": True, "complete_coverage_estimated": False}

@@ -9,11 +9,13 @@ from collections import Counter
 import hashlib
 import importlib.util
 import json
+import os
 from pathlib import Path
 import sys
 import time
 import subprocess
 import tracemalloc
+from dataclasses import asdict
 
 from ase.build import fcc111
 from pymatgen.io.ase import AseAtomsAdaptor
@@ -24,6 +26,39 @@ sys.path.insert(0, str(ROOT))
 
 CASES = (("Cu111-water", "Cu", "O"), ("Cu111-carbon-dioxide", "Cu", "O=C=O"),
          ("Ag111-pyridine", "Ag", "n1ccccc1"))
+STRATEGIES = ("stratified", "adaptive", "structural", "local", "archive", "multiscale-shallow", "multiscale")
+
+
+def case_configuration(case, strategy, budget):
+    """Freeze physical sampling independently of the ablated search policy."""
+    from adsorption_support.geometry import SamplingOptions
+    if strategy not in STRATEGIES:
+        raise ValueError("不支持的基准搜索策略。")
+    reserved = {"search_strategy", "novelty_policy", "novelty_archive", "local_refinement",
+                "local_search_policy", "local_max_depth", "max_candidates"}
+    supplied = case.get("sampling", {})
+    if not isinstance(supplied, dict) or set(supplied) & reserved:
+        raise ValueError("逐体系 sampling 不能覆盖搜索策略或总预算。")
+    physical = {"conformers": 1, "off_symmetry": 0, "max_denticity": 1,
+                "binding_kinds": ["single", "free"], "distance_policy": "auto", "distance_scales": [1.],
+                "budget_per_stratum": max(64, budget), "free_orientations": 16, **supplied}
+    policy = {"search_strategy": "stratified" if strategy == "stratified" else "adaptive",
+              "novelty_policy": "retention" if strategy in {"stratified", "adaptive"} else "structural",
+              "local_refinement": strategy in {"local", "multiscale-shallow", "multiscale"},
+              "novelty_archive": "stratified" if strategy in {"archive", "multiscale-shallow", "multiscale"} else "bounded",
+              "local_search_policy": "multiscale" if strategy in {"multiscale-shallow", "multiscale"} else "fixed",
+              "local_max_depth": 1 if strategy == "multiscale-shallow" else 3, "max_candidates": budget}
+    options = asdict(SamplingOptions.from_dict({**physical, **policy}))
+    site_types = tuple(case.get("site_types", ["ontop"]))
+    repeat = tuple(case.get("repeat", [1, 1, 1]))
+    if not site_types or set(site_types) - {"ontop", "bridge", "hollow"}:
+        raise ValueError("基准 site_types 不支持。")
+    if len(repeat) != 3 or any(isinstance(n, bool) or not isinstance(n, int) or n < 1 for n in repeat) or repeat[2] != 1:
+        raise ValueError("基准 repeat 需要正整数面内扩胞，第三维为 1。")
+    frozen = {"sampling": {key: value for key, value in options.items() if key not in reserved},
+              "site_types": site_types, "repeat": repeat, "optimize": bool(case.get("optimize", False))}
+    digest = hashlib.sha256(json.dumps(frozen, sort_keys=True, separators=(",", ":"), allow_nan=False).encode()).hexdigest()
+    return options, frozen, digest
 
 
 def peak_rss_bytes():
@@ -88,25 +123,22 @@ def load_program():
     return module
 
 
-def run_case(program, poscar, root, case_id, smiles, seed, strategy, budget):
+def run_case(program, poscar, root, case_id, smiles, seed, strategy, budget, *, case=None):
     from adsorption_support.selection_groups import pose_summary
     from adsorption_support.reference_validation import independent_input_identity
 
     independent = independent_input_identity(poscar, smiles)
+    options, frozen, config_hash = case_configuration(case or {}, strategy, budget)
     row = {"case_id": case_id, "smiles": smiles, "seed": seed, "strategy": strategy,
            "raw_pose_budget": budget, "models_used": False,
-           "input_sha256": independent["input_sha256"], "independent_input": independent}
+           "input_sha256": independent["input_sha256"], "independent_input": independent,
+           "sampling_config_sha256": config_hash, "frozen_configuration": frozen}
     start, cpu = time.perf_counter(), time.process_time()
-    options = {"search_strategy": "adaptive" if strategy in {"structural", "local"} else strategy,
-               "novelty_policy": "structural" if strategy in {"structural", "local"} else "retention",
-               "local_refinement": strategy == "local", "conformers": 1, "off_symmetry": 0,
-               "max_denticity": 1, "binding_kinds": ["single", "free"],
-               "distance_policy": "auto", "distance_scales": [1.],
-               "budget_per_stratum": max(64, budget), "max_candidates": budget, "free_orientations": 16}
     row["options"] = options
     try:
         result = program.generate(poscar, "smiles:" + smiles, root / f"{strategy}-{seed}-{budget}",
-            offline=True, optimize=False, make_plot=False, seed=seed, site_types=["ontop"], backend=None,
+            offline=True, optimize=frozen["optimize"], make_plot=False, seed=seed,
+            site_types=frozen["site_types"], repeat=frozen["repeat"], backend=None,
             options=options,
             log=lambda _: None)
         metadata = json.loads(Path(result["metadata"]).read_text(encoding="utf-8"))
@@ -121,6 +153,12 @@ def run_case(program, poscar, root, case_id, smiles, seed, strategy, budget):
         poses = Counter(pose_summary(record["coords"], slab, symbols, record["surface_side"])["label"]
                         for record in retained)
         contacts = Counter(record["binding_mode"] for record in retained)
+        from adsorption_support.provenance import file_identity, freeze_selection
+        selection_path = Path(result["output"]) / "benchmark_selection.json"
+        freeze_selection(result["output"], [r["candidate_id"] for r in retained[:20]], selection_path,
+            selection_policy="retained_ledger_order_for_lineage_only_not_energy_selection",
+            context={"input_sha256": independent["input_sha256"], "seed": seed,
+                     "raw_pose_budget": budget, "strategy": strategy, "sampling_config_sha256": config_hash})
         row.update(status=result["stats"]["status"], stats=result["stats"],
                    actual_raw_poses=result["stats"]["sampled"], geometric_pose_labels=dict(poses),
                    retained_binding_modes=dict(contacts),
@@ -130,6 +168,9 @@ def run_case(program, poscar, root, case_id, smiles, seed, strategy, budget):
                    structural_novelty=metadata.get("structural_novelty"),
                    local_refinement=metadata.get("local_refinement"),
                    search_preparation=metadata.get("search_preparation"),
+                   generation_work=metadata.get("generation_work"), conformers=metadata.get("conformers"),
+                   selection_manifest=file_identity(selection_path),
+                   candidate_ledger=file_identity(metadata["candidate_ledger"]),
                    scientific_version=metadata["scientific_defaults_version"], output=result["output"],
                    source_sha256=metadata["software"]["source_sha256"])
     except (OSError, ValueError) as error:
@@ -150,6 +191,8 @@ def paired_summaries(rows, expected_strategies=None):
     return [{"case_id": key[0], "seed": key[1], "raw_pose_budget": key[2],
              "input_sha256": values[0]["input_sha256"],
              "same_input": len({r["input_sha256"] for r in values}) == 1 and len({r["smiles"] for r in values}) == 1,
+             "same_sampling_configuration": len({r.get("sampling_config_sha256") for r in values}) == 1,
+             "same_software": len({json.dumps(r.get("source_sha256"), sort_keys=True) for r in values}) == 1,
              "strategies_complete": expected_strategies is None or
                  sorted(r["strategy"] for r in values) == sorted(expected_strategies),
              "split": values[0].get("split", "demonstration"),
@@ -167,12 +210,26 @@ def main(argv=None):
     parser.add_argument("--budget", type=int, default=32)
     parser.add_argument("--budgets", type=int, nargs="+")
     parser.add_argument("--seeds", type=int, nargs="+", default=[17, 41])
-    parser.add_argument("--strategies", nargs="+", choices=("stratified", "adaptive", "structural", "local"),
+    parser.add_argument("--strategies", nargs="+", choices=STRATEGIES,
                         default=["stratified", "adaptive"])
     parser.add_argument("--case-manifest", type=Path, help="固定 case_id/poscar/smiles/split 的独立输入清单")
     parser.add_argument("--preparation-sites", type=int, nargs="+", help="独立进程中检查位点准备；例如 25 100 400")
     parser.add_argument("--preparation-worker", type=int, help=argparse.SUPPRESS)
+    parser.add_argument("--isolated", action="store_true", help="各次运行使用独立进程，记录独立 RSS 高水位")
+    parser.add_argument("--case-worker", type=Path, help=argparse.SUPPRESS)
+    parser.add_argument("--suite", choices=("representative12",))
     args = parser.parse_args(argv)
+    if args.case_worker:
+        if hasattr(os, "nice"):
+            os.nice(10)
+        request = json.loads(args.case_worker.read_text(encoding="utf-8"))
+        row = run_case(load_program(), Path(request["poscar"]), Path(request["root"]), request["case_id"],
+            request["smiles"], request["seed"], request["strategy"], request["budget"], case=request["case"])
+        row["rss_scope"] = "fresh_worker_process_high_water_including_imports"
+        row["worker_thread_limit"] = 2
+        row["worker_nice"] = 10 if hasattr(os, "nice") else None
+        print(json.dumps(row, ensure_ascii=False, allow_nan=False), flush=True)
+        return 0
     budgets = args.budgets or [args.budget]
     if any(b < 1 for b in budgets) or any(seed < 0 for seed in args.seeds):
         parser.error("budget 必须为正整数；seeds 必须为非负整数。")
@@ -197,9 +254,10 @@ def main(argv=None):
             "results": rows}, ensure_ascii=False, indent=2, allow_nan=False), encoding="utf-8")
         print(json.dumps(rows, ensure_ascii=False), flush=True)
         return 0
-    program = load_program()
+    program = None if args.isolated else load_program()
     rows = []
-    report = {"schema_version": "paired-smiles-search-comparison-2",
+    report = {"schema_version": "paired-smiles-search-comparison-3",
+              "benchmark_tool_sha256": hashlib.sha256(Path(__file__).read_bytes()).hexdigest(),
               "stable_checkpoint": "73242ea", "raw_pose_budgets": budgets,
               "strategies": args.strategies,
               "source": "ASE ideal unrelaxed FCC(111) slabs; independently resolved SMILES",
@@ -210,6 +268,9 @@ def main(argv=None):
               "results": rows}
     cases = [{"case_id": name, "metal": metal, "smiles": smiles, "split": "demonstration"}
              for name, metal, smiles in CASES]
+    if args.suite:
+        from adsorption_support.search_benchmark import materialize_suite
+        args.case_manifest = materialize_suite(output / "frozen_inputs")
     if args.case_manifest:
         cases = json.loads(args.case_manifest.read_text(encoding="utf-8"))["cases"]
         report["case_manifest_sha256"] = hashlib.sha256(args.case_manifest.read_bytes()).hexdigest()
@@ -225,6 +286,8 @@ def main(argv=None):
         directory.mkdir()
         if args.case_manifest:
             poscar = (args.case_manifest.parent / case["poscar"]).resolve()
+            if case.get("slab_sha256") and hashlib.sha256(poscar.read_bytes()).hexdigest() != case["slab_sha256"]:
+                raise ValueError("冻结基底输入散列不一致。")
         else:
             atoms = fcc111(case["metal"], size=(2, 2, 3), vacuum=8.)
             slab = AseAtomsAdaptor.get_structure(atoms)
@@ -234,7 +297,22 @@ def main(argv=None):
         for seed in args.seeds:
             for budget in budgets:
                 for strategy in args.strategies:
-                    row = run_case(program, poscar, directory, case_id, smiles, seed, strategy, budget)
+                    if args.isolated:
+                        request = directory / f"request-{strategy}-{seed}-{budget}.json"
+                        request.write_text(json.dumps({"poscar": str(poscar), "root": str(directory),
+                            "case_id": case_id, "smiles": smiles, "seed": seed, "strategy": strategy,
+                            "budget": budget, "case": case}, ensure_ascii=False), encoding="utf-8")
+                        start = time.perf_counter()
+                        worker = subprocess.run([sys.executable, str(Path(__file__).resolve()), "--case-worker", str(request)],
+                            capture_output=True, text=True, encoding="utf-8",
+                            env={**os.environ, "OMP_NUM_THREADS": "2", "OPENBLAS_NUM_THREADS": "2", "MKL_NUM_THREADS": "2"})
+                        (request.with_suffix(".log")).write_text(worker.stderr, encoding="utf-8")
+                        if worker.returncode:
+                            raise RuntimeError(f"基准工作进程失败，详见 {request.with_suffix('.log')}")
+                        row = json.loads(worker.stdout.splitlines()[-1])
+                        row["worker_wall_seconds_including_imports"] = time.perf_counter() - start
+                    else:
+                        row = run_case(program, poscar, directory, case_id, smiles, seed, strategy, budget, case=case)
                     row["split"] = case["split"]
                     rows.append(row)
                     report["pairs"] = paired_summaries(rows, args.strategies)

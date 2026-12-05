@@ -122,3 +122,46 @@ def test_native_advanced_choice_and_full_chinese_snapshot_roundtrip(ui_root, tmp
     assert replay["options"]["surface_side"] == "top"
     app._apply_settings(snapshot)
     assert variable.get() == SEARCH_STRATEGIES["adaptive"]
+
+
+def test_native_experiment_controls_restore_full_configuration_and_old_settings_reset(ui_root, tmp_path, monkeypatch):
+    settings = base_gui.settings.__wrapped__(tmp_path)
+    app = gui.create_app(ui_root, lambda **_: {}, settings)
+    assert not app.show_experimental.get()
+    options = {"search_strategy": "adaptive", "novelty_policy": "structural", "novelty_archive": "stratified",
+               "local_refinement": True, "local_search_policy": "multiscale", "local_max_depth": 2}
+    app._apply_settings({"options": options})
+    assert app.show_experimental.get()
+    config = app.collect_config()
+    for field, value in options.items():
+        assert config["options"][field] == value
+    assert app.values["novelty_archive"].get() == gui.NOVELTY_ARCHIVES["stratified"]
+    assert str(app._experiment_widgets["local_search_policy"].cget("state")) == "readonly"
+    new_path, old_path = tmp_path / "new.json", tmp_path / "old.json"
+    atomic_json(new_path, {"settings": app._settings_snapshot()})
+    atomic_json(old_path, {"settings": {"conformers": 1, "search_strategy": "stratified"}})
+    monkeypatch.setattr(gui.filedialog, "askopenfilename", lambda **_: str(old_path))
+    app.load_settings()
+    assert app.collect_config()["options"]["novelty_policy"] == "retention"
+    assert app.collect_config()["options"]["local_refinement"] is False
+    assert str(app._experiment_widgets["novelty_policy"].cget("state")) == "disabled"
+    monkeypatch.setattr(gui.filedialog, "askopenfilename", lambda **_: str(new_path))
+    app.load_settings()
+    assert app.collect_config()["options"]["local_search_policy"] == "multiscale"
+
+
+@pytest.mark.parametrize("source", ["task_settings", "effective_config", "legacy_sampling"])
+def test_experiment_history_restores_all_options_without_promoting_old_tasks(tmp_path, source):
+    options = {"search_strategy": "adaptive", "novelty_policy": "structural", "novelty_archive": "stratified",
+               "local_refinement": True, "local_search_policy": "multiscale", "local_max_depth": 2}
+    if source == "task_settings":
+        atomic_json(tmp_path / "task_settings.json", {"settings": {"options": options}})
+        metadata = {}
+    elif source == "effective_config":
+        metadata = {"effective_config": {"options": options}}
+    else:
+        metadata = {"sampling": options}
+    app = SimpleNamespace(_append_log=Mock())
+    restored = gui.AdsorptionApp._load_run_settings(app, {"output": str(tmp_path)}, metadata)
+    for field, value in options.items():
+        assert restored[field] == value

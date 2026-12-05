@@ -388,6 +388,9 @@ class TerminalApp:
             default = next(index for index, key in choices.items() if key == options.get("search_strategy", "stratified"))
             selected = choices[self.choice("采样策略", tuple(choices), default)]
             options["search_strategy"] = resolve_search_strategy({**options, "search_strategy": selected})
+            if selected == "stratified":
+                options.update(novelty_policy="retention", novelty_archive="bounded", local_refinement=False,
+                               local_search_policy="fixed", local_max_depth=3)
         elif advanced == "y":
             kinds = self.ask("位点类型 ontop/bridge/hollow（空格分隔）", " ".join(self.config["site_types"])).split()
             if not kinds or set(kinds) - {"ontop", "bridge", "hollow"}:

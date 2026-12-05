@@ -15,6 +15,25 @@ from .contact_distances import resolve_distance_policy
 
 
 SEARCH_STRATEGIES = {"stratified": "稳定分层采样", "adaptive": "渐进自适应采样（实验）"}
+NOVELTY_POLICIES = {"retention": "保留产出", "structural": "结构分级（实验）"}
+NOVELTY_ARCHIVES = {"bounded": "原固定档案", "stratified": "接触分层替换（实验）"}
+LOCAL_SEARCH_POLICIES = {"fixed": "固定尺度邻域", "multiscale": "多尺度与子候选递进（实验）"}
+
+
+def normalize_experiment_choices(values):
+    result = {}
+    for field, choices in (("novelty_policy", NOVELTY_POLICIES), ("novelty_archive", NOVELTY_ARCHIVES),
+                           ("local_search_policy", LOCAL_SEARCH_POLICIES)):
+        if field not in values:
+            continue
+        value = values[field]
+        if not isinstance(value, str):
+            raise ValueError(f"{field} 必须为明确的选项名称。")
+        value = {label: key for key, label in choices.items()}.get(value, value)
+        if value not in choices:
+            raise ValueError(f"{field} 参数不支持。")
+        result[field] = value
+    return result
 
 
 def resolve_search_strategy(values=None):
@@ -73,12 +92,16 @@ class SamplingOptions:
     search_strategy: str = "stratified"
     novelty_policy: str = "retention"
     local_refinement: bool = False
+    novelty_archive: str = "bounded"
+    local_search_policy: str = "fixed"
+    local_max_depth: int = 3
 
     @classmethod
     def from_dict(cls, data=None, height=2.0):
         values = dict(data or {})
         values["distance_policy"] = resolve_distance_policy(values)
         values["search_strategy"] = resolve_search_strategy(values)
+        values.update(normalize_experiment_choices(values))
         if values.get("heights") is None:
             values["heights"] = (height,)
         result = cls(**values)
@@ -90,6 +113,16 @@ class SamplingOptions:
             raise ValueError("结构新颖性和局部采样需要 search_strategy=adaptive。")
         if result.local_refinement and result.novelty_policy != "structural":
             raise ValueError("局部采样需要 novelty_policy=structural。")
+        for name, choices in (("novelty_archive", NOVELTY_ARCHIVES), ("local_search_policy", LOCAL_SEARCH_POLICIES)):
+            if not isinstance(getattr(result, name), str) or getattr(result, name) not in choices:
+                raise ValueError(f"{name} 参数不支持。")
+        if result.novelty_archive != "bounded" and result.novelty_policy != "structural":
+            raise ValueError("分层档案需要 novelty_policy=structural。")
+        if result.local_search_policy != "fixed" and not result.local_refinement:
+            raise ValueError("多尺度局部搜索需要启用 local_refinement。")
+        if (isinstance(result.local_max_depth, bool) or not isinstance(result.local_max_depth, int)
+                or not 1 <= result.local_max_depth <= 4):
+            raise ValueError("local_max_depth 必须为 1–4 的整数。")
         if result.distance_policy not in {"auto", "legacy"}:
             raise ValueError("distance_policy 必须为 auto 或 legacy。")
         if result.workflow_preset is not None and (not isinstance(result.workflow_preset, str) or not result.workflow_preset.strip()):

@@ -30,6 +30,15 @@ def _structure_dict(structure):
     return structure.as_dict()
 
 
+def geometry_identity(structure):
+    """Ordered Cartesian geometry key at 1e-8 Å precision; no image/atom remapping."""
+    _structure_dict(structure)
+    payload = {"symbols": [str(site.specie) for site in structure],
+               "cell": np.round(structure.lattice.matrix, 8).tolist(),
+               "coords": np.round(structure.cart_coords, 8).tolist()}
+    return hashlib.sha256(json.dumps(payload, sort_keys=True, allow_nan=False).encode()).hexdigest()
+
+
 def read_vasp_result(directory, *, candidate_id, expected_input_sha256=None, synthetic=False):
     """Return facts and unknowns. Only fixed-cell, force-stopped relaxation is eligible in v1.
 
@@ -73,6 +82,7 @@ def read_vasp_result(directory, *, candidate_id, expected_input_sha256=None, syn
             run = Vasprun(paths["vasprun.xml"], parse_dos=False, parse_eigen=False,
                           parse_potcar_file=False, exception_on_bad_xml=True)
             row["final_structure"] = _structure_dict(run.final_structure)
+            row["final_geometry_sha256"] = geometry_identity(run.final_structure)
             energy = float(run.final_energy)
             if not np.isfinite(energy):
                 raise ValueError("最终能量缺失或不是有限值。")
@@ -105,6 +115,8 @@ def read_vasp_result(directory, *, candidate_id, expected_input_sha256=None, syn
                         run.final_structure.frac_coords).diagonal()) < 1e-4)
             row["CONTCAR_matches_xml"] = bool(contcar_matches) if paths["CONTCAR"] else None
             forces = np.asarray(run.ionic_steps[-1].get("forces", []), dtype=float)
+            if forces.shape == (len(run.final_structure), 3) and np.isfinite(forces).all():
+                row["forces_eV_A"] = forces.tolist()
             active = np.asarray(input_poscar.selective_dynamics if input_poscar is not None and
                                 input_poscar.selective_dynamics is not None else np.ones((len(run.final_structure), 3)), dtype=bool)
             force_valid = forces.shape == active.shape and np.isfinite(forces).all() and bool(active.any())

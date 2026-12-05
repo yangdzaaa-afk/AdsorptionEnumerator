@@ -36,7 +36,8 @@ from .task_store import TaskStore, atomic_json, cli_command, compare_settings
 from .result_catalog import VIEWS, screening_summary, view_rows
 from .workflow import screening_plan_text, workflow_text
 from .contact_distances import POLICIES as DISTANCE_POLICIES, prior_text, resolve_distance_policy
-from .geometry import SEARCH_STRATEGIES, resolve_search_strategy
+from .geometry import (SEARCH_STRATEGIES, NOVELTY_POLICIES, NOVELTY_ARCHIVES, LOCAL_SEARCH_POLICIES,
+                       SamplingOptions, resolve_search_strategy)
 
 
 def make_embedded_preview(parent, **callbacks):
@@ -71,6 +72,8 @@ DEFAULTS = {
     "site_symmetry": False,
     "pipeline": "periodic_contact_v3",
     "search_strategy": "stratified",
+    "novelty_policy": "retention", "novelty_archive": "bounded", "local_refinement": False,
+    "local_search_policy": "fixed", "local_max_depth": 3,
     "distance_scales": (0.85, 1.0, 1.15),
     "distance_policy": "auto",
     "free_orientations": 4,
@@ -97,6 +100,16 @@ GEOMETRY_MODES = {"slab": "自动检查真空表面", "manual": "手动指定表
 CHEMISTRY_POLICIES = {"chon": "CHON 完整分子化学分析", "geometry": "保留全部几何假设"}
 BINDING_LABELS = {"single": "单齿", "chelate_same_center": "双齿连接同一中心", "cross_center": "双齿跨两个中心",
                   "pi": "π 接触", "ring": "环面接触", "free": "自由取向"}
+EXPERIMENT_KEYS = ("novelty_policy", "novelty_archive", "local_refinement", "local_search_policy", "local_max_depth")
+CHOICE_FIELDS = {"pipeline": PIPELINES, "surface_side": SURFACE_SIDES, "geometry_mode": GEOMETRY_MODES,
+                "chemistry_policy": CHEMISTRY_POLICIES, "distance_policy": DISTANCE_POLICIES,
+                "search_strategy": SEARCH_STRATEGIES, "novelty_policy": NOVELTY_POLICIES,
+                "novelty_archive": NOVELTY_ARCHIVES, "local_search_policy": LOCAL_SEARCH_POLICIES}
+
+
+def _experiment_settings(values):
+    values = {**values, **(values.get("options") or {})}
+    return {field: values.get(field, DEFAULTS[field]) for field in EXPERIMENT_KEYS}
 
 STAT_LABELS = (
     ("sampled", "原始起点"),
@@ -257,6 +270,9 @@ def parse_settings(values: dict) -> dict:
     }
     for field, choices, label in (("pipeline", PIPELINES, "生成算法"), ("surface_side", SURFACE_SIDES, "吸附面"),
                                   ("search_strategy", SEARCH_STRATEGIES, "采样策略"),
+                                  ("novelty_policy", NOVELTY_POLICIES, "新颖性反馈"),
+                                  ("novelty_archive", NOVELTY_ARCHIVES, "新颖性档案"),
+                                  ("local_search_policy", LOCAL_SEARCH_POLICIES, "局部搜索尺度"),
                                   ("geometry_mode", GEOMETRY_MODES, "表面模式"),
                                   ("chemistry_policy", CHEMISTRY_POLICIES, "化学分析")):
         value = str(values.get(field, DEFAULTS[field])).strip()
@@ -335,6 +351,17 @@ def parse_settings(values: dict) -> dict:
     options["joint_torsions"] = bool(values.get("joint_torsions", False))
     options["experimental_multidentate"] = False
     options["torsion_max_evaluations"] = int(values.get("torsion_max_evaluations", 80))
+    options["local_refinement"] = bool(values.get("local_refinement", False))
+    raw_depth = values.get("local_max_depth", DEFAULTS["local_max_depth"])
+    depth = _numbers(raw_depth, "local_max_depth", "局部最大代数", integer=True)
+    if len(depth) != 1 or not 1 <= depth[0] <= 4:
+        raise InputError("local_max_depth", "局部最大代数应为 1–4 的整数。")
+    options["local_max_depth"] = depth[0]
+    try:
+        SamplingOptions.from_dict(options)
+    except ValueError as error:
+        field = next((name for name in EXPERIMENT_KEYS if name in str(error)), "search_strategy")
+        raise InputError(field, str(error)) from error
     try:
         from .workflow_controls import from_values
         backend = from_values(values)
@@ -480,10 +507,8 @@ class AdsorptionApp:
         for field, value in settings.items():
             if field in {"options", "site_types", "backend"}:
                 continue
-            if field in {"pipeline", "surface_side", "geometry_mode", "chemistry_policy", "distance_policy", "search_strategy"}:
-                value = {"pipeline": PIPELINES, "surface_side": SURFACE_SIDES, "geometry_mode": GEOMETRY_MODES,
-                         "chemistry_policy": CHEMISTRY_POLICIES, "distance_policy": DISTANCE_POLICIES,
-                         "search_strategy": SEARCH_STRATEGIES}[field].get(value, value)
+            if field in CHOICE_FIELDS:
+                value = CHOICE_FIELDS[field].get(value, value)
             self.values[field] = tk.BooleanVar(root, value=value) if isinstance(value, bool) else tk.StringVar(root, value=_display(value))
         self.site_values = {kind: tk.BooleanVar(root, value=kind in settings["site_types"]) for kind in ("ontop", "bridge", "hollow")}
         self.events = queue.Queue()
@@ -580,6 +605,8 @@ class AdsorptionApp:
         self.note_text.trace_add("write", self._note_changed)
         self.values["pipeline"].trace_add("write", lambda *_args: self._update_controls())
         self.values["energy_prune"].trace_add("write", lambda *_args: self._update_controls())
+        for field in ("search_strategy", "novelty_policy", "local_refinement"):
+            self.values[field].trace_add("write", self._search_choice_changed)
         self._update_controls()
         self._refresh_recent()
         self._poll_id = root.after(100, self._poll)
@@ -748,6 +775,25 @@ class AdsorptionApp:
         self._contact_widgets.append(self._entry(contact, 5, "budget_per_stratum", "每分层起点上限", "按环境、结合模式、构象、接近方向与距离分层轮转采样；不按输出文件数量删除构型。"))
         self._choice(contact, 6, "search_strategy", "采样策略", SEARCH_STRATEGIES)
         self._contact_widgets.append(self._choice(contact, 7, "distance_policy", "初始距离策略", DISTANCE_POLICIES))
+        self.show_experimental = tk.BooleanVar(self.root, value=False)
+        ttk.Checkbutton(contact, text="展开实验搜索设置", variable=self.show_experimental,
+                        command=self._toggle_experimental).grid(row=8, column=0, columnspan=2, sticky="w")
+        self.experimental_form = ttk.Frame(contact)
+        self.experimental_form.grid(row=9, column=0, columnspan=2, sticky="ew")
+        self.experimental_form.columnconfigure(1, weight=1)
+        self._experiment_widgets = {
+            "novelty_policy": self._choice(self.experimental_form, 0, "novelty_policy", "新颖性反馈", NOVELTY_POLICIES),
+            "novelty_archive": self._choice(self.experimental_form, 1, "novelty_archive", "新颖性档案", NOVELTY_ARCHIVES),
+            "local_search_policy": self._choice(self.experimental_form, 3, "local_search_policy", "局部搜索尺度", LOCAL_SEARCH_POLICIES),
+            "local_max_depth": self._entry(self.experimental_form, 4, "local_max_depth", "局部最大代数（1–4）"),
+        }
+        local = ttk.Checkbutton(self.experimental_form, text="启用局部采样（共用起点预算）", variable=self.values["local_refinement"])
+        local.grid(row=2, column=0, columnspan=2, sticky="w", pady=5)
+        self._editable.append(local)
+        self._experiment_widgets["local_refinement"] = local
+        ttk.Label(self.experimental_form, text="结构反馈只用于几何探索；子候选须通过接触检查，均不代表低能判断。",
+                  wraplength=520).grid(row=5, column=0, columnspan=2, sticky="w", pady=5)
+        self.experimental_form.grid_remove()
         conformers = ttk.LabelFrame(frame, text="内部构象采样", padding=12)
         conformers.grid(row=1, column=0, sticky="nsew", padx=(0, 8), pady=(0, 12))
         conformers.columnconfigure(1, weight=1)
@@ -809,6 +855,39 @@ class AdsorptionApp:
             if self.running or self._closing or (periodic and widget in self._legacy_widgets) or (not periodic and widget in self._contact_widgets) or (not self.values["energy_prune"].get() and widget in self._energy_widgets):
                 state = "disabled"
             widget.configure(state=state)
+        if hasattr(self, "_experiment_widgets"):
+            adaptive = self.values["search_strategy"].get() in {"adaptive", SEARCH_STRATEGIES["adaptive"]}
+            structural = self.values["novelty_policy"].get() in {"structural", NOVELTY_POLICIES["structural"]}
+            local = self.values["local_refinement"].get()
+            for field, widget in self._experiment_widgets.items():
+                allowed = periodic and adaptive and not self.running and not self._closing
+                if field != "novelty_policy":
+                    allowed = allowed and structural
+                if field in {"local_search_policy", "local_max_depth"}:
+                    allowed = allowed and local
+                widget.configure(state=("readonly" if widget in self._readonly else "normal") if allowed else "disabled")
+
+    def _toggle_experimental(self):
+        if self.show_experimental.get():
+            self.experimental_form.grid()
+        else:
+            self.experimental_form.grid_remove()
+
+    def _search_choice_changed(self, *_args):
+        if self._applying_settings:
+            return
+        reset = {}
+        if self.values["search_strategy"].get() not in {"adaptive", SEARCH_STRATEGIES["adaptive"]}:
+            reset = {key: DEFAULTS[key] for key in EXPERIMENT_KEYS}
+        elif self.values["novelty_policy"].get() not in {"structural", NOVELTY_POLICIES["structural"]}:
+            reset = {"novelty_archive": "bounded", "local_refinement": False, "local_search_policy": "fixed"}
+        elif not self.values["local_refinement"].get():
+            reset = {"local_search_policy": "fixed"}
+        for field, value in reset.items():
+            displayed = CHOICE_FIELDS[field].get(value, value) if field in CHOICE_FIELDS else value
+            if self.values[field].get() != displayed:
+                self.values[field].set(displayed)
+        self._update_controls()
 
     def _build_results(self):
         frame = self.results_tab
@@ -1590,6 +1669,7 @@ class AdsorptionApp:
             self._apply_settings_values(values)
         finally:
             self._applying_settings = previous
+        self._update_controls()
 
     def _apply_settings_values(self, values):
         values = {**values, **(values.get("options") or {})}
@@ -1603,15 +1683,18 @@ class AdsorptionApp:
             values = {**fields(values["backend"], enabled=values["backend"] is not None), **values}
         for key, value in values.items():
             if key in self.values:
-                if key in {"pipeline", "surface_side", "geometry_mode", "chemistry_policy", "distance_policy", "search_strategy"}:
-                    value = {"pipeline": PIPELINES, "surface_side": SURFACE_SIDES, "geometry_mode": GEOMETRY_MODES,
-                             "chemistry_policy": CHEMISTRY_POLICIES, "distance_policy": DISTANCE_POLICIES,
-                             "search_strategy": SEARCH_STRATEGIES}[key].get(value, value)
+                if key in CHOICE_FIELDS:
+                    value = CHOICE_FIELDS[key].get(value, value)
                 self.values[key].set(value if isinstance(value, bool) else _display(value))
         for key, variable in self.site_values.items():
             variable.set(key in values.get("site_types", DEFAULTS["site_types"]))
         for key, variable in self.binding_values.items():
             variable.set(key in values.get("binding_kinds", DEFAULTS["binding_kinds"]))
+        if hasattr(self, "show_experimental") and any(key in values for key in EXPERIMENT_KEYS):
+            selected = any(self.values[k].get() not in (DEFAULTS[k], CHOICE_FIELDS.get(k, {}).get(DEFAULTS[k], _display(DEFAULTS[k])))
+                           for k in EXPERIMENT_KEYS)
+            self.show_experimental.set(selected)
+            self._toggle_experimental()
         if not self.result:
             self._settings_baseline = self._settings_snapshot()
 
@@ -1632,7 +1715,7 @@ class AdsorptionApp:
                 value = json.loads(Path(path).read_text(encoding="utf-8"))
                 loaded = value.get("settings", value)
                 self._apply_settings({**loaded, "distance_policy": resolve_distance_policy(loaded, historical=True),
-                                      "search_strategy": resolve_search_strategy(loaded)})
+                                      "search_strategy": resolve_search_strategy(loaded), **_experiment_settings(loaded)})
                 self.status.set(f"已载入设置：{Path(path).name}；当前结果仍属于上一轮，可比较改动后重新生成。" if self.result
                                 else f"已载入设置：{Path(path).name}；请核对基底与分子身份。")
             except (OSError, ValueError, AttributeError, TypeError) as error:
@@ -2596,7 +2679,7 @@ class AdsorptionApp:
                 if isinstance(value, dict) and isinstance(value.get("settings"), dict):
                     recorded = value["settings"]
                     full = value.get("trial_full_settings")
-                    self._trial_full_settings = ({**full, "distance_policy": resolve_distance_policy(full, historical=True),
+                    self._trial_full_settings = ({**full, **_experiment_settings(full), "distance_policy": resolve_distance_policy(full, historical=True),
                                                   "search_strategy": resolve_search_strategy(full)}
                                                  if isinstance(full, dict) else None)
                 else:

@@ -48,13 +48,22 @@ def rotatable_groups(graph):
     return groups
 
 
-def fit_contact_torsions(coords, graph, contacts, slab, normal, *, max_evaluations=80):
+def fit_contact_torsions(coords, graph, contacts, slab, normal, *, max_evaluations=80,
+                         cancel_event=None, diagnostics=None):
     """Preserve bond lengths and angles while jointly fitting interface distances.
 
     This is a geometric local fit, not an internal or adsorption energy.
     Multiple reference conformers and orientations remain separate starts.
     """
     groups = rotatable_groups(graph)
+    def count(key):
+        if cancel_event is not None and cancel_event.is_set():
+            if diagnostics is not None:
+                diagnostics["torsion_cancel_checks_triggered"] = diagnostics.get("torsion_cancel_checks_triggered", 0) + 1
+            raise InterruptedError("柔性接触拟合已取消。")
+        if diagnostics is not None:
+            diagnostics[key] = diagnostics.get(key, 0) + 1
+    count("torsion_attempts")
     original = np.asarray(coords, dtype=float)
     if not groups or len(contacts) < 2:
         return original.copy(), {"status": "not_applicable", "torsions": []}
@@ -75,6 +84,7 @@ def fit_contact_torsions(coords, graph, contacts, slab, normal, *, max_evaluatio
             placed[moving] = (placed[moving] - origin) @ rotation.T + origin
         return (placed - pivot) @ Rotation.from_rotvec(parameters[3:6]).as_matrix().T + pivot + parameters[:3]
     def residuals(parameters):
+        count("torsion_residual_evaluations")
         vectors = transform(parameters)[indices] - targets
         return np.r_[np.linalg.norm(vectors, axis=1) - distances,
                      np.minimum(0, vectors @ normal), .001 * parameters]
@@ -85,6 +95,9 @@ def fit_contact_torsions(coords, graph, contacts, slab, normal, *, max_evaluatio
                                 np.r_[[2.] * 3, [np.pi] * (3 + len(groups))]))
     after = float(np.max(np.abs(residuals(fit.x)[:len(contacts)])))
     use_fit = after < before - 1e-9
+    count("torsion_improved" if use_fit else "torsion_reference_retained")
+    if not fit.success:
+        count("torsion_optimizer_failures")
     return (transform(fit.x) if use_fit else original.copy()), {
         "status": "improved" if use_fit else "reference_retained", "method": "bounded_rigid_and_single_bond_torsions",
         "max_contact_residual_before_A": before, "max_contact_residual_after_A": after if use_fit else before,

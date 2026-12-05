@@ -8,18 +8,19 @@ import csv
 from dataclasses import asdict
 from datetime import datetime, timezone
 import json
+import time
 from pathlib import Path
 
 import numpy as np
 from pymatgen.core import Structure
 
 from adsorption_support.adaptive_sampling import AdaptiveSampler
-from adsorption_support.binding import _graph, enumerate_binding_modes, local_contact_poses, pose_streams
+from adsorption_support.binding import _graph, enumerate_binding_modes, local_contact_poses, LocalSearchFrontier, pose_streams
 from adsorption_support.contact_distances import policy_metadata
 from adsorption_support.chemistry import annotate_surface_sites, apply_chemistry_policy
 from adsorption_support.matching import add_surface_donor_modes, add_weak_contact_modes, match_contacts, JOINT_RULES_VERSION
 from adsorption_support.conformers import build_conformers
-from adsorption_support.equivalence import ContactEquivalence, StructuralNovelty
+from adsorption_support.equivalence import ContactEquivalence, StructuralNovelty, StratifiedStructuralNovelty
 from adsorption_support.geometry import surface_frame, unwrap_slab
 from adsorption_support.reporting import write_reports
 from adsorption_support.screening import ContactScreen, EXTREME_OVERLAP_RADIUS_FRACTION
@@ -27,7 +28,7 @@ from adsorption_support.sites import enumerate_periodic_sites
 from adsorption_support.identity import identity_text, with_identity
 from adsorption_support.poscar_writer import CandidatePoscarWriter
 from adsorption_support.provenance import file_identity, generation_provenance
-from adsorption_support.runtime_budget import current_budget, resource_limited
+from adsorption_support.runtime_budget import current_budget, resource_limited, peak_rss_bytes
 from adsorption_support.surface_input import inspect_surface, preflight_text, read_surface_structure
 
 
@@ -38,6 +39,8 @@ STRUCTURAL_SEARCH_VERSION = "periodic-adaptive-structural-search-1.0"
 
 
 def _adaptive_version(sampling):
+    if sampling.novelty_archive == "stratified" or sampling.local_search_policy == "multiscale":
+        return "periodic-adaptive-structural-search-1.1"
     return STRUCTURAL_SEARCH_VERSION if sampling.novelty_policy == "structural" else ADAPTIVE_SEARCH_VERSION
 
 
@@ -155,6 +158,7 @@ def _cancelled_preparation(output, source, sampling):
                            "scientific_defaults_version": (_adaptive_version(sampling) if sampling.search_strategy == "adaptive" else
                                                            CONTACT_DISTANCE_DEFAULTS_VERSION if sampling.distance_policy == "auto" else SCIENTIFIC_DEFAULTS_VERSION),
                            "contact_distance_policy": policy_metadata(sampling.distance_policy),
+                           "generation_work": getattr(sampling, "_generation_work", None),
                            "sampling": asdict(sampling), "surface_optimized": False,
                            "adsorption_energy_calculated": False,
                            "cancelled_during": "preparation", "output_files": []})
@@ -302,6 +306,11 @@ def generate_periodic(poscar, adsorbate, output, *, sampling, site_types, repeat
         "evaluated": 0, "verified": 0, "total_iterations": 0, "skipped_by_reason": {}}
     sampling._distance_search_diagnostics = distance_search_diagnostics
     sampling._cancel_event = cancel_event
+    work = {"version": "generation-work-counters-1",
+            "scope": "pair_triple_torsion_fits_and_free_clearance_cancellation;not_all_single_contact_solves"}
+    sampling._generation_work = work
+    preparation_start, preparation_cpu = time.perf_counter(), time.process_time()
+    preparation_peak_before = peak_rss_bytes()
     streams = []
     try:
         for ci, conformer in enumerate(conformers):
@@ -314,7 +323,13 @@ def generate_periodic(poscar, adsorbate, output, *, sampling, site_types, repeat
     except InterruptedError:
         for stream in streams:
             stream.get("close", lambda: None)()
+        work["stream_preparation"] = {"wall_seconds": time.perf_counter() - preparation_start,
+            "cpu_seconds": time.process_time() - preparation_cpu, "cancelled": True,
+            "peak_rss_before_bytes": preparation_peak_before, "peak_rss_after_bytes": peak_rss_bytes()}
         return _cancelled_preparation(output, source, sampling)
+    work["stream_preparation"] = {"wall_seconds": time.perf_counter() - preparation_start,
+        "cpu_seconds": time.process_time() - preparation_cpu, "peak_rss_before_bytes": preparation_peak_before,
+        "peak_rss_after_bytes": peak_rss_bytes(), "rss_scope": "process_lifetime_high_water_not_stage_increment"}
     if not streams:
         raise ValueError("未生成可用结合方式分层；请检查表面选区是否可接近、选区 any/all 规则及分子锚点/结合方式。")
     adaptive_sampler = None
@@ -336,7 +351,9 @@ def generate_periodic(poscar, adsorbate, output, *, sampling, site_types, repeat
     run = output / f"{label}_{datetime.now(timezone.utc):%Y%m%d_%H%M%S_%f}"
     run.mkdir(exist_ok=False)
     strict = ContactEquivalence(slab, molecule, sampling.dedup_tol)
-    novelty = StructuralNovelty(slab, molecule) if adaptive and sampling.novelty_policy == "structural" else None
+    archive_class = StratifiedStructuralNovelty if sampling.novelty_archive == "stratified" else StructuralNovelty
+    novelty = archive_class(slab, molecule) if adaptive and sampling.novelty_policy == "structural" else None
+    frontier = LocalSearchFrontier(max_depth=sampling.local_max_depth) if sampling.local_refinement and sampling.local_search_policy == "multiscale" else None
     local_queues, yield_visits = {}, Counter()
     local_draws = 0
     approximate = (ContactEquivalence(slab, molecule, sampling.similarity_tol, approximate=True)
@@ -367,6 +384,8 @@ def generate_periodic(poscar, adsorbate, output, *, sampling, site_types, repeat
     report_stage("筛选查重", total=planned, counts=stats)
     ledger_path = run / "candidate_ledger.jsonl"
     with ExitStack() as cleanup, ledger_path.open("w", encoding="utf-8") as ledger:
+        if frontier is not None:
+            cleanup.callback(frontier.close)
         for stream in streams:
             cleanup.callback(stream.get("close", lambda: None))
         while adaptive_sampler is not None or active:
@@ -391,10 +410,13 @@ def generate_periodic(poscar, adsorbate, output, *, sampling, site_types, repeat
                 pose = None
                 if sampling.local_refinement and adaptive_sampler.last_phase == "yield":
                     yield_visits[si] += 1
-                    if yield_visits[si] % 2 == 1 and si in local_queues:
-                        pose = next(local_queues[si], None)
-                        if pose is None:
-                            del local_queues[si]
+                    if yield_visits[si] % 2 == 1:
+                        if frontier is not None:
+                            pose = frontier.next(si)
+                        elif si in local_queues:
+                            pose = next(local_queues[si], None)
+                            if pose is None:
+                                del local_queues[si]
                 if pose is None:
                     pose = next(streams[si]["generator"])
                 local_draws += bool(pose.get("local_proposal"))
@@ -535,12 +557,14 @@ def generate_periodic(poscar, adsorbate, output, *, sampling, site_types, repeat
                         observed = novelty.observe(coords, contacts, side=record["surface_side"], candidate_id=cid)
                         record["structural_novelty"] = observed
                         raw_novelty_credit = max(raw_novelty_credit, observed["credit"])
-                        if (sampling.local_refinement and observed["credit"] > 0
-                                and not variant.get("local_proposal") and si not in local_queues):
-                            local_queues[si] = local_contact_poses(variant, cid)
+                        if sampling.local_refinement and observed["credit"] > 0:
+                            if frontier is not None:
+                                frontier.add(si, variant, cid)
+                            elif not variant.get("local_proposal") and si not in local_queues:
+                                local_queues[si] = local_contact_poses(variant, cid)
                     if stage != "写出结构":
                         report_stage("写出结构", done=stats["sampled"], total=planned, counts=stats)
-                    poscar_writer.write(run / filename, coords)
+                    record["source_file_sha256"] = poscar_writer.write(run / filename, coords)
                     record.update(file=filename, adsorbate_formula=formula(molecule),
                                   status="flagged" if flags else "accepted")
                     rows.append(record)
@@ -605,12 +629,14 @@ def generate_periodic(poscar, adsorbate, output, *, sampling, site_types, repeat
         "scientific_defaults_version": scientific_version,
         "contact_distance_policy": policy_metadata(sampling.distance_policy),
         "distance_search_diagnostics": distance_search_diagnostics,
+        "generation_work": work,
         "search_preparation": {"policy": "lazy-site-generators-1",
             "scope": "site_generators_lazy;stream_descriptors_and_site_metadata_eager;internal_fit_work_not_raw_budgeted",
             "site_generators_constructed": sum(s.get("preparation", {}).get("constructed", 0) for s in streams),
             "per_stream": [s.get("preparation", {}) for s in streams]},
         **({"structural_novelty": novelty.summary(), "local_refinement": {
-            "policy": "local-contact-neighbourhood-1", "enabled": sampling.local_refinement,
+            "policy": "multiscale-contact-neighbourhood-1" if frontier is not None else "local-contact-neighbourhood-1",
+            "frontier": frontier.summary() if frontier is not None else None, "enabled": sampling.local_refinement,
             "sampled": local_draws, "shares_raw_and_stratum_budget": True,
             "schedule": "alternating_local_and_global_yield_visits;coverage_and_exploration_remain_global",
             "eligible_modes": ["single", "free"], "internal_torsions_sampled": False}}

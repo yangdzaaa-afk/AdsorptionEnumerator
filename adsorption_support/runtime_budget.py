@@ -16,6 +16,17 @@ import time
 _CURRENT = ContextVar("adsorption_runtime_budget", default=None)
 
 
+def peak_rss_bytes():
+    """Process lifetime high-water RSS; unknown on platforms without getrusage."""
+    try:
+        import resource
+        import sys
+        value = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
+        return int(value if sys.platform == "darwin" else value * 1024)
+    except ImportError:
+        return None
+
+
 def process_tree_usage(pid=None, proc=Path("/proc")):
     """Read only this program's descendants, including children of workers."""
     pending, seen, rss, ticks = [pid or os.getpid()], set(), 0, 0
