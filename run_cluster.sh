@@ -70,7 +70,14 @@ if [ "$needs_desktop" -eq 1 ] && [ -d "$graphics_libraries" ]; then
     fi
 fi
 
+application_python="$SCRIPT_DIR/.venv/bin/python"
+desktop_python="$SCRIPT_DIR/.backends/native-env/bin/python"
+if [ "$needs_desktop" -eq 1 ] && [ -f "$SCRIPT_DIR/.backends/desktop-runtime/validated.json" ] \
+    && [ -f "$SCRIPT_DIR/.backends/native-env/desktop-validated.json" ] && [ -x "$desktop_python" ]; then
+    application_python="$desktop_python"
+fi
+
 exec nice -n 10 "$SINGULARITY" exec --cleanenv \
     "${binds[@]}" \
-    "$IMAGE" "$SCRIPT_DIR/.venv/bin/python" -B \
+    "$IMAGE" "$application_python" -B \
     "$SCRIPT_DIR/adsorption_support/launcher.py" --linux-entry "$@"

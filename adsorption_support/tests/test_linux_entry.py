@@ -3,9 +3,11 @@
 import importlib.util
 import json
 import os
+import signal
 from pathlib import Path
 import subprocess
 import sys
+import time
 from types import SimpleNamespace
 
 import pytest
@@ -33,11 +35,11 @@ def test_graphical_launch_retains_caller_directory_and_no_terminal_questions(mon
     monkeypatch.setenv("DISPLAY", ":99")
     monkeypatch.setattr(launcher, "check_dependencies", lambda: True)
     calls = []
-    monkeypatch.setattr(launcher.subprocess, "run", lambda argv, **kw: calls.append((argv, kw)) or SimpleNamespace(returncode=0))
+    monkeypatch.setattr(launcher, "run_desktop", lambda argv, **kw: calls.append((argv, kw)) or 0)
     assert launcher.linux_main(["POSCAR", "--conformers", "4"]) == 0
     assert calls[0][0][-5:] == ["--gui", "--poscar", "POSCAR", "--conformers", "4"]
     assert "cwd" not in calls[0][1]
-    assert calls[0][1]["env"]["DISPLAY"] == ":99"
+    assert calls[0][1]["environment"]["DISPLAY"] == ":99"
     assert os.getcwd() == str(tmp_path)
 
 
@@ -53,6 +55,54 @@ def test_cli_does_not_check_or_import_desktop_dependencies(monkeypatch):
     monkeypatch.setattr(launcher, "check_dependencies", lambda: pytest.fail("Tk dependency check in CLI"))
     monkeypatch.setattr(launcher.subprocess, "run", lambda *a, **kw: SimpleNamespace(returncode=5))
     assert launcher.linux_main(["--cli", "smiles:O"]) == 5
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX foreground cancellation")
+def test_desktop_interrupt_stops_only_its_process_group_without_traceback(tmp_path):
+    marker = tmp_path/"owned-processes.json"
+    child = (
+        "import json,os,subprocess,sys,time;from pathlib import Path;"
+        "worker=subprocess.Popen([sys.executable,'-c','import time;time.sleep(60)']);"
+        f"Path({str(marker)!r}).write_text(json.dumps([os.getpid(),worker.pid]));"
+        "time.sleep(60)"
+    )
+    driver = (
+        "import os,sys;from adsorption_support.launcher import run_desktop;"
+        f"sys.exit(run_desktop([sys.executable,'-c',{child!r}],environment=dict(os.environ)))"
+    )
+    parent = subprocess.Popen([sys.executable,"-c",driver],cwd=ROOT,
+                              stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True,encoding="utf-8")
+    owned = []
+    try:
+        deadline = time.monotonic()+8
+        while not marker.exists() and time.monotonic()<deadline:
+            assert parent.poll() is None
+            time.sleep(.01)
+        assert marker.exists(), "Desktop stand-in did not start"
+        owned = json.loads(marker.read_text(encoding="utf-8"))
+        parent.send_signal(signal.SIGINT)
+        stdout,stderr = parent.communicate(timeout=8)
+        assert parent.returncode == 130
+        assert "已取消" in stderr and "Traceback" not in stderr
+        assert not stdout
+        for pid in owned:
+            deadline = time.monotonic()+2
+            while True:
+                status = subprocess.run(["ps","-p",str(pid),"-o","stat="],capture_output=True,text=True,check=False)
+                if not status.stdout.strip() or status.stdout.strip().startswith("Z") or time.monotonic()>=deadline:
+                    break
+                time.sleep(.01)
+            assert not status.stdout.strip() or status.stdout.strip().startswith("Z")
+    finally:
+        if parent.poll() is None:
+            parent.kill()
+            parent.wait(timeout=3)
+        if owned:
+            try:
+                if os.getpgid(owned[0]) == owned[0]:
+                    os.killpg(owned[0],signal.SIGKILL)
+            except ProcessLookupError:
+                pass
 
 
 def test_cli_gui_argument_prefill_reaches_real_desktop_entry(monkeypatch):

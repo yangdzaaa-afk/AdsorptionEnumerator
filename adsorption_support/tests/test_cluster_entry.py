@@ -15,9 +15,10 @@ ROOT = Path(__file__).resolve().parents[2]
 
 @pytest.mark.skipif(os.name == "nt", reason="Linux container wrapper requires a POSIX shell")
 @pytest.mark.parametrize("private_runtime", ["absent", "unvalidated", "validated"])
+@pytest.mark.parametrize("desktop_environment", ["absent", "unvalidated", "validated"])
 @pytest.mark.parametrize("arguments,desktop", [([], True), (["POSCAR"], True),
     (["--cli", "--adsorbate", "smiles:O"], False), (["cli", "smiles:O"], False), (["tui"], False)])
-def test_real_cluster_script_routes_without_forcing_terminal_and_keeps_resource_caps(tmp_path, arguments, desktop, private_runtime):
+def test_real_cluster_script_routes_without_forcing_terminal_and_keeps_resource_caps(tmp_path, arguments, desktop, private_runtime, desktop_environment):
     project = tmp_path/"cluster project"
     libraries = project/".backends/native-runtime/lib"
     libraries.mkdir(parents=True)
@@ -27,6 +28,13 @@ def test_real_cluster_script_routes_without_forcing_terminal_and_keeps_resource_
         private.mkdir()
         if private_runtime == "validated":
             (private/"validated.json").write_text('{}', encoding="utf-8")
+    native = project/".backends/native-env"
+    if desktop_environment != "absent":
+        (native/"bin").mkdir(parents=True)
+        (native/"bin/python").touch()
+        (native/"bin/python").chmod(0o755)
+        if desktop_environment == "validated":
+            (native/"desktop-validated.json").write_text('{}', encoding="utf-8")
     fake = tmp_path/"singularity-probe"
     fake.write_text(f"#!{sys.executable}\nimport json,os,sys\n"
         "keys=['ADSORPTION_MEMORY_BUDGET_GB','ADSORPTION_CPU_MAX','OPENBLAS_NUM_THREADS','LD_LIBRARY_PATH','FONTCONFIG_FILE','PYTHONPATH','TCL_LIBRARY','TK_LIBRARY']\n"
@@ -46,6 +54,8 @@ def test_real_cluster_script_routes_without_forcing_terminal_and_keeps_resource_
                                encoding="utf-8", env=environment, cwd=tmp_path, timeout=10)
     assert completed.returncode == 0, completed.stderr
     result = json.loads(completed.stdout)
+    full_desktop = desktop and private_runtime == desktop_environment == "validated"
+    assert result['args'][result['args'].index('-B')-1] == str(native/'bin/python' if full_desktop else project/'.venv/bin/python')
     assert result["args"][-2-len(arguments):] == [str(project/"adsorption_support/launcher.py"), "--linux-entry", *arguments]
     assert result["env"]["ADSORPTION_MEMORY_BUDGET_GB"] == "20"
     assert result["env"]["ADSORPTION_CPU_MAX"] == "10"

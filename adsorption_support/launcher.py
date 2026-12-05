@@ -6,6 +6,7 @@ import importlib
 import importlib.util
 import os
 import shlex
+import signal
 import subprocess
 import sys
 from pathlib import Path
@@ -84,6 +85,42 @@ def linux_arguments(arguments):
     return ["--gui", *arguments]
 
 
+def run_desktop(command, *, environment, cwd=None):
+    """Own one desktop process group so terminal cancellation stays bounded."""
+    options = {"env": environment, "start_new_session": os.name == "posix"}
+    if cwd is not None:
+        options["cwd"] = cwd
+    process = subprocess.Popen(command, **options)
+    try:
+        return process.wait()
+    except KeyboardInterrupt:
+        previous = signal.signal(signal.SIGINT, signal.SIG_IGN)
+        try:
+            if process.poll() is None:
+                if os.name == "posix":
+                    try:
+                        os.killpg(process.pid, signal.SIGTERM)
+                    except ProcessLookupError:
+                        pass
+                else:
+                    process.terminate()
+            try:
+                process.wait(timeout=3)
+            except subprocess.TimeoutExpired:
+                if os.name == "posix":
+                    try:
+                        os.killpg(process.pid, signal.SIGKILL)
+                    except ProcessLookupError:
+                        pass
+                else:
+                    process.kill()
+                process.wait()
+        finally:
+            signal.signal(signal.SIGINT, previous)
+        print("已取消打开图形工作台。", file=sys.stderr, flush=True)
+        return 130
+
+
 def linux_main(arguments):
     arguments = linux_arguments(arguments)
     graphical = "--gui" in arguments
@@ -102,6 +139,8 @@ def linux_main(arguments):
             sys.path.insert(0, str(ROOT))
         from adsorption_support.native_launcher import forwarded_display
         environment["DISPLAY"] = forwarded_display(environment["DISPLAY"])
+        print("正在打开可视化工作台…（Ctrl+C 可取消）", flush=True)
+        return run_desktop([sys.executable, str(SCRIPT), *arguments], environment=environment)
     return subprocess.run([sys.executable, str(SCRIPT), *arguments], env=environment, check=False).returncode
 
 
@@ -115,8 +154,12 @@ def main(argv=None) -> int:
         return 2
     if not check_dependencies():
         return 2
-    return subprocess.run([sys.executable, str(SCRIPT)], cwd=ROOT, check=False).returncode
+    return run_desktop([sys.executable, str(SCRIPT)], cwd=ROOT, environment=dict(os.environ))
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    try:
+        raise SystemExit(main())
+    except KeyboardInterrupt:
+        print("已取消启动。", file=sys.stderr, flush=True)
+        raise SystemExit(130) from None

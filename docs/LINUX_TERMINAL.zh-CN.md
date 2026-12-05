@@ -58,6 +58,8 @@ macOS/Windows 的 wheel 不能直接用于 Linux。跨平台下载时须显式�
 
 此站点的共享 Python 已有 Tk，但原 Tk 为 noxft 构建，中文控件可触发 X11 `BadValue` 或挂起。项目使用独立的 `.backends/desktop-runtime`，不修改共享 Python／Conda。维护时可用 `tools/prepare_cluster_desktop.py` 从已核验、已解包的同版本 Xft Tk 包建立暂存运行库；工具复制匹配的 `_tkinter`、Tcl/Tk 和 Xft，记录来源、修改前后散列及全部文件散列，不自行下载或激活。完成中文字体、完整窗口构建与正常关闭测试后，写入含验收证据的 `validated.json` 才会由启动器启用。未经验证的目录不会加载；CLI／文字向导不启用这套桌面库。
 
+完整桌面使用 `.backends/native-env` 中的科学核心、Qt/VTK、Tk 拖放、XLSX 导出与 PubChemPy。该环境通过真实 TkDND 加载、中文控件、XLSX 写出及 Qt/VTK 渲染验收，并写入 `.backends/native-env/desktop-validated.json` 后，`run_cluster.sh` 才为 GUI 选用它；CLI／文字向导继续使用 `.venv`。TkDND 的 Linux 原生库还需要 `libXcursor.so.1`，私有桌面准备工具一并收集。GUI 启动显示一条状态信息，Ctrl+C 取消时仅清理本次工作台的进程组并返回 130，不打印 Python 堆栈。
+
 Qt/VTK 是可选组件，安装在专用查看环境中；终端由核心环境运行，只有输入 `v` 或执行 `adsorb view` 时才启动三维查看进程。
 
 窗口左侧显示构型列表、结构视图、轮次、搜索和备注，右侧常驻三维。↑/↓ 切换构型，空格勾选；同一吸附侧保留视角。双击结构展开，Esc 返回列表；在备注框输入时空格作为正常文字输入。导出包含所有已勾选的结构，即使它们被当前搜索条件隐藏。

@@ -58,12 +58,13 @@ def main(argv=None):
     for folder in ('tcl8.6', 'tk8.6', 'tcl8'):
         if (package/'lib'/folder).is_dir():
             shutil.copytree(package/'lib'/folder, output/'lib'/folder)
-    # The site already supplies the X11/font stack; add Xft without replacing
-    # libc, libstdc++ or any scientific Python package.
-    xft = Path('/usr/lib64/libXft.so.2')
-    if not xft.is_file():
-        parser.error('the site Xft library is missing')
-    copy(xft.resolve(), output/'lib/libXft.so.2')
+    # Add Xft for Chinese text and Xcursor for TkDND without replacing libc,
+    # libstdc++ or any scientific Python package.
+    for name in ('libXft.so.2', 'libXcursor.so.1'):
+        library = Path('/usr/lib64')/name
+        if not library.is_file():
+            parser.error('the site desktop library is missing: '+name)
+        copy(library.resolve(), output/'lib'/name)
     extension = output/'python'/extensions[0].name
     copy(extensions[0], extension)
     subprocess.run([str(args.patchelf), '--set-rpath', '$ORIGIN/../lib:'+str(args.source_prefix/'lib'), str(extension)], check=True)
