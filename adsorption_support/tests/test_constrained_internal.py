@@ -15,6 +15,7 @@ from adsorption_support.flexible import constrained_internal_samples
 from adsorption_support.geometry import SamplingOptions
 from adsorption_support.runtime_budget import FitBudgetExceeded
 from adsorption_support.tests.test_general_internal_search import molecule
+from adsorption_support.tests.test_contact_screen import make_screen, edge
 
 
 @pytest.mark.parametrize("smiles,anchors", [("OCCO", [0, 3]), ("OC1CCCCC1", [0, 3, 5])])
@@ -65,6 +66,16 @@ def test_global_work_budget_and_cooperative_cancel_apply_inside_force_field():
         list(constrained_internal_samples(mol.cart_coords, graph, [0, 3], 2, seed=23, cancel_event=event))
 
 
+@pytest.mark.parametrize("constraint", ["contact_atoms_fixed_exactly", "all_heavy_atoms_and_contact_H_fixed"])
+def test_collision_repair_cannot_silently_move_fixed_internal_atoms(constraint):
+    pose = {"coords": np.array([[0., 0., 5.2]]), "contacts": [edge()], "normal": [0., 0., 1.],
+            "internal_proposal": {"constraint": constraint}}
+    variants = list(make_screen().variants(pose, ["O"]))
+    assert len(variants) == 1 and variants[0]["reason"] == "extreme_interface_overlap"
+    assert not variants[0]["repair"]
+    np.testing.assert_array_equal(variants[0]["coords"], pose["coords"])
+
+
 @pytest.mark.parametrize("smiles", ["[CH2]CO", "[NH3+]CCO"])
 def test_unqualified_radical_or_charge_does_not_receive_molecular_field_energy(smiles):
     mol = molecule(smiles)
@@ -100,3 +111,12 @@ def test_real_pipeline_uses_shared_raw_and_internal_work_budgets(tmp_path, fit_b
     else:
         assert meta["generation_work"]["constrained_internal_proposals"] > 0
         assert meta["surface_internal_sampling"]["sampled"] > 0
+        rows = [json.loads(line) for line in Path(meta["candidate_ledger"]).read_text(encoding="utf-8").splitlines()]
+        parents = {row["candidate_id"]: row for row in rows if row.get("file")}
+        for row in parents.values():
+            proposal = row.get("internal_proposal")
+            if proposal:
+                anchors = proposal["protected_anchor_indices"]
+                original = parents[proposal["parent_candidate_id"]]
+                np.testing.assert_array_equal(np.array(row["coords"])[anchors], np.array(original["coords"])[anchors])
+                assert row.get("repair") is None

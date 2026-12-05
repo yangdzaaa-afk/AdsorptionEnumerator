@@ -690,6 +690,7 @@ def generate_periodic(poscar, adsorbate, output, *, sampling, site_types, repeat
         "surface_internal_sampling": {"version": "surface-internal-search-2" if sampling.constrained_internal_samples else "surface-hydrogen-rotations-1", "rotations": sampling.terminal_hydrogen_rotations,
             "constrained_internal_version": "anchor-constrained-internal-1" if sampling.constrained_internal_samples else None,
             "constrained_internal_samples_per_parent": sampling.constrained_internal_samples,
+            "repair_policy": "fixed-internal-atoms-preserved-1",
             "sampled": internal_draws, "shares_raw_and_stratum_budget": True,
             "parent_queue_limit": 32, "scope": ("finite_fixed_anchor_ring_and_backbone_proposals;not_complete_joint_flexibility" if sampling.constrained_internal_samples else
                                                 "explicit_terminal_H_rotations;not_ring_or_complete_joint_flexibility")},

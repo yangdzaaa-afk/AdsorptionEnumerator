@@ -9,6 +9,7 @@ LABELS = {
     "ML_converged": "模型数值收敛", "ML_reviewed": "模型终点审核通过", "DFT_validated": "独立 DFT 验证",
     "internal_proposal": "表面内部取向来源", "internal_geometry_change": "内部几何变化",
     "constrained_internal": "锚点固定的内部构象", "molecular_field": "分子力场诊断",
+    "fixed_internal_repair_disabled": "保持内部提案的固定原子，未进行整体移动修复",
     "molecular_energy_change_kcal_mol": "相对父构型的分子内能量变化（kcal/mol）",
     "force_field_optimizer_converged": "分子力场拟合收敛", "anchors_fixed": "保持固定的接触锚点",
     "fit_budget_exhausted": "内部拟合预算用尽，已保留部分结果",
