@@ -103,6 +103,7 @@ class SamplingOptions:
     conformer_policy: str = "legacy"
     terminal_hydrogen_rotations: int = 0
     chemical_exploration_fraction: float = 0.
+    constrained_internal_samples: int = 0
 
     @classmethod
     def from_dict(cls, data=None, height=2.0):
@@ -117,8 +118,11 @@ class SamplingOptions:
         if values.get("heights") is None:
             values["heights"] = (height,)
         result = cls(**values)
-        if result.pipeline == "legacy_grid_v2" and (result.conformer_policy != "legacy" or result.terminal_hydrogen_rotations or result.chemical_exploration_fraction):
+        if result.pipeline == "legacy_grid_v2" and (result.conformer_policy != "legacy" or result.terminal_hydrogen_rotations or result.chemical_exploration_fraction or result.constrained_internal_samples):
             raise ValueError("通用内部搜索需要 periodic_contact_v3；legacy_grid_v2 保留原有策略。")
+        if (isinstance(result.constrained_internal_samples, bool) or not isinstance(result.constrained_internal_samples, int)
+                or not 0 <= result.constrained_internal_samples <= 8):
+            raise ValueError("constrained_internal_samples 必须为 0–8 的整数。")
         fraction = result.chemical_exploration_fraction
         if isinstance(fraction, bool) or not isinstance(fraction, (float, int)) or not np.isfinite(fraction) or not 0 <= fraction <= .25:
             raise ValueError("chemical_exploration_fraction 必须为 0–0.25 的比例。")

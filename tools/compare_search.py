@@ -26,7 +26,7 @@ sys.path.insert(0, str(ROOT))
 
 CASES = (("Cu111-water", "Cu", "O"), ("Cu111-carbon-dioxide", "Cu", "O=C=O"),
          ("Ag111-pyridine", "Ag", "n1ccccc1"))
-STRATEGIES = ("stratified", "adaptive", "structural", "local", "archive", "multiscale-shallow", "multiscale", "internal")
+STRATEGIES = ("stratified", "adaptive", "structural", "local", "archive", "multiscale-shallow", "multiscale", "internal", "constrained")
 
 
 def case_configuration(case, strategy, budget):
@@ -35,7 +35,7 @@ def case_configuration(case, strategy, budget):
     if strategy not in STRATEGIES:
         raise ValueError("不支持的基准搜索策略。")
     reserved = {"search_strategy", "novelty_policy", "novelty_archive", "local_refinement",
-                "local_search_policy", "local_max_depth", "max_candidates", "conformer_policy", "terminal_hydrogen_rotations", "chemical_exploration_fraction"}
+                "local_search_policy", "local_max_depth", "max_candidates", "conformer_policy", "terminal_hydrogen_rotations", "chemical_exploration_fraction", "constrained_internal_samples"}
     supplied = case.get("sampling", {})
     if not isinstance(supplied, dict) or set(supplied) & reserved:
         raise ValueError("逐体系 sampling 不能覆盖搜索策略或总预算。")
@@ -48,8 +48,10 @@ def case_configuration(case, strategy, budget):
               "novelty_archive": "stratified" if strategy in {"archive", "multiscale-shallow", "multiscale"} else "bounded",
               "local_search_policy": "multiscale" if strategy in {"multiscale-shallow", "multiscale"} else "fixed",
               "local_max_depth": 1 if strategy == "multiscale-shallow" else 3, "max_candidates": budget}
-    if strategy == "internal":
+    if strategy in {"internal", "constrained"}:
         policy.update(conformer_policy="reference_ensemble", terminal_hydrogen_rotations=3, chemical_exploration_fraction=.1)
+    if strategy == "constrained":
+        policy.update(constrained_internal_samples=2)
     options = asdict(SamplingOptions.from_dict({**physical, **policy}))
     site_types = tuple(case.get("site_types", ["ontop"]))
     repeat = tuple(case.get("repeat", [1, 1, 1]))
@@ -264,7 +266,8 @@ def main(argv=None):
               "benchmark_tool_sha256": hashlib.sha256(Path(__file__).read_bytes()).hexdigest(),
               "stable_checkpoint": "73242ea", "raw_pose_budgets": budgets,
               "strategies": args.strategies,
-              "source": "ASE ideal unrelaxed FCC(111) slabs; independently resolved SMILES",
+              "source": ("frozen independent slab recipes/files and SMILES; see case manifest" if args.suite or args.case_manifest else
+                         "ASE ideal unrelaxed FCC(111) slabs; independently resolved SMILES"),
               "scope": "geometry, strict duplicate rate, observed pose labels and actual sampling cost",
               "DFT_reference_used": False, "DFT_basin_recall_measured": False,
               "ML_energy_ranking_measured": False,

@@ -60,6 +60,14 @@ def test_offline_generate_pick_five_export_move_and_reopen(tmp_path, monkeypatch
             assert len(app._result_rows) >= 5
             wait_for(root, lambda: app.embedded_preview._image is not None)
             assert not errors
+            assert app.embedded_preview.display["all_substrate"].get()
+            assert app.embedded_preview.display["show_cell"].get()
+            assert not app.embedded_preview.display["show_labels"].get()
+            coverage_window = app.show_search_coverage()
+            report_frame = coverage_window.winfo_children()[0]
+            report_text = next(widget for widget in report_frame.winfo_children() if isinstance(widget, gui.tk.Text))
+            assert "原始起点" in report_text.get("1.0", "end")
+            coverage_window.destroy()
             for index in range(5):
                 app._browser_key("space")
                 if index < 4:

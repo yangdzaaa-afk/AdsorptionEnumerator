@@ -585,6 +585,7 @@ def parser() -> argparse.ArgumentParser:
     interface.add_argument("--cli", action="store_true", help="命令行模式")
     interface.add_argument("--gui", action="store_true", help="GUI 模式")
     interface.add_argument("--tui", action="store_true", help="离线终端向导（Linux/SSH，无需图形显示）")
+    p.add_argument("--json", action="store_true", help="参数 CLI 向 stdout 写一份 JSON 结果，进度写 stderr")
     p.add_argument("--task-store", type=Path, help="终端任务记录路径（默认使用用户配置目录）")
     backend_config = p.add_mutually_exclusive_group()
     backend_config.add_argument("--backend-json", help="联合科学后端的 JSON 配置（离线位点、SOAP与本地模型）")
@@ -653,6 +654,8 @@ def parser() -> argparse.ArgumentParser:
     p.add_argument("--terminal-hydrogen-rotations", type=int, choices=(0, 2, 3, 4, 6), default=0,
                    help="表面放置后采样末端显式氢朝向；与全局姿态共用起点预算")
     p.add_argument("--chemical-exploration-fraction", type=float, default=0., help="adaptive 中弱接触软规则探索的起点份额上限（0–0.25）")
+    p.add_argument("--constrained-internal-samples", type=int, default=0,
+                   help="每父候选的锚点约束内部构象提案上限（0–8；0 关闭），共用原始起点和拟合预算")
     p.add_argument("--fit-evaluation-budget", type=int, help="独立的双齿/三齿/柔性拟合残差调用上限；0 禁用拟合")
     p.add_argument("--training-perturbations", action="store_true", help="训练用途：同原始预算内生产可重放的受约束非平衡结构")
     p.add_argument("--perturbation-scales", type=json.loads, help='无量纲扰动比例 JSON：contact、position、rotation、internal')
@@ -676,6 +679,8 @@ def cli(argv: list[str] | None = None) -> int:
             if hasattr(stream, "reconfigure"):
                 stream.reconfigure(encoding="utf-8")
     args = parser().parse_args(argv)
+    if args.json and not args.cli:
+        parser().error("--json 仅用于无交互的 --cli 模式。")
     if args.tui:
         if not args.offline:
             parser().error("终端向导仅支持离线运行，请去掉 --online。")
@@ -683,14 +688,39 @@ def cli(argv: list[str] | None = None) -> int:
         return run_terminal(generate, resolve, formula, initial=cli_settings(args), store_path=args.task_store,
                             surface_hint=terminal_surface_argument(args))
     if args.gui:
-        gui()
-        return 0
-    value = args.adsorbate_option or args.adsorbate or input("请输入吸附物（SMILES/CAS/名称/分子文件）：").strip()
+        arguments = sys.argv[1:] if argv is None else argv
+        try:
+            if list(arguments) == ["--gui"]:
+                gui()
+            else:
+                from adsorption_support.workflow import recommended_settings
+                gui(recommended_settings(cli_settings(args)))
+            return 0
+        except Exception as error:
+            print(f"无法启动可视化工作台：{error}\n请检查 X11 显示连接和当前 Python 的 tkinter；无显示批量任务使用 --cli。", file=sys.stderr)
+            return 2
+    value = args.adsorbate_option or args.adsorbate
+    if not value and args.cli:
+        parser().error("参数 CLI 必须提供 --adsorbate 或分子位置参数；不会打开交互提示。")
+    value = value or input("请输入吸附物（SMILES/CAS/名称/分子文件）：").strip()
     try:
-        result = generate(**{**cli_settings(args), "adsorbate": value})
+        settings = {**cli_settings(args), "adsorbate": value}
+        if args.json:
+            settings["log"] = lambda message: print(message, file=sys.stderr)
+        result = generate(**settings)
     except (OSError, ValueError, InputError) as exc:
         print(f"错误：{exc}", file=sys.stderr)
+        if args.json:
+            print(json.dumps({"schema_version": "adsorption-cli-result-1", "exit_code": 2, "error": str(exc)}, ensure_ascii=False))
         return 2
+    code = cli_result_code(result)
+    if args.json:
+        print(json.dumps({"schema_version": "adsorption-cli-result-1", "exit_code": code, "result": result},
+                         ensure_ascii=False, allow_nan=False, default=str))
+    return code
+
+
+def cli_result_code(result):
     if result["stats"].get("status") == "no_valid_candidates":
         return 3
     if result["stats"].get("status") == "cancelled":
@@ -732,7 +762,7 @@ def cli_settings(args):
                             "energy_prune", "molecular_charge", "molecular_multiplicity", "surface_region_indices",
                             "surface_region_rule", "binding_kinds", "required_anchor_indices", "joint_torsions",
                             "experimental_multidentate", "torsion_max_evaluations", "workflow_preset",
-                            "training_perturbations", "fit_evaluation_budget", "conformer_policy", "terminal_hydrogen_rotations", "chemical_exploration_fraction")}}}
+                            "training_perturbations", "fit_evaluation_budget", "conformer_policy", "terminal_hydrogen_rotations", "chemical_exploration_fraction", "constrained_internal_samples")}}}
     if args.perturbation_scales is not None:
         settings["options"]["perturbation_scales"] = args.perturbation_scales
     surface = terminal_surface_argument(args)
@@ -755,9 +785,9 @@ def cli_settings(args):
     return settings
 
 
-def gui() -> None:
+def gui(defaults=None) -> None:
     from adsorption_support.gui import run_gui
-    run_gui(generate, resolver_callback=resolve)
+    run_gui(generate, defaults, resolver_callback=resolve)
 
 
 def main() -> int:

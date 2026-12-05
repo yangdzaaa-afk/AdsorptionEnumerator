@@ -218,8 +218,8 @@ def _run(output_dir):
     active_revision = -1
     camera_key = None
     camera_cache = {}
-    display = {"show_labels": True, "all_substrate": False,
-               "show_contacts": False, "show_cell": False}
+    display = {"show_labels": False, "all_substrate": True,
+               "show_contacts": False, "show_cell": True}
     highlight_actors = []
     selection_actors = []
     active_selection = []

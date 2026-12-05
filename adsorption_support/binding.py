@@ -3,7 +3,8 @@
 Surface atom images, molecular anchors, and intended contacts remain separate.
 Radius-based distances are candidate priors, never evidence of bonding or
 stability. Chemistry affects priority, not a rule that deletes other anchors.
-No energetic interface model or internal molecular deformation is used here.
+Optional internal proposals use qualified molecular force fields; interface
+energies and scientific stability remain outside geometric placement.
 """
 
 from __future__ import annotations
@@ -1142,6 +1143,11 @@ def replay_training_coords(parent_coords, proposal):
     if len(set(moving.tolist())) != len(moving) or np.any(moving < 0) or np.any(moving >= len(points)):
         raise ValueError("扰动原子编号无效。")
     result = points.copy()
+    if "displacements_cartesian" in motion:
+        displacements = np.asarray(motion["displacements_cartesian"], dtype=float)
+        if displacements.shape != (len(moving), 3) or not np.isfinite(displacements).all():
+            raise ValueError("内部构象位移记录无效。")
+        result[moving] += displacements
     if "rotation_vector_radians" in motion:
         pivot = np.asarray(motion["pivot_cartesian"], dtype=float)
         rotation = Rotation.from_rotvec(motion["rotation_vector_radians"]).as_matrix()
@@ -1149,13 +1155,16 @@ def replay_training_coords(parent_coords, proposal):
     result[moving] += np.asarray(motion.get("translation_cartesian", [0., 0., 0.]))
     if not np.isfinite(result).all():
         raise ValueError("非平衡采样产生非有限坐标。")
+    protected = proposal.get("protected_anchor_indices", ())
+    if motion.get("kind") in {"terminal_hydrogen_rotation", "constrained_internal"} and protected and not np.array_equal(result[list(protected)], points[list(protected)]):
+        raise ValueError("内部构象重放改变了受保护的接触锚点。")
     return result
 
 
 def terminal_hydrogen_poses(parent, candidate_id, molecule, rotations):
     from .flexible import terminal_hydrogen_groups
     points = np.asarray(parent["coords"], dtype=float)
-    protected = set(parent["mode"].get("anchors", ()))
+    protected = set(parent["mode"].get("anchors", ())) | {int(edge["molecule_index"]) for edge in parent.get("contacts", ())}
     for first, second, hydrogens in terminal_hydrogen_groups(_graph(molecule)):
         if protected.intersection(hydrogens):
             continue
@@ -1175,6 +1184,56 @@ def terminal_hydrogen_poses(parent, candidate_id, molecule, rotations):
                           internal_deformation={"motion": motion["kind"], "max_bond_length_change_A": 0.,
                                                 "reference": "parent_candidate"})
             yield result
+
+
+def surface_internal_poses(parent, candidate_id, molecule, options, seed, *, cancel_event=None, diagnostics=None):
+    """Interleave finite H and anchor-constrained proposals in one parent queue."""
+    from .flexible import constrained_internal_samples
+    points = np.asarray(parent["coords"], dtype=float)
+    anchors = sorted(set(parent["mode"].get("anchors", ())) |
+                     {int(edge["molecule_index"]) for edge in parent.get("contacts", ())})
+
+    def constrained():
+        if not _option(options, "constrained_internal_samples", 0):
+            return
+        if molecule.charge != 0 or molecule.spin_multiplicity != 1:
+            if diagnostics is not None:
+                reasons = diagnostics.setdefault("constrained_internal_skipped", {})
+                reasons["molecular_charge_or_spin_not_qualified"] = reasons.get("molecular_charge_or_spin_not_qualified", 0) + 1
+            return
+        for coords, audit in constrained_internal_samples(points, _graph(molecule), anchors,
+                _option(options, "constrained_internal_samples", 0), seed=seed + 7919*candidate_id,
+                max_evaluations=_option(options, "torsion_max_evaluations", 80),
+                cancel_event=cancel_event, diagnostics=diagnostics):
+            moving = [i for i in range(len(points)) if i not in anchors]
+            proposal = {"version": "anchor-constrained-internal-1", "parent_candidate_id": candidate_id,
+                "parent_coords_sha256": sha256(np.asarray(points, dtype="<f8").tobytes()).hexdigest(),
+                "protected_anchor_indices": anchors, "constraint": "contact_atoms_fixed_exactly",
+                "motion": {"kind": "constrained_internal", "moving_atoms": moving,
+                    "displacements_cartesian": (coords[moving]-points[moving]).tolist()},
+                "stage": "raw_proposal_before_screen_repair", "molecular_field": audit,
+                "energy_validated": False}
+            result = deepcopy(parent)
+            result.update(coords=replay_training_coords(points, proposal), internal_proposal=proposal,
+                orientation=None, azimuth=None, tilt=None, roll=None, repair=None,
+                internal_deformation={"motion": "constrained_internal", "reference": "parent_candidate"})
+            yield result
+
+    active = deque([constrained(), terminal_hydrogen_poses(parent, candidate_id, molecule,
+                                                          _option(options, "terminal_hydrogen_rotations", 0))])
+    try:
+        while active:
+            generator = active.popleft()
+            try:
+                pose = next(generator)
+            except StopIteration:
+                generator.close()
+                continue
+            active.append(generator)
+            yield pose
+    finally:
+        for generator in active:
+            generator.close()
 
 
 def training_contact_poses(parent, candidate_id, molecule, scales):

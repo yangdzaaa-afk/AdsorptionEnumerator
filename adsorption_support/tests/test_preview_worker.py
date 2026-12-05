@@ -108,7 +108,7 @@ def test_worker_renders_and_restores_camera_for_same_surface_key(tmp_path):
                            "display": {"show_labels": False, "show_contacts": True,
                                        "all_substrate": True}})
         assert display["display"] == {"show_labels": False, "show_contacts": True,
-                                      "all_substrate": True, "show_cell": False}
+                                      "all_substrate": True, "show_cell": True}
         changed = request({"op": "load", "request_id": 5, "revision": 3,
                            "path": str(poscar), "metadata_path": str(metadata),
                            "camera_key": "run|bottom", "size": [480, 360]})

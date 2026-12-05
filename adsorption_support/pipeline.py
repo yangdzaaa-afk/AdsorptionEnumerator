@@ -16,7 +16,7 @@ from pymatgen.core import Structure
 
 from adsorption_support.adaptive_sampling import AdaptiveSampler
 from adsorption_support.binding import _graph, enumerate_binding_modes, local_contact_poses, LocalSearchFrontier, pose_streams
-from adsorption_support.binding import training_contact_poses, terminal_hydrogen_poses, TRAINING_PRODUCTION_VERSION
+from adsorption_support.binding import training_contact_poses, surface_internal_poses, TRAINING_PRODUCTION_VERSION
 from adsorption_support.contact_distances import policy_metadata
 from adsorption_support.chemistry import annotate_surface_sites, apply_chemistry_policy
 from adsorption_support.matching import add_surface_donor_modes, add_weak_contact_modes, match_contacts, JOINT_RULES_VERSION
@@ -313,9 +313,10 @@ def generate_periodic(poscar, adsorbate, output, *, sampling, site_types, repeat
         "evaluated": 0, "verified": 0, "total_iterations": 0, "skipped_by_reason": {}}
     sampling._distance_search_diagnostics = distance_search_diagnostics
     sampling._cancel_event = cancel_event
-    work = {"version": "generation-work-counters-2", "fit_evaluation_budget": sampling.fit_evaluation_budget,
+    work = {"version": "generation-work-counters-3" if sampling.constrained_internal_samples else "generation-work-counters-2", "fit_evaluation_budget": sampling.fit_evaluation_budget,
             "fit_evaluations": 0, "status": "running",
-            "scope": "pair_triple_torsion_fits_and_free_clearance_cancellation;not_all_single_contact_solves"}
+            "scope": "pair_triple_torsion_fits_and_free_clearance_cancellation;not_all_single_contact_solves" +
+                     (";includes_constrained_embedding_attempts_and_molecular_energy_gradient_evaluations" if sampling.constrained_internal_samples else "")}
     sampling._generation_work = work
     preparation_start, preparation_cpu = time.perf_counter(), time.process_time()
     preparation_peak_before = peak_rss_bytes()
@@ -424,7 +425,7 @@ def generate_periodic(poscar, adsorbate, output, *, sampling, site_types, repeat
                 continue
             try:
                 pose = None
-                if sampling.terminal_hydrogen_rotations and current["sampled"] % 3 == 1 and si in internal_queues:
+                if (sampling.terminal_hydrogen_rotations or sampling.constrained_internal_samples) and current["sampled"] % 3 == 1 and si in internal_queues:
                     pose = next(internal_queues[si], None)
                     if pose is None:
                         internal_queues.pop(si).close()
@@ -616,9 +617,10 @@ def generate_periodic(poscar, adsorbate, output, *, sampling, site_types, repeat
                     if (training_production and not variant.get("training_proposal")
                             and si not in training_queues and len(training_queues) < 32):
                         training_queues[si] = training_contact_poses(variant, cid, conformer, sampling.perturbation_scales)
-                    if (sampling.terminal_hydrogen_rotations and not variant.get("internal_proposal")
+                    if ((sampling.terminal_hydrogen_rotations or sampling.constrained_internal_samples) and not variant.get("internal_proposal")
                             and not variant.get("training_proposal") and si not in internal_queues and len(internal_queues) < 32):
-                        internal_queues[si] = terminal_hydrogen_poses(variant, cid, conformer, sampling.terminal_hydrogen_rotations)
+                        internal_queues[si] = surface_internal_poses(variant, cid, conformer, sampling, seed,
+                            cancel_event=cancel_event, diagnostics=work)
                 memberships.append({"candidate_id": cid, "sampled_id": sampled_id,
                                     "file": filename if reason is None else "",
                                     "representative_file": match["file"] if match else (filename if reason is None else ""),
@@ -685,9 +687,12 @@ def generate_periodic(poscar, adsorbate, output, *, sampling, site_types, repeat
         "coverage_assessment": assessment,
         "distance_search_diagnostics": distance_search_diagnostics,
         "generation_work": work,
-        "surface_internal_sampling": {"version": "surface-hydrogen-rotations-1", "rotations": sampling.terminal_hydrogen_rotations,
+        "surface_internal_sampling": {"version": "surface-internal-search-2" if sampling.constrained_internal_samples else "surface-hydrogen-rotations-1", "rotations": sampling.terminal_hydrogen_rotations,
+            "constrained_internal_version": "anchor-constrained-internal-1" if sampling.constrained_internal_samples else None,
+            "constrained_internal_samples_per_parent": sampling.constrained_internal_samples,
             "sampled": internal_draws, "shares_raw_and_stratum_budget": True,
-            "parent_queue_limit": 32, "scope": "explicit_terminal_H_rotations;not_ring_or_complete_joint_flexibility"},
+            "parent_queue_limit": 32, "scope": ("finite_fixed_anchor_ring_and_backbone_proposals;not_complete_joint_flexibility" if sampling.constrained_internal_samples else
+                                                "explicit_terminal_H_rotations;not_ring_or_complete_joint_flexibility")},
         "training_production": {"version": TRAINING_PRODUCTION_VERSION, "enabled": training_production,
             "sampled": training_draws, "scales": sampling.perturbation_scales,
             "shares_raw_and_stratum_budget": True, "parent_queue_limit": 32,

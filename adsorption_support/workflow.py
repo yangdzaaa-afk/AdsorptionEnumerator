@@ -49,6 +49,8 @@ def workflow_text(config):
         steps.insert(0, CONFORMER_POLICIES[options["conformer_policy"]])
     if options.get("terminal_hydrogen_rotations"):
         steps.append("表面末端氢取向搜索（共用原始起点预算）")
+    if options.get("constrained_internal_samples"):
+        steps.append("固定接触锚点的内部构象提案（共用起点与拟合预算）")
     if options.get("chemical_exploration_fraction"):
         steps.append(f"弱接触软规则探索上限 {options['chemical_exploration_fraction']:.0%}")
     if backend is not None:

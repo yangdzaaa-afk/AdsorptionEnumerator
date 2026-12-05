@@ -398,6 +398,7 @@ class TerminalApp:
             options["conformer_policy"] = self.choice("参考策略：legacy 兼容；reference_only 仅参考；reference_ensemble 参考＋集合；resample 重采样",
                 ("legacy", "reference_only", "reference_ensemble", "resample"), options.get("conformer_policy", "legacy"))
             options["terminal_hydrogen_rotations"] = self.number("表面末端氢取向份数（0 关闭；2/3/4/6）", options.get("terminal_hydrogen_rotations", 0), minimum=0)
+            options["constrained_internal_samples"] = self.number("固定接触锚点的内部构象数（0–8；0 关闭）", options.get("constrained_internal_samples", 0), minimum=0)
             options["chemical_exploration_fraction"] = float(self.ask("弱接触探索份额（0–0.25；正数启用自适应调度）", str(options.get("chemical_exploration_fraction", 0.))))
             if options["chemical_exploration_fraction"]:
                 options["search_strategy"] = resolve_search_strategy({**options, "search_strategy": "adaptive"})

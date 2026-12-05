@@ -167,7 +167,7 @@ Cartesian
                   {"kind": "required_anchor", "indices": [6, 7]}]
         selected = normalize_selection(groups)
         first = request("load", path=str(poscar), metadata_path=str(metadata),
-                        selection=groups, size=[440, 330])
+                        selection=groups, size=[440, 330], display={"all_substrate": False})
         assert first["selection"] == selected
         assert first["info"]["selection_count"] == 5
         assert first["info"]["selection_visible_count"] == 4

@@ -64,3 +64,32 @@ def coverage_text(assessment):
     return (f"搜索覆盖：已执行计划分支 {plan['executed_branches']}/{plan['branches']}；"
             f"原始起点 {plan['raw_sampled']}/{plan['raw_budget']}；内部构象请求 {internal['requested']}、保留 {internal['retained']}。"
             " 未访问分支及化学排除原因已记录；这些统计不是势能面覆盖率。")
+
+
+def coverage_details(assessment):
+    """Readable desktop report; missing historical evidence stays unknown."""
+    if not assessment:
+        return "此任务没有记录搜索覆盖审计。可以继续浏览和导出，无法据此推断已搜索范围。"
+    from collections import Counter
+    from .result_labels import label
+    plan, geometry = assessment["plan"], assessment["geometry"]
+    chemical = assessment["chemical_rules"]
+    lines = [coverage_text(assessment), "",
+        f"有原始起点的分支：{plan['sampled_branches']}；确认空流：{plan['confirmed_empty_branches']}",
+        f"已采样位点：{geometry['sampled_site_count']}/{geometry['planned_site_count']}",
+        f"几何保留变体：{geometry['accepted_variants']}；严格重复：{geometry['strict_duplicates']}", "",
+        "各维度（计划 / 实际采样）："]
+    for key, title in (("mechanisms", "结合方式"), ("conformers", "内部构象")):
+        dimension = geometry["dimensions"][key]
+        lines.append(f"  {title}：{len(dimension['planned'])} / {len(dimension['sampled'])}；未采样 {len(dimension['not_sampled'])}")
+    reasons = Counter(row["reason"] for row in assessment["unvisited_branches"])
+    titles = {"chemical_exploration_budget": "软化学探索份额用尽", "cancelled": "任务已停止",
+              "fit_budget_exhausted": "内部拟合预算用尽", "raw_budget_or_unvisited_branch": "原始预算有限或分支未被访问"}
+    lines.extend(["", "未访问原因：", *[f"  {titles.get(key, key)}：{value} 个分支" for key, value in reasons.items()]])
+    lines.extend(["", f"软化学排除模式：{chemical['excluded_mode_count']}；弱接触探索模式：{chemical['weak_exploration_modes']}",
+        f"化学探索原始抽样：{chemical['exploration_draws']}；上限：{chemical['exploration_limit'] if chemical['exploration_limit'] is not None else '未启用'}",
+        "", "几何拒绝原因（按检查变体计数，可能多于原始起点数）：",
+        *[f"  {label(key)}：{value}" for key, value in geometry['rejection_counts_including_strict_duplicates'].items()],
+        "", "独立 DFT 低能盆地召回：未测量。完整内部空间／势能面覆盖：未测量。",
+        "完整逐分支记录保存在本任务的 coverage.json；以上数量不表示搜索已收敛。"])
+    return "\n".join(lines)

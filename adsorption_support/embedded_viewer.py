@@ -38,13 +38,14 @@ class _WorkerClient:
         self.outgoing = deque()
         self.condition = threading.Condition()
         self.stopped = False
-        environment = os.environ.copy()
+        from .native_launcher import viewer_runtime
+        python, environment = viewer_runtime()
         environment.update(_THREAD_ENV)
         stderr_path = self.directory / "worker.stderr.log"
         options = {"creationflags": subprocess.CREATE_NO_WINDOW} if os.name == "nt" else {}
         with stderr_path.open("w", encoding="utf-8") as stderr:
             self.process = subprocess.Popen(
-                [sys.executable, "-m", "adsorption_support.preview_worker", str(self.directory)],
+                [python, "-m", "adsorption_support.preview_worker", str(self.directory)],
                 cwd=str(Path(__file__).resolve().parent.parent),
                 env=environment, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                 stderr=stderr, text=True, encoding="utf-8", bufsize=1, **options,
@@ -214,10 +215,10 @@ class EmbeddedPreview(ttk.Frame):
         options = ttk.Frame(controls)
         options.pack(anchor="w", pady=(4, 0))
         self.display = {}
-        for field, label, default in (("show_labels", "编号", True),
-                                      ("all_substrate", "全部层", False),
+        for field, label, default in (("show_labels", "编号", False),
+                                      ("all_substrate", "全部层", True),
                                       ("show_contacts", "接触线", False),
-                                      ("show_cell", "晶胞", False)):
+                                      ("show_cell", "晶胞", True)):
             self.display[field] = tk.BooleanVar(self, value=default)
             ttk.Checkbutton(options, text=label, variable=self.display[field],
                             command=self._display_changed).pack(side="left", padx=(0, 7))

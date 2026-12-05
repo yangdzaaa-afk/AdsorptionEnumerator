@@ -94,6 +94,8 @@ DEFAULTS = {
     "required_anchor_indices": (),
     "chemistry_policy": "chon",
     "conformer_policy": "legacy", "terminal_hydrogen_rotations": 0, "chemical_exploration_fraction": 0.,
+    "constrained_internal_samples": 0, "joint_torsions": False, "experimental_multidentate": False,
+    "torsion_max_evaluations": 80,
     "task_name": "",
 }
 
@@ -102,7 +104,7 @@ SURFACE_SIDES = {"top": "上表面", "bottom": "下表面", "both": "双面"}
 GEOMETRY_MODES = {"slab": "自动检查真空表面", "manual": "手动指定表面模式（记录判断依据）"}
 CHEMISTRY_POLICIES = {"chon": "CHON 完整分子化学分析", "geometry": "保留全部几何假设"}
 BINDING_LABELS = {"single": "单齿", "chelate_same_center": "双齿连接同一中心", "cross_center": "双齿跨两个中心",
-                  "pi": "π 接触", "ring": "环面接触", "free": "自由取向"}
+                  "pi": "π 接触", "ring": "环面接触", "free": "自由取向", "triple": "三齿（实验）"}
 EXPERIMENT_KEYS = ("novelty_policy", "novelty_archive", "local_refinement", "local_search_policy", "local_max_depth")
 CHOICE_FIELDS = {"pipeline": PIPELINES, "surface_side": SURFACE_SIDES, "geometry_mode": GEOMETRY_MODES,
                 "chemistry_policy": CHEMISTRY_POLICIES, "distance_policy": DISTANCE_POLICIES,
@@ -303,8 +305,9 @@ def parse_settings(values: dict) -> dict:
         if len(numbers) != 1 or numbers[0] < minimum:
             raise InputError(field, f"{label}应为不小于 {minimum} 的整数。")
         options[field] = numbers[0]
-    if options["max_denticity"] > 2:
-        raise InputError("max_denticity", "当前最大结合齿数支持 1 或 2。")
+    experimental = bool(values.get("experimental_multidentate", False))
+    if options["max_denticity"] > (3 if experimental else 2):
+        raise InputError("max_denticity", "最大结合齿数支持 1、2；三齿需要启用实验多齿映射。")
     for field in ("reference_geometry", "energy_prune"):
         options[field] = bool(values.get(field, DEFAULTS[field]))
     for field, label in (("molecular_charge", "分子净电荷"), ("molecular_multiplicity", "自旋多重度")):
@@ -330,8 +333,8 @@ def parse_settings(values: dict) -> dict:
         options[field] = tuple(_numbers(value, field, label, integer=True, positive=True)) if value and str(value).strip() else ()
         if len(options[field]) != len(set(options[field])):
             raise InputError(field, f"{label}不能重复。")
-    if len(options["required_anchor_indices"]) not in (0, 1, 2):
-        raise InputError("required_anchor_indices", "当前支持指定一个单齿原子或两个同时双齿结合的原子编号。")
+    if len(options["required_anchor_indices"]) > (3 if experimental else 2):
+        raise InputError("required_anchor_indices", "支持最多两个必需锚点；三个需要启用实验多齿映射。")
     rule = values.get("surface_region_rule", "any")
     options["surface_region_rule"] = {"至少一个中心在选区内": "any", "全部中心都在选区内": "all"}.get(rule, rule)
     if options["surface_region_rule"] not in {"any", "all"}:
@@ -354,12 +357,13 @@ def parse_settings(values: dict) -> dict:
     config["options"] = options
     options["workflow_preset"] = values.get("workflow_preset") or None
     options["joint_torsions"] = bool(values.get("joint_torsions", False))
-    options["experimental_multidentate"] = False
+    options["experimental_multidentate"] = experimental
     options["torsion_max_evaluations"] = int(values.get("torsion_max_evaluations", 80))
     options["training_perturbations"] = bool(values.get("training_perturbations", False))
     options["conformer_policy"] = {title: key for key, title in CONFORMER_POLICIES.items()}.get(values.get("conformer_policy", "legacy"), values.get("conformer_policy", "legacy"))
     options["terminal_hydrogen_rotations"] = int(values.get("terminal_hydrogen_rotations", 0))
     options["chemical_exploration_fraction"] = float(values.get("chemical_exploration_fraction", 0.))
+    options["constrained_internal_samples"] = int(values.get("constrained_internal_samples", 0))
     raw_limit = values.get("fit_evaluation_budget")
     options["fit_evaluation_budget"] = int(raw_limit) if raw_limit is not None and str(raw_limit).strip() else None
     raw_scales = values.get("perturbation_scales")
@@ -374,7 +378,7 @@ def parse_settings(values: dict) -> dict:
     try:
         SamplingOptions.from_dict(options)
     except ValueError as error:
-        checked = (*EXPERIMENT_KEYS, "conformer_policy", "terminal_hydrogen_rotations", "chemical_exploration_fraction")
+        checked = (*EXPERIMENT_KEYS, "conformer_policy", "terminal_hydrogen_rotations", "chemical_exploration_fraction", "constrained_internal_samples")
         field = next((name for name in checked if name in str(error)), "search_strategy")
         raise InputError(field, str(error)) from error
     try:
@@ -825,6 +829,14 @@ class AdsorptionApp:
         self._choice(conformers, 5, "conformer_policy", "参考与构象策略", CONFORMER_POLICIES)
         self._entry(conformers, 6, "terminal_hydrogen_rotations", "表面末端氢取向份数（0 关闭）", width=12)
         self._entry(conformers, 7, "chemical_exploration_fraction", "自适应弱接触探索份额（0–0.25）", width=12)
+        self._entry(conformers, 8, "constrained_internal_samples", "锚点固定内部构象数（0–8）", "共用原始起点与拟合预算；只对合格分子力场采样环和柔性骨架。", width=12)
+        self._entry(conformers, 9, "torsion_max_evaluations", "单次内部拟合评价上限", width=12)
+        for row, field, label in ((10, "joint_torsions", "联合拟合多齿接触与非环扭转"),
+                                  (11, "experimental_multidentate", "启用实验三齿映射")):
+            button = ttk.Checkbutton(conformers, text=label, variable=self.values[field])
+            button.grid(row=row, column=0, columnspan=2, sticky="w", pady=4)
+            self._editable.append(button)
+            self._contact_widgets.append(button)
         pruning = ttk.LabelFrame(frame, text="筛选与去重", padding=12)
         pruning.grid(row=1, column=1, sticky="nsew", padx=(8, 0), pady=(0, 12))
         pruning.columnconfigure(1, weight=1)
@@ -1180,6 +1192,7 @@ class AdsorptionApp:
         for button in menu_actions:
             result_menu.add_command(label=button.cget("text"), command=button.invoke)
         result_menu.add_command(label="选择与排列结果列…", command=self.choose_result_columns)
+        result_menu.add_command(label="搜索覆盖与未访问区域…", command=self.show_search_coverage)
         result_menu.add_command(label="按相似性另存代表副本…", command=self.start_curation)
 
         def refresh_result_menu():
@@ -1320,6 +1333,25 @@ class AdsorptionApp:
         self.root.clipboard_clear()
         self.root.clipboard_append(command)
         self.status.set("可复现命令已复制到剪贴板。")
+
+    def show_search_coverage(self):
+        from .coverage_assessment import coverage_details
+        report = coverage_details(self._run_metadata.get("coverage_assessment") or self._run_metadata.get("source_search_coverage"))
+        window = tk.Toplevel(self.root)
+        window.title("搜索覆盖与未访问区域")
+        window.geometry("780x600")
+        frame = ttk.Frame(window, padding=12)
+        frame.pack(fill="both", expand=True)
+        text = tk.Text(frame, wrap="word", padx=10, pady=10)
+        scroll = ttk.Scrollbar(frame, orient="vertical", command=text.yview)
+        text.configure(yscrollcommand=scroll.set)
+        scroll.pack(side="right", fill="y")
+        text.pack(fill="both", expand=True)
+        text.insert("1.0", report)
+        text.configure(state="disabled")
+        ttk.Button(frame, text="关闭", command=window.destroy).pack(anchor="e", pady=(8, 0))
+        window.bind("<Escape>", lambda _event: window.destroy())
+        return window
 
     def show_setting_changes(self):
         baseline = getattr(self, "_run_settings_snapshot", self._settings_baseline) if self.result else self._settings_baseline
@@ -3605,8 +3637,11 @@ class AdsorptionApp:
         if path is None:
             return
         try:
-            native = (importlib.util.find_spec("PySide6") is not None
+            from .native_launcher import viewer_runtime
+            python, _ = viewer_runtime()
+            native = (python != sys.executable or (importlib.util.find_spec("PySide6") is not None
                       and importlib.util.find_spec("vtkmodules") is not None)
+                      )
             if native:
                 self.open_native_preview(path)
             else:
@@ -3620,7 +3655,9 @@ class AdsorptionApp:
         if self._closing or self._destroyed:
             return None
         path = Path(path).resolve()
-        command = [sys.executable, "-m", "adsorption_support.viewer", "--poscar", str(path)]
+        from .native_launcher import viewer_runtime
+        python, _ = viewer_runtime()
+        command = [python, "-m", "adsorption_support.viewer", "--poscar", str(path)]
         if self.result and self.result.get("metadata"):
             command.extend(["--metadata", str(Path(self.result["metadata"]).resolve())])
         selected = self.tree.selection()
@@ -3645,7 +3682,8 @@ class AdsorptionApp:
     def _start_native_request(self, request):
         path, command = request["path"], request["command"]
         log_path = path.parent / f"viewer-{uuid.uuid4().hex[:10]}.log"
-        child_env = os.environ.copy()
+        from .native_launcher import viewer_runtime
+        _, child_env = viewer_runtime()
         child_env.update(OMP_NUM_THREADS="1", OPENBLAS_NUM_THREADS="1", MKL_NUM_THREADS="1", VTK_SMP_MAX_THREADS="2")
         with log_path.open("w", encoding="utf-8") as handle:
             process = subprocess.Popen(command, cwd=Path(__file__).resolve().parent.parent,
