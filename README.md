@@ -1,6 +1,8 @@
 # AdsorptionEnumerator
 
-独立的吸附初始构型生成桌面程序。导入表面 POSCAR，输入分子名称、SMILES、CAS 或本地分子文件，枚举周期位点、结合方式、取向和内部构象，筛除严重碰撞并严格去重，最后浏览、勾选和导出 POSCAR。
+独立的吸附构型生成、筛选与 VASP 计算推荐程序。导入表面 POSCAR，输入分子名称、SMILES、CAS 或本地分子文件，枚举周期位点、结合方式、取向和内部构象，筛除严重碰撞并严格去重，最后浏览、勾选和导出 POSCAR。
+
+程序服务于**自主势函数训练的数据准备**与**较优吸附构型搜索**：前者关注覆盖、多样性和能量／力标注价值，允许保留合理的高能及非平衡构型；后者关注潜在低能结构和不同盆地代表，减少不必要的 VASP 优化。现有公共势函数提供辅助能量、力和有限预优化，VASP 数据用于科学验证。模型接入基础设施阶段性冻结，后续开发集中于上述科研用途。当前推荐以构型搜索为主，两种科研目标的独立分流、训练选样和停止策略尚未完整实现；`single_point`／`screen_relax` 表示计算方式。详见[正式项目定位与验收准则](docs/PROJECT_SCOPE.zh-CN.md)。
 
 **当前版本：3.9。** 几何生成在本地运行，不依赖大语言模型、API token、Chem Compute 或集群服务。CLI 与新任务默认离线；Linux 终端向导始终离线，支持导入本地名称/CAS—SMILES 库。参数 CLI 可在有网络环境显式启用 `--online` 查询 PubChem。
 
@@ -128,6 +130,7 @@ start_windows.bat            Windows 启动入口
 ```
 
 - [完整使用与科学参数说明](docs/USER_GUIDE.zh-CN.md)
+- [项目定位、两种科研用途与开发优先级](docs/PROJECT_SCOPE.zh-CN.md)
 - [当前验证记录](docs/VALIDATION.md)
 - [40 项交互验收状态](docs/INTERACTION_ACCEPTANCE.zh-CN.md)
 - [CHON 离线化学规则、调研依据与测试范围](docs/CHON_CHEMISTRY.zh-CN.md)
