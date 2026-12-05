@@ -58,6 +58,13 @@ done
 graphics_libraries="$SCRIPT_DIR/.backends/native-runtime/lib"
 if [ "$needs_desktop" -eq 1 ] && [ -d "$graphics_libraries" ]; then
     export SINGULARITYENV_LD_LIBRARY_PATH="$graphics_libraries${SINGULARITYENV_LD_LIBRARY_PATH:+:$SINGULARITYENV_LD_LIBRARY_PATH}"
+    desktop_runtime="$SCRIPT_DIR/.backends/desktop-runtime"
+    if [ -f "$desktop_runtime/validated.json" ]; then
+        export SINGULARITYENV_PYTHONPATH="$desktop_runtime/python${SINGULARITYENV_PYTHONPATH:+:$SINGULARITYENV_PYTHONPATH}"
+        export SINGULARITYENV_LD_LIBRARY_PATH="$desktop_runtime/lib:$SINGULARITYENV_LD_LIBRARY_PATH"
+        export SINGULARITYENV_TCL_LIBRARY="$desktop_runtime/lib/tcl8.6"
+        export SINGULARITYENV_TK_LIBRARY="$desktop_runtime/lib/tk8.6"
+    fi
     if [ -f "$SCRIPT_DIR/.backends/native-runtime/fonts.conf" ]; then
         export SINGULARITYENV_FONTCONFIG_FILE="${SINGULARITYENV_FONTCONFIG_FILE:-$SCRIPT_DIR/.backends/native-runtime/fonts.conf}"
     fi

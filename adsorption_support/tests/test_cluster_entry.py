@@ -14,16 +14,22 @@ ROOT = Path(__file__).resolve().parents[2]
 
 
 @pytest.mark.skipif(os.name == "nt", reason="Linux container wrapper requires a POSIX shell")
+@pytest.mark.parametrize("private_runtime", ["absent", "unvalidated", "validated"])
 @pytest.mark.parametrize("arguments,desktop", [([], True), (["POSCAR"], True),
     (["--cli", "--adsorbate", "smiles:O"], False), (["cli", "smiles:O"], False), (["tui"], False)])
-def test_real_cluster_script_routes_without_forcing_terminal_and_keeps_resource_caps(tmp_path, arguments, desktop):
+def test_real_cluster_script_routes_without_forcing_terminal_and_keeps_resource_caps(tmp_path, arguments, desktop, private_runtime):
     project = tmp_path/"cluster project"
     libraries = project/".backends/native-runtime/lib"
     libraries.mkdir(parents=True)
     (libraries.parent/"fonts.conf").write_text("test-font-config", encoding="utf-8")
+    private = project/".backends/desktop-runtime"
+    if private_runtime != "absent":
+        private.mkdir()
+        if private_runtime == "validated":
+            (private/"validated.json").write_text('{}', encoding="utf-8")
     fake = tmp_path/"singularity-probe"
     fake.write_text(f"#!{sys.executable}\nimport json,os,sys\n"
-        "keys=['ADSORPTION_MEMORY_BUDGET_GB','ADSORPTION_CPU_MAX','OPENBLAS_NUM_THREADS','LD_LIBRARY_PATH','FONTCONFIG_FILE']\n"
+        "keys=['ADSORPTION_MEMORY_BUDGET_GB','ADSORPTION_CPU_MAX','OPENBLAS_NUM_THREADS','LD_LIBRARY_PATH','FONTCONFIG_FILE','PYTHONPATH','TCL_LIBRARY','TK_LIBRARY']\n"
         "print(json.dumps({'args':sys.argv[1:],'env':{k:os.environ.get('SINGULARITYENV_'+k)for k in keys}}))\n", encoding="utf-8")
     fake.chmod(0o755)
     script = project/"run_cluster.sh"
@@ -34,6 +40,8 @@ def test_real_cluster_script_routes_without_forcing_terminal_and_keeps_resource_
     environment = dict(os.environ, ADSORPTION_MEMORY_BUDGET_GB="20", ADSORPTION_CPU_MAX="10")
     environment.pop("SINGULARITYENV_LD_LIBRARY_PATH", None)
     environment.pop("SINGULARITYENV_FONTCONFIG_FILE", None)
+    for key in ('PYTHONPATH', 'TCL_LIBRARY', 'TK_LIBRARY'):
+        environment.pop('SINGULARITYENV_'+key, None)
     completed = subprocess.run([str(script), *arguments], capture_output=True, text=True,
                                encoding="utf-8", env=environment, cwd=tmp_path, timeout=10)
     assert completed.returncode == 0, completed.stderr
@@ -42,5 +50,9 @@ def test_real_cluster_script_routes_without_forcing_terminal_and_keeps_resource_
     assert result["env"]["ADSORPTION_MEMORY_BUDGET_GB"] == "20"
     assert result["env"]["ADSORPTION_CPU_MAX"] == "10"
     assert result["env"]["OPENBLAS_NUM_THREADS"] == "1"
-    assert result["env"]["LD_LIBRARY_PATH"] == (str(libraries) if desktop else None)
+    activated = desktop and private_runtime == "validated"
+    assert result["env"]["LD_LIBRARY_PATH"] == (str(private/'lib')+':'+str(libraries) if activated else str(libraries) if desktop else None)
     assert result["env"]["FONTCONFIG_FILE"] == (str(libraries.parent/"fonts.conf") if desktop else None)
+    assert result["env"]["PYTHONPATH"] == (str(private/'python') if activated else None)
+    assert result["env"]["TCL_LIBRARY"] == (str(private/'lib/tcl8.6') if activated else None)
+    assert result["env"]["TK_LIBRARY"] == (str(private/'lib/tk8.6') if activated else None)

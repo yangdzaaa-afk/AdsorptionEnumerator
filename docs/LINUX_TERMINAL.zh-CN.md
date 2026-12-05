@@ -54,7 +54,9 @@ macOS/Windows 的 wheel 不能直接用于 Linux。跨平台下载时须显式�
 
 课题组已配置 MobaXterm 的 SSH X11 转发时，运行 `adsorb` 使用完整桌面操作；已有结果可从桌面“打开已有结果”选择。使用旧文字流程时运行 `adsorb tui`，再在结果列表输入 `v`，打开 Linux Qt/VTK 球棍窗口；也可以运行 `adsorb view /结果目录`。集群启动器将当前 SSH 会话的 `DISPLAY` 和 X11 cookie 传入容器。勾选、备注和视角保存在 `browse_state.json`。该窗口独立于 VESTA，不需要把结构交给 VESTA 管理。
 
-站点若通过自定义 `run_cluster.sh` 安装命令，旧启动器末行的强制 `--tui` 会继续进入文字界面。迁移时保留既有容器、X11 绑定、资源预算和模型环境，将容器内最后的程序入口改为 `python /项目目录/adsorption_support/launcher.py --linux-entry "$@"`。桌面解释器需有 tkinter；已有隔离 Qt/VTK 环境可继续复用。本次源码更新不自动改写站点启动器。
+站点若通过 `run_cluster.sh` 安装命令，需要同时部署这个脚本；仅更新 Python 源码无法改变旧脚本强制 `--tui` 的行为。当前脚本调用 `python /项目目录/adsorption_support/launcher.py --linux-entry "$@"`，默认打开桌面，保留 `--cli` 和 `tui`。容器、X11 绑定、资源预算和模型环境沿用站点原配置。
+
+此站点的共享 Python 已有 Tk，但原 Tk 为 noxft 构建，中文控件可触发 X11 `BadValue` 或挂起。项目使用独立的 `.backends/desktop-runtime`，不修改共享 Python／Conda。维护时可用 `tools/prepare_cluster_desktop.py` 从已核验、已解包的同版本 Xft Tk 包建立暂存运行库；工具复制匹配的 `_tkinter`、Tcl/Tk 和 Xft，记录来源、修改前后散列及全部文件散列，不自行下载或激活。完成中文字体、完整窗口构建与正常关闭测试后，写入含验收证据的 `validated.json` 才会由启动器启用。未经验证的目录不会加载；CLI／文字向导不启用这套桌面库。
 
 Qt/VTK 是可选组件，安装在专用查看环境中；终端由核心环境运行，只有输入 `v` 或执行 `adsorb view` 时才启动三维查看进程。
 
