@@ -674,7 +674,7 @@ def parser() -> argparse.ArgumentParser:
 
 
 def cli(argv: list[str] | None = None) -> int:
-    if any(flag in (sys.argv[1:] if argv is None else argv) for flag in ("--tui", "--json")):
+    if any(flag in (sys.argv[1:] if argv is None else argv) for flag in ("--tui", "--cli", "--json")):
         for stream in (sys.stdin, sys.stdout, sys.stderr):
             if hasattr(stream, "reconfigure"):
                 stream.reconfigure(encoding="utf-8")

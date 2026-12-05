@@ -101,9 +101,11 @@ def test_real_cli_json_is_one_document_and_progress_is_stderr(tmp_path):
     assert "搜索覆盖" in result.stderr
 
 
-def test_real_cli_without_species_never_prompts_or_opens_tk():
+@pytest.mark.parametrize("encoding", ["utf-8", "ascii"])
+def test_real_cli_without_species_never_prompts_or_opens_tk(encoding):
     result = subprocess.run([sys.executable, str(ROOT/"adsorption-C.py"), "--cli"],
-                            input="", capture_output=True, text=True, encoding="utf-8", timeout=15)
+                            input="", capture_output=True, text=True, encoding="utf-8", timeout=15,
+                            env=dict(os.environ, PYTHONIOENCODING=encoding, PYTHONUTF8="0"))
     assert result.returncode == 2
     assert "不会打开交互提示" in result.stderr and not result.stdout
 

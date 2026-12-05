@@ -34,7 +34,7 @@ adsorb --cli --json --poscar /work/Ag/POSCAR \
   > result.json 2> progress.log
 ```
 
-`--json` 的 stdout 为一份 `adsorption-cli-result-1` 文档，含 `exit_code` 和 `result`，结果保留 output、metadata、文件路径及统计；生成输入错误记录 `error`。进度与诊断在 stderr。参数语法错误由 argparse 返回 2 并写 stderr，不能假设每种进程失败都生成 JSON。普通不带 `--json` 的日志输出仍保留。
+`--json` 的 stdout 为一份 `adsorption-cli-result-1` 文档，含 `exit_code` 和 `result`，结果保留 output、metadata、文件路径及统计；生成输入错误记录 `error`。进度与诊断在 stderr。参数语法错误由 argparse 返回 2 并写 stderr，不能假设每种进程失败都生成 JSON。普通不带 `--json` 的日志输出仍保留。显式 CLI、JSON 与文字向导均使用 UTF-8 标准流，严格 ASCII／Windows 环境也保留可读中文错误。
 
 退出码：0 完成；2 参数或输入错误；3 无有效候选；4 后处理未完整完成；5 内部拟合预算用尽且部分结果保留；130 取消。脚本同时检查退出码及结果状态。
 
