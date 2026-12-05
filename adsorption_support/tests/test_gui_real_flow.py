@@ -28,6 +28,38 @@ def wait_for(root, predicate, *, timeout=30):
     root.update_idletasks()
 
 
+def test_desktop_entry_maps_the_completed_window_and_closes(tmp_path, monkeypatch):
+    original = gui.create_app
+    mapped = []
+    errors = []
+
+    def create(root, callback, defaults=None, **kwargs):
+        root.update_idletasks()
+        assert not root.winfo_ismapped()
+        root.report_callback_exception = lambda *args: errors.append(str(args[1]))
+        app = original(root, callback, defaults, **kwargs)
+        root.update_idletasks()
+        assert not root.winfo_ismapped()
+
+        def finish():
+            try:
+                mapped.append(bool(root.winfo_ismapped()))
+            finally:
+                app.close()
+
+        root.after(100, finish)
+        return app
+
+    monkeypatch.setattr(gui, "create_app", create)
+    try:
+        gui.run_gui(lambda **_kwargs: None,
+                    dict(gui.DEFAULTS, poscar="", adsorbate="", output=str(tmp_path)))
+    except gui.tk.TclError as error:
+        pytest.skip(f"Tk display unavailable: {error}")
+    assert mapped == [True]
+    assert not errors
+
+
 def test_offline_generate_pick_five_export_move_and_reopen(tmp_path, monkeypatch):
     pytest.importorskip("vtkmodules")
     script = Path(__file__).resolve().parents[2] / "adsorption-C.py"

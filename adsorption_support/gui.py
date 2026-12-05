@@ -3918,7 +3918,11 @@ def run_gui(generate_callback: Callable, defaults: dict | None = None, *, resolv
         app = None
         guard.attach(root)
         try:
+            # Build once before mapping the window. Incremental mapping causes
+            # repeated layout/X11 round trips on a forwarded remote display.
+            root.withdraw()
             app = create_app(root, generate_callback, defaults, resolver_callback=resolver_callback)
+            root.deiconify()
             root.mainloop()
         finally:
             if app is not None and not app._destroyed:
