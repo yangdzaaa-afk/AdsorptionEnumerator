@@ -87,7 +87,7 @@ GUI 在高级接触设置选择“渐进自适应采样（实验）”；终端�
 
 固定 32 个起点的合成表面／SMILES 小试已验证这条流程可以工作，并检查了平躺、竖直等姿态覆盖；严格不重复数量、几何通过率与低能盆地召回分别解释。使用说明、逐例结果及复跑入口见[渐进搜索](docs/ADAPTIVE_SEARCH.zh-CN.md)。
 
-可选结构反馈与父候选局部采样通过 CLI／Python 接入：在 `--search-strategy adaptive` 后添加 `--novelty-policy structural`，局部提案另加 `--local-refinement`。两者共用原始预算，独立记录实验版本，稳定默认不变。位点生成器改为按需创建；`tools/compare_search.py` 支持多预算成对对照及准备阶段资源测量，`tools/read_dft_results.py` 回读已有 VASP 结果并核对科学资格。真实 DFT 召回仍未测量；实现、反例、复跑格式与验收边界见[本轮科学搜索验收](docs/SCIENTIFIC_SEARCH_ACCEPTANCE.zh-CN.md)。
+可选结构反馈与父候选局部采样已接入 CLI、Python 和桌面“实验搜索设置”：在 `--search-strategy adaptive` 后添加 `--novelty-policy structural`；`--novelty-archive stratified` 启用最多 512 个代表的分层替换档案，`--local-refinement --local-search-policy multiscale --local-max-depth 3` 启用经过几何审核的子候选递归加密。全局和局部共用原始预算，稳定默认不变。`tools/compare_search.py --suite representative12 --isolated` 支持冻结的逐体系多构象／多齿配置与独立进程资源对照；`tools/read_dft_results.py` 可冻结原始候选台账、真实选样顺序与 DFT 输入散列，再回读已有 VASP 结果。真实 DFT 盆地召回和 ML 能量／力误差仍未测量。实现与 504 次固定预算消融见[复杂体系搜索验收](docs/SEARCH_BENCHMARK_20261205.zh-CN.md)，上轮实现记录见[首次科学搜索验收](docs/SCIENTIFIC_SEARCH_ACCEPTANCE.zh-CN.md)。
 
 ## 科学能力与验证边界
 
