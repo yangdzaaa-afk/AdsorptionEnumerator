@@ -14,6 +14,7 @@ for variable in OPENBLAS_NUM_THREADS OMP_NUM_THREADS MKL_NUM_THREADS NUMEXPR_NUM
     export "SINGULARITYENV_${variable}=1"
 done
 export SINGULARITYENV_QT_X11_NO_MITSHM=1
+export SINGULARITYENV_QT_XCB_NO_MITSHM=1
 if [ -f "$SCRIPT_DIR/.backends/native-runtime/locale/C.utf8/LC_CTYPE" ]; then
     export SINGULARITYENV_LOCPATH="$SCRIPT_DIR/.backends/native-runtime/locale"
     export SINGULARITYENV_LANG=C.utf8
@@ -75,6 +76,13 @@ desktop_python="$SCRIPT_DIR/.backends/native-env/bin/python"
 if [ "$needs_desktop" -eq 1 ] && [ -f "$SCRIPT_DIR/.backends/desktop-runtime/validated.json" ] \
     && [ -f "$SCRIPT_DIR/.backends/native-env/desktop-validated.json" ] && [ -x "$desktop_python" ]; then
     application_python="$desktop_python"
+fi
+
+if [ "$needs_desktop" -eq 1 ] && [ "${ADSORPTION_X11_RASTER:-auto}" != 0 ] \
+    && [ -f "$SCRIPT_DIR/.backends/desktop-runtime/x11-raster.json" ] \
+    && /public/apps/anaconda3/bin/python "$SCRIPT_DIR/tools/prepare_cluster_x11.py" --verify --root "$SCRIPT_DIR" >/dev/null 2>&1; then
+    export SINGULARITYENV_LD_PRELOAD="$SCRIPT_DIR/.backends/desktop-runtime/lib/libadsorb-x11.so${SINGULARITYENV_LD_PRELOAD:+:$SINGULARITYENV_LD_PRELOAD}"
+    export SINGULARITYENV_ADSORPTION_X11_RASTER="${ADSORPTION_X11_RASTER:-auto}"
 fi
 
 exec nice -n 10 "$SINGULARITY" exec --cleanenv \

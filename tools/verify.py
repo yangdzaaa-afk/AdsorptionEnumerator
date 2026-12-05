@@ -12,7 +12,7 @@ import tempfile
 
 ROOT = Path(__file__).resolve().parent.parent
 TESTS = ROOT / "adsorption_support" / "tests"
-RENDER = {"test_viewer.py", "test_viewer_performance.py", "test_preview_worker.py", "test_selection_preview.py", "test_native_results.py"}
+RENDER = {"test_viewer.py", "test_viewer_performance.py", "test_preview_worker.py", "test_selection_preview.py", "test_native_results.py", "test_x11_raster.py"}
 TK_ADAPTERS = {"test_file_drop.py", "test_input_preflight.py", "test_input_selection_logic.py"}
 
 

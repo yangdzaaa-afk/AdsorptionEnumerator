@@ -66,3 +66,35 @@ def test_real_cluster_script_routes_without_forcing_terminal_and_keeps_resource_
     assert result["env"]["PYTHONPATH"] == (str(private/'python') if activated else None)
     assert result["env"]["TCL_LIBRARY"] == (str(private/'lib/tcl8.6') if activated else None)
     assert result["env"]["TK_LIBRARY"] == (str(private/'lib/tk8.6') if activated else None)
+
+
+@pytest.mark.skipif(os.name == "nt", reason="Linux container wrapper requires a POSIX shell")
+@pytest.mark.parametrize("arguments,qualified,setting,active", [
+    ([], True, "auto", True), ([], True, "1", True), ([], True, "0", False),
+    ([], False, "auto", False), (["--cli"], True, "1", False),
+    (["tui"], True, "1", False), (["view"], True, "1", False),
+])
+def test_cluster_transport_is_verified_and_gui_only(tmp_path, arguments, qualified, setting, active):
+    project = tmp_path / "project"
+    runtime = project / ".backends/desktop-runtime"
+    runtime.mkdir(parents=True)
+    (runtime / "x11-raster.json").write_text("{}", encoding="utf-8")
+    (project / "tools").mkdir()
+    (project / "tools/prepare_cluster_x11.py").write_text(
+        f"raise SystemExit({0 if qualified else 1})", encoding="utf-8")
+    fake = tmp_path / "singularity"
+    fake.write_text(f"#!{sys.executable}\nimport json, os\nprint(json.dumps(dict(os.environ)))", encoding="utf-8")
+    fake.chmod(0o755)
+    source = (ROOT / "run_cluster.sh").read_text(encoding="utf-8")
+    source = source.replace("SINGULARITY=/public/apps/singularity/3.9.2/bin/singularity", "SINGULARITY=" + shlex.quote(str(fake)))
+    source = source.replace("/public/apps/anaconda3/bin/python", shlex.quote(sys.executable))
+    script = project / "run_cluster.sh"
+    script.write_text(source, encoding="utf-8")
+    environment = dict(os.environ, ADSORPTION_X11_RASTER=setting, SINGULARITYENV_LD_PRELOAD="/external.so")
+    completed = subprocess.run(["bash", str(script), *arguments], capture_output=True, text=True,
+                               encoding="utf-8", env=environment, timeout=10)
+    assert completed.returncode == 0, completed.stderr
+    output = json.loads(completed.stdout)
+    expected = str(runtime / "lib/libadsorb-x11.so") + ":/external.so" if active else "/external.so"
+    assert output["SINGULARITYENV_LD_PRELOAD"] == expected
+    assert output["SINGULARITYENV_QT_XCB_NO_MITSHM"] == "1"

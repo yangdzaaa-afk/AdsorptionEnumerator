@@ -22,7 +22,7 @@ import time
 import tkinter as tk
 from tkinter import filedialog, ttk
 
-from .preview_worker import normalize_selection
+from .preview_worker import normalize_selection, remote_preview
 
 
 _THREAD_ENV = {"OMP_NUM_THREADS": "1", "OPENBLAS_NUM_THREADS": "1",
@@ -179,7 +179,13 @@ class EmbeddedPreview(ttk.Frame):
         self._request_pending = False
         self._last_activity = time.monotonic()
         self._expanded = False
+        self._remote_preview = remote_preview()
         self._image = None
+        self._image_position = None
+        self._last_preview_info = None
+        self._last_sent_size = None
+        self._message_visible = True
+        self._info_wraplength = None
         self._last_position = None
         self._start_position = None
         self._drag_delta = [0.0, 0.0]
@@ -335,7 +341,7 @@ class EmbeddedPreview(ttk.Frame):
 
     def _size(self):
         width, height = max(240, self.canvas.winfo_width()), max(180, self.canvas.winfo_height())
-        maximum = (1600, 1200) if self._expanded else (1100, 825)
+        maximum = (720, 540) if self._remote_preview else ((1600, 1200) if self._expanded else (1100, 825))
         scale = min(1.0, maximum[0] / width, maximum[1] / height)
         return [max(240, int(width * scale)), max(180, int(height * scale))]
 
@@ -357,12 +363,14 @@ class EmbeddedPreview(ttk.Frame):
                 self._error(f"无法启动三维预览：{error}")
                 return
         self._message(f"正在载入 {Path(path).name}…")
+        self._last_sent_size = self._size()
         self._send("load", path=self._path,
                    metadata_path=str(Path(metadata_path).expanduser().resolve()) if metadata_path else None,
                    camera_key=self._camera_key, candidate=candidate,
                    camera=self._restore_next.pop(self._camera_key, None),
                    selection=deepcopy(self._selection),
-                   display=self.get_state()["display"], size=self._size())
+                   display=self.get_state()["display"], size=self._last_sent_size,
+                   remote_preview=self._remote_preview)
 
     def clear(self, message="没有可预览的构型。"):
         if self._closed:
@@ -371,8 +379,10 @@ class EmbeddedPreview(ttk.Frame):
         self._path = None
         self._selection = []
         self._last_frame_info = {}
+        if self._image is not None:
+            self.canvas.itemconfigure(self._canvas_image, image="")
         self._image = None
-        self.canvas.itemconfigure(self._canvas_image, image="")
+        self._image_position = None
         self._message(message)
         self._send("clear")
 
@@ -381,12 +391,25 @@ class EmbeddedPreview(ttk.Frame):
         self._resize()
 
     def _message(self, text):
+        if self._message_visible and self._status_text == str(text):
+            return
         self._status_text = str(text)
+        self._message_visible = True
         self.canvas.itemconfigure(self._canvas_message, text=text, state="normal")
         self.canvas.tag_raise(self._canvas_message)
 
     def _schedule_poll(self):
-        self._poll_job = self.after(35, self._poll)
+        interval = 200 if self._worker is None else (80 if self._remote_preview else 35)
+        self._poll_job = self.after(interval, self._poll)
+
+    def _position_image(self):
+        if self._image is None:
+            return
+        position = (max(0, (self.canvas.winfo_width() - self._image.width()) / 2),
+                    max(0, (self.canvas.winfo_height() - self._image.height()) / 2))
+        if position != self._image_position:
+            self.canvas.coords(self._canvas_image, *position)
+            self._image_position = position
 
     def _poll(self):
         self._poll_job = None
@@ -416,29 +439,39 @@ class EmbeddedPreview(ttk.Frame):
                     self.on_atom(event.get("atom"))
                 elif event.get("event") == "exported":
                     self.info_text.set(f"图像已保存：{event['path']}")
+                    self._last_preview_info = None
             if latest_frame is not None:
                 try:
-                    image = tk.PhotoImage(master=self.canvas, file=latest_frame["path"])
+                    if self._image is None:
+                        image = tk.PhotoImage(master=self.canvas, file=latest_frame["path"])
+                    else:
+                        self._image.configure(file=latest_frame["path"])
+                        image = self._image
                 except (tk.TclError, OSError):
                     image = None  # a newer frame may already have replaced it
                 finally:
                     client._discard_frame(latest_frame)
                 if image is not None:
+                    first_image = self._image is None
                     self._image = image
-                    self.canvas.itemconfigure(self._canvas_image, image=image)
-                    self.canvas.coords(self._canvas_image,
-                                       max(0, (self.canvas.winfo_width() - image.width()) / 2),
-                                       max(0, (self.canvas.winfo_height() - image.height()) / 2))
-                    self.canvas.itemconfigure(self._canvas_message, state="hidden")
+                    if first_image:
+                        self.canvas.itemconfigure(self._canvas_image, image=image)
+                    if self._message_visible:
+                        self.canvas.itemconfigure(self._canvas_message, state="hidden")
+                        self._message_visible = False
+                    self._position_image()
                     info = latest_frame.get("info", {})
                     self._last_frame_info = deepcopy(info)
                     anchors = ", ".join(f"#{index}" for index in info.get("anchors", [])) or "未指定"
-                    self.info_text.set(
+                    preview_info = (
                         f"{info.get('bond_source', '分子键来源未知')} · 锚点 {anchors}"
                         + f" · 周期镜像球 {info.get('periodic_images', 0)}"
                         + (f"\n已选 {info['selection_count']} 个，当前可见 {info.get('selection_visible_count', 0)} 个"
                            if info.get("selection_count") else "")
                         + "\n左键旋转 · 右键/Shift+拖动平移 · 滚轮缩放 · 双击放大")
+                    if preview_info != self._last_preview_info:
+                        self.info_text.set(preview_info)
+                        self._last_preview_info = preview_info
                     camera_key = latest_frame.get("camera_key")
                     if camera_key is not None and isinstance(latest_frame.get("camera"), dict):
                         self._cameras[camera_key] = latest_frame["camera"]
@@ -470,12 +503,19 @@ class EmbeddedPreview(ttk.Frame):
     def _resize(self, _event=None):
         if self._resize_job is not None:
             self.after_cancel(self._resize_job)
-        self.info.configure(wraplength=max(220, self.winfo_width()))
+        wraplength = max(220, self.winfo_width())
+        if wraplength != self._info_wraplength:
+            self.info.configure(wraplength=wraplength)
+            self._info_wraplength = wraplength
         self._resize_job = self.after(100, self._resized)
 
     def _resized(self):
         self._resize_job = None
-        self._send("size", size=self._size())
+        self._position_image()
+        size = self._size()
+        if size != self._last_sent_size:
+            self._send("size", size=size)
+            self._last_sent_size = size
 
     def _press(self, event):
         self.canvas.focus_set()
@@ -492,8 +532,10 @@ class EmbeddedPreview(ttk.Frame):
         x, y = self._last_position
         self._last_position = (event.x, event.y)
         width, height = self._size()
-        self._drag_delta[0] += (event.x - x) * width / max(1, self.canvas.winfo_width())
-        self._drag_delta[1] += (event.y - y) * height / max(1, self.canvas.winfo_height())
+        displayed_width = self._image.width() if self._image is not None else self.canvas.winfo_width()
+        displayed_height = self._image.height() if self._image is not None else self.canvas.winfo_height()
+        self._drag_delta[0] += (event.x - x) * width / max(1, displayed_width)
+        self._drag_delta[1] += (event.y - y) * height / max(1, displayed_height)
         if self._motion_job is None:
             self._motion_job = self.after(35, self._flush_motion)
 

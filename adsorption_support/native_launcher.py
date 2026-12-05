@@ -43,6 +43,16 @@ def viewer_runtime():
     installed = ROOT / ".backends/native-env/bin/python"
     python = configured or (str(installed) if installed.is_file() else sys.executable)
     environment = dict(os.environ, PYTHONDONTWRITEBYTECODE="1")
+    environment.pop("ADSORPTION_X11_GUI_PID", None)
+    raster = str(ROOT / ".backends/desktop-runtime/lib/libadsorb-x11.so")
+    if environment.get("LD_PRELOAD"):
+        libraries = [path for path in re.split(r"[\s:]+", environment["LD_PRELOAD"]) if path and path != raster]
+        if libraries:
+            environment["LD_PRELOAD"] = ":".join(libraries)
+        else:
+            environment.pop("LD_PRELOAD", None)
+    environment.setdefault("QT_X11_NO_MITSHM", "1")
+    environment.setdefault("QT_XCB_NO_MITSHM", "1")
     environment["PYTHONPATH"] = str(ROOT) + os.pathsep + environment.get("PYTHONPATH", "")
     for name in ("OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "VTK_SMP_MAX_THREADS", "LP_NUM_THREADS"):
         environment[name] = "1"

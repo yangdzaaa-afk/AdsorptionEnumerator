@@ -35,6 +35,8 @@ def test_selection_normalizes_indices_and_required_anchors_take_precedence():
 def test_parent_load_keeps_selection_but_clear_drops_it_without_camera_persistence(tmp_path):
     preview = object.__new__(EmbeddedPreview)
     preview._closed = False
+    preview._remote_preview = False
+    preview._image = None
     preview._selection = []
     preview._revision = 0
     preview._worker = SimpleNamespace(process=SimpleNamespace(poll=lambda: None))

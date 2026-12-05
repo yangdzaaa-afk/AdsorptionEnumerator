@@ -25,7 +25,8 @@ def _worker_events(process, events):
             continue
 
 
-def test_worker_renders_and_restores_camera_for_same_surface_key(tmp_path):
+@pytest.mark.parametrize('remote',[False,True])
+def test_worker_renders_and_restores_camera_for_same_surface_key(tmp_path,remote):
     structure = Structure(
         Lattice.orthorhombic(10, 10, 18),
         ["Cu", "Cu", "Cu", "Cu", "O", "C", "O"],
@@ -48,6 +49,7 @@ def test_worker_renders_and_restores_camera_for_same_surface_key(tmp_path):
     environment = os.environ.copy()
     environment.update(OMP_NUM_THREADS="1", OPENBLAS_NUM_THREADS="1",
                        MKL_NUM_THREADS="1", VTK_SMP_MAX_THREADS="2")
+    environment['ADSORPTION_VIEWER_PROFILE']='remote'if remote else'local'
     process = subprocess.Popen(
         [sys.executable, "-m", "adsorption_support.preview_worker", str(output)],
         cwd=Path(__file__).resolve().parents[2], env=environment,
@@ -80,12 +82,17 @@ def test_worker_renders_and_restores_camera_for_same_surface_key(tmp_path):
         viewport_size = [1100, 460]
         resized = request({"op": "size", "request_id": 11, "revision": 1,
                            "size": viewport_size})
+        if remote:
+            viewport_size=resized['viewport_size']
+            assert viewport_size[0]<=720 and viewport_size[1]<=540
         interacting = request({"op": "quality", "request_id": 12, "revision": 1,
                                 "interacting": True})
         assert struct.unpack(">II", Path(interacting["path"]).read_bytes()[16:24]) == tuple(viewport_size)
         assert interacting["viewport_size"] == viewport_size
         assert interacting["render_size"][0] <= 650
         assert interacting["render_size"][1] <= 488
+        if remote:
+            assert interacting['render_size'][0]<=400 and interacting['render_size'][1]<=300
         assert interacting["render_size"][0] / interacting["render_size"][1] == pytest.approx(
             viewport_size[0] / viewport_size[1], rel=.004)
         assert interacting["camera"] == resized["camera"]
@@ -195,9 +202,23 @@ def test_actual_tk_viewport_lifecycle_state_and_latest_scene_are_isolated(tmp_pa
             root.update()
             time.sleep(.015)
         assert preview._image is not None, errors
+        original_image = preview._image
+        original_name = str(original_image)
         assert states and preview.get_state()['camera_key'] == 'surface|top'
         assert 'vtkmodules' not in sys.modules
         camera = preview.get_state()['cameras']['surface|top']
+        preview.choose_view('top')
+        deadline = time.monotonic() + 10
+        while preview._request_pending and time.monotonic() < deadline:
+            root.update()
+            time.sleep(.015)
+        assert preview._image is original_image and str(preview._image) == original_name
+        preview.load(sys.argv[1], sys.argv[2], 'surface|top')
+        while preview._request_pending and time.monotonic() < deadline:
+            root.update()
+            time.sleep(.015)
+        assert not preview._message_visible
+        assert preview._image is original_image
         preview.restore_state({'display': {'show_labels': False},
                                'cameras': {'surface|top': camera}})
         assert preview.get_state()['display']['show_labels'] is False

@@ -97,6 +97,18 @@ def test_custom_interpreter_uses_its_own_graphics_libraries(tmp_path, monkeypatc
     assert calls[0]["env"]["LD_LIBRARY_PATH"] == "/custom/lib"
 
 
+@pytest.mark.parametrize("other", ["", "/other/lib.so"])
+def test_renderer_drops_only_the_tk_transport_and_its_process_owner(monkeypatch, other):
+    raster = str(native_launcher.ROOT / ".backends/desktop-runtime/lib/libadsorb-x11.so")
+    monkeypatch.setenv("LD_PRELOAD", f"{raster}:{other}")
+    monkeypatch.setenv("ADSORPTION_X11_GUI_PID", "123")
+    _, environment = native_launcher.viewer_runtime()
+    assert environment.get("LD_PRELOAD", "") == other
+    assert "ADSORPTION_X11_GUI_PID" not in environment
+    assert environment["QT_XCB_NO_MITSHM"] == "1"
+    assert native_launcher.os.environ["LD_PRELOAD"] == f"{raster}:{other}"
+
+
 def test_returning_from_native_window_restores_shared_checks_and_notes(tmp_path, monkeypatch):
     root, rows = make_run(tmp_path)
     browser = ResultBrowser(root, write=lambda _: None)

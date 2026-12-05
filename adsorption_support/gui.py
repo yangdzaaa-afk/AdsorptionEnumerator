@@ -575,6 +575,8 @@ class AdsorptionApp:
         self._custom_columns = None
         self._surface_after_id = None
         self._surface_worker = None
+        self._surface_watch_worker = None
+        self._surface_watch_next = 0.0
         self._surface_preview_revision = 0
         self._surface_validation = {}
         self._molecule_after_id = None
@@ -1211,6 +1213,7 @@ class AdsorptionApp:
         log_frame.rowconfigure(0, weight=1)
         self.log_text = tk.Text(log_frame, height=7, wrap="word", state="disabled", font="TkFixedFont")
         self.log_text.grid(row=0, column=0, sticky="nsew")
+        self.log_text.bind("<Map>", self._show_log_tail)
         log_scroll = ttk.Scrollbar(log_frame, orient="vertical", command=self.log_text.yview)
         log_scroll.grid(row=0, column=1, sticky="ns")
         self.log_text.configure(yscrollcommand=log_scroll.set)
@@ -1865,6 +1868,27 @@ class AdsorptionApp:
         mode = {label: key for key, label in GEOMETRY_MODES.items()}.get(mode, mode)
         return surface_request_key(self.values["poscar"].get(), self.values["repeat"].get(), mode)
 
+    def _queue_surface_watch(self):
+        """Observe shared-disk metadata without doing filesystem I/O in Tk."""
+        now = time.monotonic()
+        worker = self._surface_watch_worker
+        if self._closing or now < self._surface_watch_next or (worker is not None and worker.is_alive()):
+            return
+        self._surface_watch_next = now + 1.0
+        request = tuple(self.values[field].get() for field in ("poscar", "repeat", "geometry_mode"))
+        revision = self._surface_preview_revision
+        events = self.events
+
+        def inspect_file():
+            from .input_preflight import surface_request_key
+            path, repeat, mode = request
+            mode = {label: key for key, label in GEOMETRY_MODES.items()}.get(mode, mode)
+            key = surface_request_key(path, repeat, mode)
+            events.put(("surface_file_identity", (revision, request, key)))
+
+        self._surface_watch_worker = threading.Thread(target=inspect_file, daemon=True, name="surface-file-watch")
+        self._surface_watch_worker.start()
+
     def _surface_generation_state(self):
         try:
             exists = Path(self.values["poscar"].get()).expanduser().is_file()
@@ -2513,16 +2537,27 @@ class AdsorptionApp:
 
     def _poll(self):
         latest_progress = None
-        # 限制单次处理量，密集日志也不阻塞窗口响应。
+        messages = []
+        deadline = time.monotonic() + .008
+        # Bound main-thread work and write a log burst in one Tk operation.
         for _ in range(200):
             try:
                 kind, payload = self.events.get_nowait()
             except queue.Empty:
                 break
+            if kind not in {"log", "progress"} and messages:
+                self._append_logs(messages)
+                messages = []
             if kind == "progress":
                 latest_progress = payload
             elif kind == "log":
-                self._append_log(payload)
+                messages.append(payload)
+            elif kind == "surface_file_identity":
+                revision, request, key = payload
+                current = tuple(self.values[field].get() for field in ("poscar", "repeat", "geometry_mode"))
+                if (not self._closing and revision == self._surface_preview_revision
+                        and request == current and key != self._surface_validation.get("key")):
+                    self._queue_surface_preview(show=False)
             elif kind == "identity":
                 self._update_identity(payload)
             elif kind == "run_metadata":
@@ -2578,24 +2613,39 @@ class AdsorptionApp:
                 self._failed(*payload)
                 if self._closing:
                     return
+            if time.monotonic() >= deadline:
+                break
+        if messages:
+            self._append_logs(messages)
         if latest_progress is not None:
             self._update_progress(*latest_progress)
-        if (not self._closing and hasattr(self, "_surface_validation")
-                and self._surface_validation.get("key") != self._surface_input_key()):
-            self._queue_surface_preview(show=False)
+        if not self._closing and hasattr(self, "_surface_validation"):
+            self._queue_surface_watch()
         self._poll_id = self.root.after(100, self._poll)
 
     def _append_log(self, message):
-        if message.startswith(("分子身份：", "分子解析：")):
-            self.identity_text.set(message.strip())
+        self._append_logs([message])
+
+    def _append_logs(self, messages):
+        for message in reversed(messages):
+            if message.startswith(("分子身份：", "分子解析：")):
+                self.identity_text.set(message.strip())
+                break
         self.log_text.configure(state="normal")
-        self.log_text.insert("end", message.rstrip() + "\n")
+        self.log_text.insert("end", "".join(message.rstrip() + "\n" for message in messages))
         # 界面保留最近日志以控制内存；运行参数和筛选统计由 metadata 记录。
         lines = int(self.log_text.index("end-1c").split(".")[0])
         if lines > 3000:
             self.log_text.delete("1.0", f"{lines - 3000}.0")
-        self.log_text.see("end")
         self.log_text.configure(state="disabled")
+        self._log_tail_pending = True
+        if self.log_text.winfo_ismapped():
+            self._show_log_tail()
+
+    def _show_log_tail(self, _event=None):
+        if getattr(self, "_log_tail_pending", False) and not self._closing:
+            self.log_text.see("end")
+            self._log_tail_pending = False
 
     def _update_identity(self, identity):
         if not isinstance(identity, dict):
@@ -3910,6 +3960,10 @@ def create_app(root: tk.Tk, generate_callback: Callable, defaults: dict | None =
 def run_gui(generate_callback: Callable, defaults: dict | None = None, *, resolver_callback=None):
     """打开桌面界面；生成回调与 CLI 共用，无网络或模型额外依赖。"""
     from .tk_lifecycle import MainThreadGC
+
+    # A qualified optional Xlib codec must affect only this Tk process, never
+    # an inherited scientific or rendering subprocess.
+    os.environ["ADSORPTION_X11_GUI_PID"] = str(os.getpid())
 
     # The guard surrounds creation AND final object disposal. A Destroy
     # callback is too early: Python can still hold closed Tk objects in cycles.
