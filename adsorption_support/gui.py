@@ -37,7 +37,7 @@ from .result_catalog import VIEWS, CATEGORIES, in_category, decoded, screening_s
 from .workflow import screening_plan_text, workflow_text
 from .contact_distances import POLICIES as DISTANCE_POLICIES, prior_text, resolve_distance_policy
 from .geometry import (SEARCH_STRATEGIES, NOVELTY_POLICIES, NOVELTY_ARCHIVES, LOCAL_SEARCH_POLICIES,
-                       SamplingOptions, resolve_search_strategy)
+                       SamplingOptions, resolve_search_strategy, CONFORMER_POLICIES)
 from .backend_config import SCREENING_STRATEGIES, TRAINING_OUTPUTS
 from .result_labels import label as status_label
 
@@ -93,6 +93,7 @@ DEFAULTS = {
     "binding_kinds": ("single", "chelate_same_center", "cross_center", "pi", "ring", "free"),
     "required_anchor_indices": (),
     "chemistry_policy": "chon",
+    "conformer_policy": "legacy", "terminal_hydrogen_rotations": 0, "chemical_exploration_fraction": 0.,
     "task_name": "",
 }
 
@@ -108,6 +109,7 @@ CHOICE_FIELDS = {"pipeline": PIPELINES, "surface_side": SURFACE_SIDES, "geometry
                 "search_strategy": SEARCH_STRATEGIES, "novelty_policy": NOVELTY_POLICIES,
                 "novelty_archive": NOVELTY_ARCHIVES, "local_search_policy": LOCAL_SEARCH_POLICIES}
 CHOICE_FIELDS.update(screening_strategy=SCREENING_STRATEGIES, training_output=TRAINING_OUTPUTS)
+CHOICE_FIELDS["conformer_policy"] = CONFORMER_POLICIES
 
 
 def _experiment_settings(values):
@@ -355,6 +357,9 @@ def parse_settings(values: dict) -> dict:
     options["experimental_multidentate"] = False
     options["torsion_max_evaluations"] = int(values.get("torsion_max_evaluations", 80))
     options["training_perturbations"] = bool(values.get("training_perturbations", False))
+    options["conformer_policy"] = {title: key for key, title in CONFORMER_POLICIES.items()}.get(values.get("conformer_policy", "legacy"), values.get("conformer_policy", "legacy"))
+    options["terminal_hydrogen_rotations"] = int(values.get("terminal_hydrogen_rotations", 0))
+    options["chemical_exploration_fraction"] = float(values.get("chemical_exploration_fraction", 0.))
     raw_limit = values.get("fit_evaluation_budget")
     options["fit_evaluation_budget"] = int(raw_limit) if raw_limit is not None and str(raw_limit).strip() else None
     raw_scales = values.get("perturbation_scales")
@@ -369,7 +374,8 @@ def parse_settings(values: dict) -> dict:
     try:
         SamplingOptions.from_dict(options)
     except ValueError as error:
-        field = next((name for name in EXPERIMENT_KEYS if name in str(error)), "search_strategy")
+        checked = (*EXPERIMENT_KEYS, "conformer_policy", "terminal_hydrogen_rotations", "chemical_exploration_fraction")
+        field = next((name for name in checked if name in str(error)), "search_strategy")
         raise InputError(field, str(error)) from error
     try:
         from .workflow_controls import from_values
@@ -816,6 +822,9 @@ class AdsorptionApp:
         energy.grid(row=3, column=0, columnspan=2, sticky="w", pady=7)
         self._editable.append(energy)
         self._energy_widgets.append(self._entry(conformers, 4, "energy_window", "能量窗口 / kcal/mol", "默认关闭。该能量仅属于孤立分子，不能用于吸附稳定性排序。", width=12))
+        self._choice(conformers, 5, "conformer_policy", "参考与构象策略", CONFORMER_POLICIES)
+        self._entry(conformers, 6, "terminal_hydrogen_rotations", "表面末端氢取向份数（0 关闭）", width=12)
+        self._entry(conformers, 7, "chemical_exploration_fraction", "自适应弱接触探索份额（0–0.25）", width=12)
         pruning = ttk.LabelFrame(frame, text="筛选与去重", padding=12)
         pruning.grid(row=1, column=1, sticky="nsew", padx=(8, 0), pady=(0, 12))
         pruning.columnconfigure(1, weight=1)
@@ -1379,6 +1388,7 @@ class AdsorptionApp:
                         molecule, source.get("smiles"), count=options["conformers"], seed=config["seed"],
                         optimize=config["optimize"], rmsd_threshold=options["conformer_rmsd"],
                         energy_window=options["energy_window"], preserve_reference=options["reference_geometry"],
+                        reference_policy=options["conformer_policy"],
                         prune_energy=options["energy_prune"],
                     )
                     count = len(conformers)
@@ -3220,7 +3230,7 @@ class AdsorptionApp:
         if self._current_index is None:
             return
         current = self._result_rows[self._current_index]
-        proposal = decoded(current.get("training_proposal"), {}) or decoded(current.get("local_proposal"), {})
+        proposal = decoded(current.get("internal_proposal"), {}) or decoded(current.get("training_proposal"), {}) or decoded(current.get("local_proposal"), {})
         cid = str(proposal.get("parent_candidate_id", current.get("candidate_id")))
         index = next((i for i, row in enumerate(self._result_rows) if i != self._current_index and
             (row.get("structure_id") == current.get("parent_structure_id") or

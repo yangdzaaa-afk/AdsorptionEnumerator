@@ -7,7 +7,65 @@ from ase.geometry import find_mic, get_distances
 from .geometry import surface_frame
 
 
-VERSION = "intact-interface-admission-1.0"
+VERSION = "intact-interface-admission-1.1"
+
+
+def qualify_endpoint(relaxed, review, geometry_reason=None):
+    geometry = geometry_reason is None and not set(review.get("findings", ())) & {
+        "invalid_endpoint_coordinates", "extreme_interface_overlap", "internal_atom_overlap", "periodic_copy_contact"}
+    converged = bool(relaxed.get("numerical_converged") and relaxed.get("status") == "converged")
+    frames = relaxed.get("trajectory") or []
+    energy = frames[-1].get("energy_eV") if frames else None
+    reviewed = bool(geometry and converged and review.get("passed") and energy is not None and np.isfinite(energy))
+    return {"version": "endpoint-evidence-levels-1", "geometry_valid": bool(geometry),
+            "ML_converged": converged, "ML_reviewed": reviewed, "DFT_validated": False,
+            "recommendable_endpoint": reviewed,
+            "level": "ML_reviewed" if reviewed else "ML_converged" if converged else "geometry_valid" if geometry else "geometry_rejected"}
+
+
+def internal_geometry_change(initial, final, bonds):
+    """Atom-mapped geometric changes; no strain energy or universal cutoff."""
+    if bonds is None:
+        return {"status": "graph_unknown", "strain_energy_calculated": False}
+    initial, final = np.asarray(initial, dtype=float), np.asarray(final, dtype=float)
+    neighbors = [set() for _ in initial]
+    stretches, angles, torsions = [], [], []
+    for bond in bonds:
+        i, j = int(bond["i"]), int(bond["j"])
+        neighbors[i].add(j)
+        neighbors[j].add(i)
+        old = np.linalg.norm(initial[i]-initial[j])
+        new = np.linalg.norm(final[i]-final[j])
+        stretches.append(abs(new-old)/max(old, 1e-12))
+    from itertools import combinations
+    def angle(points, i, j, k):
+        first, second = points[i]-points[j], points[k]-points[j]
+        return float(np.rad2deg(np.arccos(np.clip(np.dot(first, second)/max(np.linalg.norm(first)*np.linalg.norm(second), 1e-12), -1., 1.))))
+    for j, adjacent in enumerate(neighbors):
+        for i, k in combinations(sorted(adjacent), 2):
+            angles.append(abs(angle(final, i, j, k)-angle(initial, i, j, k)))
+    def dihedral(points, i, j, k, last):
+        axis = points[k]-points[j]
+        axis /= max(np.linalg.norm(axis), 1e-12)
+        first, second = points[i]-points[j], points[last]-points[k]
+        first = first-np.dot(first, axis)*axis
+        second = second-np.dot(second, axis)*axis
+        if min(np.linalg.norm(first), np.linalg.norm(second)) < 1e-8:
+            return None
+        return float(np.rad2deg(np.arctan2(np.dot(np.cross(axis, first), second), np.dot(first, second))))
+    for j, adjacent in enumerate(neighbors):
+        for k in sorted(adjacent):
+            if j >= k:
+                continue
+            for i in sorted(adjacent-{k}):
+                for last in sorted(neighbors[k]-{j, i}):
+                    old, new = dihedral(initial, i, j, k, last), dihedral(final, i, j, k, last)
+                    if old is not None and new is not None:
+                        torsions.append(abs((new-old+180.) % 360.-180.))
+    return {"status": "measured", "max_relative_bond_length_change": max(stretches, default=0.),
+            "max_bond_angle_change_degrees": max(angles, default=0.),
+            "max_torsion_change_degrees": max(torsions, default=0.), "defined_torsion_count": len(torsions),
+            "bond_count": len(stretches), "angle_count": len(angles), "strain_energy_calculated": False}
 
 
 def review_endpoint(slab, initial_coords, symbols, positions, bonds, policy, *, events=()):
@@ -77,6 +135,7 @@ def review_endpoint(slab, initial_coords, symbols, positions, bonds, policy, *, 
         "internal_dissociation", "hydrogen_transfer", "desorption_trend"}
     findings.extend(sorted(identity_events))
     return {"version": VERSION, "passed": not findings, "policy": dict(policy),
+            "internal_geometry_change": internal_geometry_change(initial_coords, ads, bonds),
             "findings": sorted(set(findings)), "closest_eligible_contact": contact,
             "substrate_max_displacement_angstrom": float(motion.max(initial=0)),
             "identity": "preserved" if not set(findings) & {

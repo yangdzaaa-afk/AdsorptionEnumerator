@@ -294,6 +294,25 @@ def detect_trajectory_events(
     return events
 
 
+def constraint_summary(slab, adsorbate_count):
+    flags = slab.site_properties.get("selective_dynamics")
+    allowed = np.array([[True]*3 if flags is None or f is None else f for f in (flags or [None]*len(slab))], dtype=bool)
+    return {"substrate_atoms": len(slab), "adsorbate_atoms": adsorbate_count,
+            "fully_fixed_substrate_atoms": int(np.sum(~allowed.any(axis=1))),
+            "partially_fixed_substrate_atoms": int(np.sum(allowed.any(axis=1) & ~allowed.all(axis=1))),
+            "movable_substrate_atoms": int(np.sum(allowed.any(axis=1))),
+            "free_fractional_substrate_components": int(allowed.sum()),
+            "selective_dynamics_present": flags is not None, "cell_fixed": True,
+            "missing_flags_mean": "all_substrate_atoms_free;no_automatic_layer_fixing"}
+
+
+def constraint_text(slab, adsorbate_count):
+    summary = constraint_summary(slab, adsorbate_count)
+    return (f"预优化约束：基底 {len(slab)}，吸附物 {adsorbate_count}；完全固定基底 {summary['fully_fixed_substrate_atoms']}，"
+            f"部分约束 {summary['partially_fixed_substrate_atoms']}，可移动基底 {summary['movable_substrate_atoms']}；晶胞固定。" +
+            (" 输入没有固定标记，全部基底原子可移动。" if not summary["selective_dynamics_present"] else ""))
+
+
 def pre_relax(
     slab, adsorbate_coords, symbols, calculator, *, model_info,
     optimizer="FIRE", max_steps=50, fmax=0.1, maxstep=0.1,
@@ -328,6 +347,13 @@ def pre_relax(
     atoms.set_constraint(constraints)
     dynamics = (FIRE if optimizer == "FIRE" else BFGS)(atoms, logfile=None, maxstep=maxstep)
     trajectory = []
+    anchor_ids = sorted({len(slab)+int(edge["molecule_index"]) for edge in initial_contacts or []})
+    contact_ids = sorted({int(edge["surface_index"]) for edge in initial_contacts or []})
+    allowed = np.array([[True]*3 if flags is None or f is None else f for f in (flags or [None]*len(slab))], dtype=bool)
+    force_regions = {"adsorbate": list(range(len(slab), len(atoms))), "anchors": anchor_ids,
+                     "surface_contacts": contact_ids, "movable_substrate": np.flatnonzero(allowed.any(axis=1)).tolist(),
+                     "fixed_substrate": np.flatnonzero(~allowed.any(axis=1)).tolist()}
+    force_steps = {0, 1, max_steps//2}
 
     def snapshot():
         if cancel_event is not None and cancel_event.is_set():
@@ -336,8 +362,20 @@ def pre_relax(
         if trajectory and trajectory[-1]["step"] == step:
             return
         energy, force = _energy_and_force(atoms)
+        raw = atoms.get_forces(apply_constraint=False)
+        if not np.isfinite(raw).all():
+            raise ValueError("模型返回非有限原始原子力。")
+        projected = atoms.get_forces()
+        if trajectory and trajectory[-1]["step"] not in force_steps:
+            for key in ("forces_eV_per_angstrom", "constrained_forces_eV_per_angstrom"):
+                trajectory[-1].pop(key, None)
         trajectory.append({"step": step, "positions": atoms.positions.tolist(),
-                           "energy_eV": energy, "max_force_eV_per_angstrom": force})
+                           "energy_eV": energy, "max_force_eV_per_angstrom": force,
+                           "forces_eV_per_angstrom": raw.tolist(),
+                           "constrained_forces_eV_per_angstrom": projected.tolist(),
+                           "force_regions": {name: {"atom_count": len(ids),
+                               "raw_max_eV_per_angstrom": float(np.linalg.norm(raw[ids], axis=1).max()) if ids else None}
+                               for name, ids in force_regions.items()}})
         if progress is not None:
             progress(step, max_steps, energy, force)
 
@@ -374,6 +412,8 @@ def pre_relax(
         "atom_mapping": list(range(len(atoms))), "substrate_indices": substrate,
         "adsorbate_indices": adsorbate, "selective_dynamics_applied": flags is not None,
         "trajectory": trajectory, "events": events, "model": model,
+        "constraints": constraint_summary(slab, len(symbols)), "force_region_indices": force_regions,
+        "force_recording": "raw_and_constraint_projected_vectors_at_initial_first_mid_final;scalar_regions_all_frames;zero_based_atom_mapping",
         "candidate_state": "provisional_pre_relaxed_structure",
         "scientific_result_qualified": False,
         "scientific_status": "numerical convergence does not establish an adsorption basin or model validity",

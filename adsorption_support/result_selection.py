@@ -141,6 +141,7 @@ def load_run(output) -> tuple[dict, list[dict], dict]:
             metadata[key] = str(root / basename)
     plot = root / "adsorption_sites.png"
     result = {**reports, "output": str(root), "files": files,
+              "coverage_assessment": metadata.get("coverage_assessment"),
               "stats": metadata.get("stats", {}), "missing_files": missing,
               "plot": str(plot) if plot.is_file() else None, **catalog}
     return result, rows, metadata
@@ -359,6 +360,8 @@ def export_selected(output, selected_rows, destination, *, layout="flat") -> dic
         # The small export is a reopenable desktop/terminal task in its own
         # right; no original candidate pool is needed for bonds or contacts.
         if source_metadata.is_file():
+            if metadata.get("coverage_assessment"):
+                metadata["source_search_coverage"] = metadata.pop("coverage_assessment")
             for key in ("backend_refinement", "candidate_ledger", "membership", "report_error"):
                 metadata.pop(key, None)
             metadata.update(exported_selection={"source_output": str(root), "count": len(files)},

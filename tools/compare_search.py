@@ -26,7 +26,7 @@ sys.path.insert(0, str(ROOT))
 
 CASES = (("Cu111-water", "Cu", "O"), ("Cu111-carbon-dioxide", "Cu", "O=C=O"),
          ("Ag111-pyridine", "Ag", "n1ccccc1"))
-STRATEGIES = ("stratified", "adaptive", "structural", "local", "archive", "multiscale-shallow", "multiscale")
+STRATEGIES = ("stratified", "adaptive", "structural", "local", "archive", "multiscale-shallow", "multiscale", "internal")
 
 
 def case_configuration(case, strategy, budget):
@@ -35,7 +35,7 @@ def case_configuration(case, strategy, budget):
     if strategy not in STRATEGIES:
         raise ValueError("不支持的基准搜索策略。")
     reserved = {"search_strategy", "novelty_policy", "novelty_archive", "local_refinement",
-                "local_search_policy", "local_max_depth", "max_candidates"}
+                "local_search_policy", "local_max_depth", "max_candidates", "conformer_policy", "terminal_hydrogen_rotations", "chemical_exploration_fraction"}
     supplied = case.get("sampling", {})
     if not isinstance(supplied, dict) or set(supplied) & reserved:
         raise ValueError("逐体系 sampling 不能覆盖搜索策略或总预算。")
@@ -48,6 +48,8 @@ def case_configuration(case, strategy, budget):
               "novelty_archive": "stratified" if strategy in {"archive", "multiscale-shallow", "multiscale"} else "bounded",
               "local_search_policy": "multiscale" if strategy in {"multiscale-shallow", "multiscale"} else "fixed",
               "local_max_depth": 1 if strategy == "multiscale-shallow" else 3, "max_candidates": budget}
+    if strategy == "internal":
+        policy.update(conformer_policy="reference_ensemble", terminal_hydrogen_rotations=3, chemical_exploration_fraction=.1)
     options = asdict(SamplingOptions.from_dict({**physical, **policy}))
     site_types = tuple(case.get("site_types", ["ontop"]))
     repeat = tuple(case.get("repeat", [1, 1, 1]))
@@ -169,6 +171,8 @@ def run_case(program, poscar, root, case_id, smiles, seed, strategy, budget, *, 
                    local_refinement=metadata.get("local_refinement"),
                    search_preparation=metadata.get("search_preparation"),
                    generation_work=metadata.get("generation_work"), conformers=metadata.get("conformers"),
+                   coverage_assessment=metadata.get("coverage_assessment"),
+                   surface_internal_sampling=metadata.get("surface_internal_sampling"),
                    selection_manifest=file_identity(selection_path),
                    candidate_ledger=file_identity(metadata["candidate_ledger"]),
                    scientific_version=metadata["scientific_defaults_version"], output=result["output"],
@@ -217,7 +221,7 @@ def main(argv=None):
     parser.add_argument("--preparation-worker", type=int, help=argparse.SUPPRESS)
     parser.add_argument("--isolated", action="store_true", help="各次运行使用独立进程，记录独立 RSS 高水位")
     parser.add_argument("--case-worker", type=Path, help=argparse.SUPPRESS)
-    parser.add_argument("--suite", choices=("representative12",))
+    parser.add_argument("--suite", choices=("representative12", "internal6"))
     args = parser.parse_args(argv)
     if args.case_worker:
         if hasattr(os, "nice"):
@@ -270,7 +274,7 @@ def main(argv=None):
              for name, metal, smiles in CASES]
     if args.suite:
         from adsorption_support.search_benchmark import materialize_suite
-        args.case_manifest = materialize_suite(output / "frozen_inputs")
+        args.case_manifest = materialize_suite(output / "frozen_inputs", suite=args.suite)
     if args.case_manifest:
         cases = json.loads(args.case_manifest.read_text(encoding="utf-8"))["cases"]
         report["case_manifest_sha256"] = hashlib.sha256(args.case_manifest.read_bytes()).hexdigest()

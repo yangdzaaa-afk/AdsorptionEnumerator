@@ -49,6 +49,21 @@ def rotatable_groups(graph):
     return groups
 
 
+def terminal_hydrogen_groups(graph):
+    """Explicit H branches about one heavy-atom bond; no heavy atom moves."""
+    if graph is None:
+        return []
+    groups = []
+    for atom in graph.GetAtoms():
+        if atom.GetAtomicNum() <= 1:
+            continue
+        heavy = [a for a in atom.GetNeighbors() if a.GetAtomicNum() > 1]
+        hydrogens = tuple(a.GetIdx() for a in atom.GetNeighbors() if a.GetAtomicNum() == 1)
+        if len(heavy) == 1 and hydrogens and graph.GetBondBetweenAtoms(atom.GetIdx(), heavy[0].GetIdx()).GetBondTypeAsDouble() == 1:
+            groups.append((heavy[0].GetIdx(), atom.GetIdx(), hydrogens))
+    return groups
+
+
 def fit_contact_torsions(coords, graph, contacts, slab, normal, *, max_evaluations=80,
                          cancel_event=None, diagnostics=None):
     """Preserve bond lengths and angles while jointly fitting interface distances.

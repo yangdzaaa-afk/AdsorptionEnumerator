@@ -44,6 +44,13 @@ def workflow_text(config):
     backend = config.get("backend")
     steps = ["周期几何", "CHON 匹配" if options.get("chemistry_policy", "chon") == "chon" else "全部几何假设",
              "严格去重"]
+    if options.get("conformer_policy", "legacy") != "legacy":
+        from .geometry import CONFORMER_POLICIES
+        steps.insert(0, CONFORMER_POLICIES[options["conformer_policy"]])
+    if options.get("terminal_hydrogen_rotations"):
+        steps.append("表面末端氢取向搜索（共用原始起点预算）")
+    if options.get("chemical_exploration_fraction"):
+        steps.append(f"弱接触软规则探索上限 {options['chemical_exploration_fraction']:.0%}")
     if backend is not None:
         settings = BackendOptions.from_dict(backend)
         settings.validate_sampling(options)

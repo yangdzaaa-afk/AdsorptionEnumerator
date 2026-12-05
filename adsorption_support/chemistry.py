@@ -131,7 +131,7 @@ def _ring_pi_face(graph, indices):
                    for bond in graph.GetAtomWithIdx(index).GetBonds()) for index in indices)
 
 
-def apply_chemistry_policy(molecule, graph, modes, policy="chon"):
+def apply_chemistry_policy(molecule, graph, modes, policy="chon", *, exploration_fraction=0.):
     """Return retained hypotheses plus a complete, 1-based explanation table."""
     if policy not in {"chon", "geometry"}:
         raise ValueError("chemistry_policy must be chon or geometry")
@@ -169,7 +169,13 @@ def apply_chemistry_policy(molecule, graph, modes, policy="chon"):
         blocked = [atoms[index] for index in anchors if not atoms[index]["sigma_eligible"]] if ordinary else []
         if trusted and blocked:
             analysis["excluded_modes"].append({"kind": mode["kind"], "anchors": [index + 1 for index in anchors],
-                                                "reasons": sorted({atom["reason"] for atom in blocked})})
+                                                "reasons": sorted({atom["reason"] for atom in blocked}),
+                                                "disposition": "weak_exploration" if exploration_fraction else "excluded"})
+            if exploration_fraction:
+                retained.append({**mode, "interaction_type": "weak_atomic_contact", "chemical_exploration": True,
+                    "priority": .25, "chemistry_weight": .25, "chemistry_rules_version": CHEMISTRY_RULES_VERSION,
+                    "chemical_roles": [atoms[index]["roles"] for index in anchors],
+                    "soft_rule_reasons": sorted({atom["reason"] for atom in blocked})})
             continue
         priority = (sum(atoms[index]["priority"] for index in anchors) / len(anchors)) if anchors else 1.
         if mode["kind"] in {"pi", "ring"}:
@@ -181,7 +187,8 @@ def apply_chemistry_policy(molecule, graph, modes, policy="chon"):
         retained.append({**mode, "priority": max(1., priority), "chemistry_weight": max(1., priority),
                          "chemistry_rules_version": CHEMISTRY_RULES_VERSION,
                          "chemical_roles": [atoms[index]["roles"] for index in anchors]})
-    analysis["excluded_mode_count"] = len(analysis["excluded_modes"])
+    analysis["excluded_mode_count"] = sum(row["disposition"] == "excluded" for row in analysis["excluded_modes"])
+    analysis["weak_rule_exploration_count"] = sum(row["disposition"] == "weak_exploration" for row in analysis["excluded_modes"])
     return sorted(retained, key=lambda mode: (-mode["priority"], mode["kind"], mode["anchors"])), analysis
 
 
@@ -190,6 +197,8 @@ def chemical_anchor_rejection(pose, analysis, surface_analysis=None):
     if not analysis or not analysis.get("hard_filter_active"):
         return None
     mode = pose["mode"]
+    if mode.get("chemical_exploration"):
+        return None
     if mode["kind"] not in {"single", "pair", "triple"} or mode.get("interaction_type") in {
             "hydrogen_bond", "surface_hydrogen_bond"}:
         return None

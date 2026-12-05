@@ -71,10 +71,15 @@ class AdaptiveSampler:
     earns at most one novel credit. No repair variant gets another budget.
     """
 
-    def __init__(self, streams, total_budget, per_stratum_cap, seed=61453, *, novelty_policy="retention"):
+    def __init__(self, streams, total_budget, per_stratum_cap, seed=61453, *, novelty_policy="retention", chemical_exploration_limit=None):
         if not isinstance(novelty_policy, str) or novelty_policy not in {"retention", "structural"}:
             raise ValueError("novelty_policy 必须为 retention 或 structural。")
         self.novelty_policy = novelty_policy
+        self._chemical_limit = (_integer(chemical_exploration_limit, "化学探索起点上限", minimum=0)
+                                if chemical_exploration_limit is not None else None)
+        self._chemical_streams = set()
+        self._chemical_draws = 0
+        self._chemical_closed = False
         self.total_budget = _integer(total_budget, "总起点预算")
         self.per_stratum_cap = _integer(per_stratum_cap, "单分层上限")
         self.seed = _integer(seed, "随机种子", minimum=0)
@@ -97,6 +102,8 @@ class AdaptiveSampler:
             if not math.isfinite(weight) or weight <= 0:
                 raise ValueError("分层优先级权重必须为有限正数。")
             hierarchy = _hierarchy(stream)
+            if stream.get("mode", {}).get("chemical_exploration"):
+                self._chemical_streams.add(len(self._rows))
             path = tuple(_canonical(value) for value in hierarchy.values())
             self._rows.append({"key": json.loads(key), "weight": weight,
                                "stable_id": hashlib.sha256(key.encode("utf-8")).hexdigest(),
@@ -217,6 +224,9 @@ class AdaptiveSampler:
     def next_stream(self):
         if self._pending is not None:
             raise RuntimeError("上一预定起点尚未反馈或确认枯竭。")
+        if not self._chemical_closed and self._chemical_limit is not None and self._chemical_draws >= self._chemical_limit:
+            self._active.difference_update(self._chemical_streams)
+            self._chemical_closed = True
         if self._stop_reason() is not None:
             return None
         index, phase, cycle_slot = None, "coverage", None
@@ -267,6 +277,7 @@ class AdaptiveSampler:
         self._credits[index] += credit
         self._duplicate[index] += duplicate
         self._draws += 1
+        self._chemical_draws += index in self._chemical_streams
         self._novel_total += accepted
         self._duplicate_total += duplicate
         self._phase_counts[index][phase] += 1
@@ -302,6 +313,8 @@ class AdaptiveSampler:
 
     def summary(self):
         return {"policy": VERSION, "novelty_policy": self.novelty_policy,
+                "chemical_exploration": {"limit": self._chemical_limit, "sampled": self._chemical_draws,
+                    "stream_count": len(self._chemical_streams), "shares_raw_budget": True},
                 "structural_credit": sum(self._credits) if self.novelty_policy == "structural" else None,
                 "seed": self.seed, "total_budget": self.total_budget,
                 "per_stratum_cap": self.per_stratum_cap, "stream_count": self._count,

@@ -1152,6 +1152,31 @@ def replay_training_coords(parent_coords, proposal):
     return result
 
 
+def terminal_hydrogen_poses(parent, candidate_id, molecule, rotations):
+    from .flexible import terminal_hydrogen_groups
+    points = np.asarray(parent["coords"], dtype=float)
+    protected = set(parent["mode"].get("anchors", ()))
+    for first, second, hydrogens in terminal_hydrogen_groups(_graph(molecule)):
+        if protected.intersection(hydrogens):
+            continue
+        axis = _unit(points[second] - points[first])
+        for step in range(1, rotations):
+            motion = {"kind": "terminal_hydrogen_rotation", "moving_atoms": list(hydrogens),
+                      "bond": [first, second], "pivot_cartesian": points[second].tolist(),
+                      "rotation_vector_radians": (2*np.pi*step/rotations*axis).tolist()}
+            proposal = {"version": "surface-hydrogen-rotations-1", "parent_candidate_id": candidate_id,
+                        "parent_coords_sha256": sha256(np.asarray(points, dtype="<f8").tobytes()).hexdigest(),
+                        "motion": motion, "protected_anchor_indices": sorted(protected),
+                        "constraint": "all_heavy_atoms_and_contact_H_fixed", "energy_validated": False,
+                        "stage": "raw_proposal_before_screen_repair"}
+            result = deepcopy(parent)
+            result.update(coords=replay_training_coords(points, proposal), internal_proposal=proposal,
+                          orientation=None, azimuth=None, tilt=None, roll=None, repair=None,
+                          internal_deformation={"motion": motion["kind"], "max_bond_length_change_A": 0.,
+                                                "reference": "parent_candidate"})
+            yield result
+
+
 def training_contact_poses(parent, candidate_id, molecule, scales):
     """Finite, dimensionless, contact-constrained children; no recursive expansion."""
     from .flexible import internal_training_motions

@@ -24,6 +24,7 @@ def test_goal_production_and_evaluation_controls_roundtrip(ui_root, ui_settings)
     app._apply_settings({"backend": {"site_backends": ["native"], "research_goal": "training_data",
         "screening_strategy": "geometry", "training_output": "all", "model_evaluation_budget": 7},
         "options": {"training_perturbations": True, "fit_evaluation_budget": 29,
+                    "conformer_policy": "reference_ensemble", "terminal_hydrogen_rotations": 3,
                     "perturbation_scales": {"contact": .04, "position": .03, "rotation": .06, "internal": .01}}})
     actual = app.collect_config()
     assert actual["backend"]["screening_strategy"] == "geometry"
@@ -32,9 +33,12 @@ def test_goal_production_and_evaluation_controls_roundtrip(ui_root, ui_settings)
     assert actual["options"]["training_perturbations"]
     assert actual["options"]["perturbation_scales"]["contact"] == .04
     assert actual["options"]["fit_evaluation_budget"] == 29
+    assert actual["options"]["conformer_policy"] == "reference_ensemble"
+    assert actual["options"]["terminal_hydrogen_rotations"] == 3
     argv = cli_argv(app._settings_snapshot())
     assert "--training-perturbations" in argv
     assert json.loads(argv[argv.index("--perturbation-scales")+1])["internal"] == .01
+    assert argv[argv.index("--conformer-policy")+1] == "reference_ensemble"
     app.clear_filters()
     assert app.category_filter.get() == "全部类别"
 
@@ -43,12 +47,16 @@ def test_old_settings_do_not_inherit_new_production_controls(ui_root, ui_setting
     app = gui.create_app(ui_root, lambda **kwargs: {}, ui_settings)
     app.values["training_perturbations"].set(True)
     app.values["fit_evaluation_budget"].set("22")
+    app.values["conformer_policy"].set(gui.CONFORMER_POLICIES["reference_ensemble"])
+    app.values["terminal_hydrogen_rotations"].set("3")
     saved = tmp_path / "old.json"
     saved.write_text(json.dumps({"settings": {"backend_enabled": False}}), encoding="utf-8")
     monkeypatch.setattr(gui.filedialog, "askopenfilename", lambda **kwargs: str(saved))
     app.load_settings()
     assert not app.values["training_perturbations"].get()
     assert app.values["fit_evaluation_budget"].get() == ""
+    assert app.values["conformer_policy"].get() == gui.CONFORMER_POLICIES["legacy"]
+    assert app.values["terminal_hydrogen_rotations"].get() == "0"
 
 
 def test_parent_comparison_uses_structure_identity(ui_root, ui_settings):

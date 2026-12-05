@@ -166,6 +166,7 @@ def augment_catalog(root, rows, metadata):
                            events=item.get("events", []), actual_contact_basis="geometric_neighbours_after_pre_relaxation")
                 row.update(group_details.get(cid, {}))
                 row.update(endpoint_review=item.get("review"), admitted=item.get("admitted"),
+                           qualification=item.get("qualification"),
                            content_sha256=item.get("sha256"),
                            model_mode=record.get("model_mode", "relax"), geometry_summary=item.get("geometry_summary"),
                            ranking_evidence=next((r.get("ranking_evidence") for r in record.get("recommended", [])
@@ -238,13 +239,15 @@ def augment_catalog(root, rows, metadata):
 def screening_summary(result, rows):
     """Explain the active shortlist and actual model use without reading poses."""
     original_count = result.get("stats", {}).get("accepted", 0)
+    from .coverage_assessment import coverage_text
+    coverage = [coverage_text(result["coverage_assessment"])] if result.get("coverage_assessment") else []
     active = next((item for item in result.get("refinement_runs", [])
                    if item["id"] == result.get("active_refinement")), None)
     if result.get("stats", {}).get("status") == "exported_subset":
         endpoints = sum(row.get("structure_state") == "pre_relaxed" for row in rows)
         return [f"独立选样集合 {len(rows)} 个，可直接浏览；其中模型终点 {endpoints} 个，原始几何 {len(rows) - endpoints} 个。"]
     if active is None:
-        return [f"候选库 {original_count} 个；尚无推荐选样记录。"]
+        return [f"候选库 {original_count} 个；尚无推荐选样记录。", *coverage]
     count = active.get("recommended_count", 0)
     counts = active.get("counts", {})
     attempts = counts.get("model_relaxation_attempts", 0)
@@ -269,6 +272,7 @@ def screening_summary(result, rows):
         ml = "ML 未启用；本轮推荐依据为 SOAP 几何多样性，未计算模型能量。"
     lines = [f"重点查看：推荐 {count} 个；候选库 {original_count} 个用于追溯。", ml,
              f"推荐 POSCAR 目录：{Path(result['output']) / active['recommended_directory']}"]
+    lines.extend(coverage)
     routing = active.get("model_routing", {})
     if routing.get("decisions"):
         lines.append(f"模型分流：注册 {routing['requested_count']} 个，适用 {routing['selected_count']} 个。"

@@ -16,11 +16,12 @@ from pymatgen.core import Structure
 
 from adsorption_support.adaptive_sampling import AdaptiveSampler
 from adsorption_support.binding import _graph, enumerate_binding_modes, local_contact_poses, LocalSearchFrontier, pose_streams
-from adsorption_support.binding import training_contact_poses, TRAINING_PRODUCTION_VERSION
+from adsorption_support.binding import training_contact_poses, terminal_hydrogen_poses, TRAINING_PRODUCTION_VERSION
 from adsorption_support.contact_distances import policy_metadata
 from adsorption_support.chemistry import annotate_surface_sites, apply_chemistry_policy
 from adsorption_support.matching import add_surface_donor_modes, add_weak_contact_modes, match_contacts, JOINT_RULES_VERSION
 from adsorption_support.conformers import build_conformers
+from adsorption_support.coverage_assessment import assess_search, coverage_text
 from adsorption_support.equivalence import ContactEquivalence, StructuralNovelty, StratifiedStructuralNovelty
 from adsorption_support.geometry import surface_frame, unwrap_slab
 from adsorption_support.reporting import write_reports
@@ -263,7 +264,7 @@ def generate_periodic(poscar, adsorbate, output, *, sampling, site_types, repeat
         molecule, source.get("smiles"), count=sampling.conformers, seed=seed,
         optimize=optimize, rmsd_threshold=sampling.conformer_rmsd,
         energy_window=sampling.energy_window, preserve_reference=sampling.reference_geometry,
-        prune_energy=sampling.energy_prune)
+        prune_energy=sampling.energy_prune, reference_policy=sampling.conformer_policy)
     molecule = conformers[0]
     symbols = [site.specie.symbol for site in molecule]
     say(f"保留 {len(conformers)} 个内部构象；开始识别周期位点及局部接近方向。")
@@ -292,7 +293,8 @@ def generate_periodic(poscar, adsorbate, output, *, sampling, site_types, repeat
                                     binding_kinds=sampling.binding_kinds,
                                     required_anchor_indices=sampling.required_anchor_indices,
                                     include_donor_hydrogens=sampling.chemistry_policy == "chon" and sampling.anchors == "heavy")
-    modes, chemistry = apply_chemistry_policy(molecule, _graph(molecule), modes, sampling.chemistry_policy)
+    modes, chemistry = apply_chemistry_policy(molecule, _graph(molecule), modes, sampling.chemistry_policy,
+                                             exploration_fraction=sampling.chemical_exploration_fraction)
     screen.molecular_analysis = chemistry
     if sampling.chemistry_policy == "chon":
         modes = add_weak_contact_modes(modes, chemistry)
@@ -342,7 +344,8 @@ def generate_periodic(poscar, adsorbate, output, *, sampling, site_types, repeat
     if adaptive:
         planned = min(len(streams) * sampling.budget_per_stratum, sampling.max_candidates)
         adaptive_sampler = AdaptiveSampler(streams, planned, sampling.budget_per_stratum,
-                                           seed=seed, novelty_policy=sampling.novelty_policy)
+            seed=seed, novelty_policy=sampling.novelty_policy,
+            chemical_exploration_limit=int(planned*sampling.chemical_exploration_fraction) if sampling.chemical_exploration_fraction else None)
         allocations = adaptive_sampler.initial_allocations
     else:
         planned, allocations = _plan(streams, sampling)
@@ -364,6 +367,8 @@ def generate_periodic(poscar, adsorbate, output, *, sampling, site_types, repeat
     local_draws = 0
     training_queues = OrderedDict()
     training_draws = 0
+    internal_queues = OrderedDict()
+    internal_draws = 0
     approximate = (ContactEquivalence(slab, molecule, sampling.similarity_tol, approximate=True)
                    if sampling.similarity_tol > 0 else None)
     elements = list(dict.fromkeys([site.specie.symbol for site in slab] + symbols))
@@ -387,6 +392,7 @@ def generate_periodic(poscar, adsorbate, output, *, sampling, site_types, repeat
                  "observed_contact_patterns": set(),
                  "observed_orientations": set(),
                  "observed_free_quaternions_xyzw": set(),
+                 "rejection_counts": {}, "accepted_variants": 0,
                  "generator_exhausted": False} for stream, allocation in zip(streams, allocations, strict=True)]
     active = deque(range(len(streams)))
     report_stage("筛选查重", total=planned, counts=stats)
@@ -395,6 +401,7 @@ def generate_periodic(poscar, adsorbate, output, *, sampling, site_types, repeat
         if frontier is not None:
             cleanup.callback(frontier.close)
         cleanup.callback(lambda: [generator.close() for generator in training_queues.values()])
+        cleanup.callback(lambda: [generator.close() for generator in internal_queues.values()])
         for stream in streams:
             cleanup.callback(stream.get("close", lambda: None))
         while adaptive_sampler is not None or active:
@@ -417,7 +424,13 @@ def generate_periodic(poscar, adsorbate, output, *, sampling, site_types, repeat
                 continue
             try:
                 pose = None
-                if training_production and current["sampled"] % 2 == 1 and si in training_queues:
+                if sampling.terminal_hydrogen_rotations and current["sampled"] % 3 == 1 and si in internal_queues:
+                    pose = next(internal_queues[si], None)
+                    if pose is None:
+                        internal_queues.pop(si).close()
+                    else:
+                        internal_draws += 1
+                if pose is None and training_production and current["sampled"] % 2 == 1 and si in training_queues:
                     pose = next(training_queues[si], None)
                     if pose is None:
                         training_queues.pop(si).close()
@@ -532,6 +545,8 @@ def generate_periodic(poscar, adsorbate, output, *, sampling, site_types, repeat
                     "placement_score": variant.get("placement_score"),
                     "flags": flags, "flag_count": len(flags),
                     "chemical_roles": variant["mode"].get("chemical_roles"),
+                    "chemical_exploration": bool(variant["mode"].get("chemical_exploration")),
+                    "soft_rule_reasons": variant["mode"].get("soft_rule_reasons"),
                     "chemistry_weight": streams[si].get("budget_weight", 1.),
                     "surface_chemical_environment": site.get("chemical_environment"),
                     "joint_match": match_contacts(variant["mode"], contacts, chemistry, surface_chemistry),
@@ -546,6 +561,9 @@ def generate_periodic(poscar, adsorbate, output, *, sampling, site_types, repeat
                     record["local_proposal"] = variant["local_proposal"]
                 if variant.get("training_proposal") is not None:
                     record["training_proposal"] = variant["training_proposal"]
+                    record["internal_deformation"] = variant["internal_deformation"]
+                if variant.get("internal_proposal") is not None:
+                    record["internal_proposal"] = variant["internal_proposal"]
                     record["internal_deformation"] = variant["internal_deformation"]
                 reason = variant["reason"]
                 filename = f"{label}_{site['site_type']}{site['site_index']:03d}_{cid:07d}.vasp"
@@ -571,6 +589,7 @@ def generate_periodic(poscar, adsorbate, output, *, sampling, site_types, repeat
                                       approximate_operation_index=approximate_match["operation_index"],
                                       approximate_image_shift=approximate_match["coherent_image_shift"])
                 if reason:
+                    current["rejection_counts"][reason] = current["rejection_counts"].get(reason, 0) + 1
                     stats[reason] = stats.get(reason, 0) + 1
                     rejections.append(dict(record, reason=reason))
                 else:
@@ -591,11 +610,15 @@ def generate_periodic(poscar, adsorbate, output, *, sampling, site_types, repeat
                     rows.append(record)
                     files.append(str(run / filename))
                     stats["accepted"] += 1
+                    current["accepted_variants"] += 1
                     stats["flagged"] += bool(flags)
                     stats["repaired"] += bool(variant.get("repair"))
                     if (training_production and not variant.get("training_proposal")
                             and si not in training_queues and len(training_queues) < 32):
                         training_queues[si] = training_contact_poses(variant, cid, conformer, sampling.perturbation_scales)
+                    if (sampling.terminal_hydrogen_rotations and not variant.get("internal_proposal")
+                            and not variant.get("training_proposal") and si not in internal_queues and len(internal_queues) < 32):
+                        internal_queues[si] = terminal_hydrogen_poses(variant, cid, conformer, sampling.terminal_hydrogen_rotations)
                 memberships.append({"candidate_id": cid, "sampled_id": sampled_id,
                                     "file": filename if reason is None else "",
                                     "representative_file": match["file"] if match else (filename if reason is None else ""),
@@ -632,6 +655,11 @@ def generate_periodic(poscar, adsorbate, output, *, sampling, site_types, repeat
             item.update(allocation=state["allocation"], adaptive_budget=state)
         say(f"渐进采样完成：有起点的分层 {adaptive_summary['visited_streams']}/{len(streams)}；"
             f"未覆盖 {adaptive_summary['unvisited_streams']}；未覆盖与枯竭原因已记录，不代表低能搜索收敛。")
+    chemical_budget = adaptive_summary.get("chemical_exploration", {}) if adaptive_summary else {}
+    assessment = assess_search(sites, streams, coverage, stats, conformer_info, chemistry,
+        chemical_limit=chemical_budget.get("limit"), chemical_draws=chemical_budget.get("sampled", 0))
+    (run / "coverage.json").write_text(_json(assessment) + "\n", encoding="utf-8")
+    say(coverage_text(assessment))
     for item in coverage:
         item["observed_site_count"] = len(item.pop("observed_sites"))
         item["observed_free_orientation_count"] = len(item["observed_free_quaternions_xyzw"])
@@ -654,8 +682,12 @@ def generate_periodic(poscar, adsorbate, output, *, sampling, site_types, repeat
         **source, "schema_version": "adsorption-enumerator-3.2",
         "scientific_defaults_version": scientific_version,
         "contact_distance_policy": policy_metadata(sampling.distance_policy),
+        "coverage_assessment": assessment,
         "distance_search_diagnostics": distance_search_diagnostics,
         "generation_work": work,
+        "surface_internal_sampling": {"version": "surface-hydrogen-rotations-1", "rotations": sampling.terminal_hydrogen_rotations,
+            "sampled": internal_draws, "shares_raw_and_stratum_budget": True,
+            "parent_queue_limit": 32, "scope": "explicit_terminal_H_rotations;not_ring_or_complete_joint_flexibility"},
         "training_production": {"version": TRAINING_PRODUCTION_VERSION, "enabled": training_production,
             "sampled": training_draws, "scales": sampling.perturbation_scales,
             "shares_raw_and_stratum_budget": True, "parent_queue_limit": 32,
@@ -746,6 +778,7 @@ def generate_periodic(poscar, adsorbate, output, *, sampling, site_types, repeat
     if progress:
         progress(stats["sampled"], planned, {**stats, "stage": stage})
     result = {**report, "files": files, "plot": str(plot_path) if plot_path else None,
+              "coverage_assessment": assessment,
               "output": str(run), "stats": stats, "membership": str(membership_path)}
     if backend is not None and backend.postprocess and stats["status"] not in {"cancelled", "no_valid_candidates"}:
         from .refinement import refine_result

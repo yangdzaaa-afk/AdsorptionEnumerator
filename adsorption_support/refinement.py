@@ -18,7 +18,8 @@ from pymatgen.io.vasp.inputs import Poscar
 from .backend_config import BackendOptions
 from .binding import _graph
 from .descriptors import FeatureStore, contact_class, interface_features, select_diverse, shortlist_ledger
-from .energy import compare_model_rankings, pre_relax
+from .energy import compare_model_rankings, pre_relax, constraint_text
+from .endpoint_review import review_endpoint, qualify_endpoint
 from .equivalence import ContactEquivalence
 from .geometry import SamplingOptions, _radii
 from .models import LocalModelCalculator
@@ -30,7 +31,7 @@ from .search import mutate_candidate
 from .task_store import atomic_json
 
 
-REFINEMENT_VERSION = "offline-interface-refinement-1.0"
+REFINEMENT_VERSION = "offline-interface-refinement-1.1"
 
 
 def _actual_contacts(slab, coords, symbols):
@@ -274,6 +275,7 @@ def _refine_result(run, options=None, *, cancel_event=None, log=None, calculator
             record["phase"] = "model_pre_relaxation"
             publish()
             say("正在加载本地 ML 模型…")
+            say(constraint_text(slab, len(symbols)))
             with factory(settings.models[0]) as calculator:
                 calculator.adsorption_identity = metadata.get("identity", {})
                 record["models"].append(calculator.model_info)
@@ -330,7 +332,12 @@ def _refine_result(run, options=None, *, cancel_event=None, log=None, calculator
                         item["identity_events"] = sorted(identity_events)
                         item["file"] = _write_pose(directory, f"structures/{initial['candidate_id']}", slab, symbols, endpoint, order)
                         item["sha256"] = hashlib.sha256((directory / item["file"]).read_bytes()).hexdigest()
-                        if endpoint["endpoint_geometry_reason"] is None and not identity_events:
+                        review = review_endpoint(starting_slab, initial["coords"], symbols, relaxed["positions"], mapped,
+                                                 settings.admission, events=relaxed["events"])
+                        item["review"] = review
+                        item["qualification"] = qualify_endpoint(relaxed, review, endpoint["endpoint_geometry_reason"])
+                        item["admitted"] = item["qualification"]["recommendable_endpoint"]
+                        if item["admitted"]:
                             endpoints.append(endpoint)
                             energies.append(item["energy_eV"])
                     publish()

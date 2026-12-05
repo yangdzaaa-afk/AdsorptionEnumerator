@@ -5,6 +5,9 @@ import re
 
 
 LABELS = {
+    "qualification": "构型证据等级", "geometry_valid": "几何检查通过", "geometry_rejected": "几何检查未通过",
+    "ML_converged": "模型数值收敛", "ML_reviewed": "模型终点审核通过", "DFT_validated": "独立 DFT 验证",
+    "internal_proposal": "表面内部取向来源", "internal_geometry_change": "内部几何变化",
     "fit_budget_exhausted": "内部拟合预算用尽，已保留部分结果",
     "model_evaluation_budget": "单点评价预算用尽，保留几何候选",
     "outside_geometry_preselection": "几何预选池之外，预测未知",

@@ -10,9 +10,10 @@ from ase.data import atomic_numbers, covalent_radii
 from pymatgen.core import Lattice
 from pymatgen.symmetry.analyzer import SpacegroupAnalyzer
 from scipy.optimize import linear_sum_assignment
-
 from .contact_distances import resolve_distance_policy
 
+CONFORMER_POLICIES = {"legacy": "兼容原参考策略", "reference_only": "仅参考结构",
+                      "reference_ensemble": "参考结构＋构象集合", "resample": "重新生成构象集合"}
 
 SEARCH_STRATEGIES = {"stratified": "稳定分层采样", "adaptive": "渐进自适应采样（实验）"}
 NOVELTY_POLICIES = {"retention": "保留产出", "structural": "结构分级（实验）"}
@@ -99,16 +100,35 @@ class SamplingOptions:
     perturbation_scales: dict = dataclass_field(default_factory=lambda: {
         "contact": .08, "position": .06, "rotation": .10, "internal": .025})
     fit_evaluation_budget: int | None = None
+    conformer_policy: str = "legacy"
+    terminal_hydrogen_rotations: int = 0
+    chemical_exploration_fraction: float = 0.
 
     @classmethod
     def from_dict(cls, data=None, height=2.0):
         values = dict(data or {})
+        value = values.get("conformer_policy", "legacy")
+        if not isinstance(value, str):
+            raise ValueError("conformer_policy 必须为明确的参考构象策略。")
+        values["conformer_policy"] = {title: key for key, title in CONFORMER_POLICIES.items()}.get(value, value)
         values["distance_policy"] = resolve_distance_policy(values)
         values["search_strategy"] = resolve_search_strategy(values)
         values.update(normalize_experiment_choices(values))
         if values.get("heights") is None:
             values["heights"] = (height,)
         result = cls(**values)
+        if result.pipeline == "legacy_grid_v2" and (result.conformer_policy != "legacy" or result.terminal_hydrogen_rotations or result.chemical_exploration_fraction):
+            raise ValueError("通用内部搜索需要 periodic_contact_v3；legacy_grid_v2 保留原有策略。")
+        fraction = result.chemical_exploration_fraction
+        if isinstance(fraction, bool) or not isinstance(fraction, (float, int)) or not np.isfinite(fraction) or not 0 <= fraction <= .25:
+            raise ValueError("chemical_exploration_fraction 必须为 0–0.25 的比例。")
+        if fraction and result.search_strategy != "adaptive":
+            raise ValueError("有限化学规则探索需要 search_strategy=adaptive。")
+        if result.conformer_policy not in {"legacy", "reference_only", "reference_ensemble", "resample"}:
+            raise ValueError("conformer_policy 必须为 legacy / reference_only / reference_ensemble / resample。")
+        if (isinstance(result.terminal_hydrogen_rotations, bool) or not isinstance(result.terminal_hydrogen_rotations, int)
+                or result.terminal_hydrogen_rotations not in {0, 2, 3, 4, 6}):
+            raise ValueError("terminal_hydrogen_rotations 必须为 0、2、3、4 或 6。")
         if not isinstance(result.training_perturbations, bool):
             raise ValueError("training_perturbations 必须为布尔值。")
         scales = cls().perturbation_scales

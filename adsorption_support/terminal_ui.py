@@ -384,7 +384,7 @@ class TerminalApp:
         options["conformers"] = self.number("内部构象数", options["conformers"])
         options["max_candidates"] = self.number("最多原始起点数（不是最终文件数）", options["max_candidates"])
         options["budget_per_stratum"] = self.number("每个分层起点上限", options["budget_per_stratum"])
-        advanced = self.choice("编辑距离/角度/偏心等高级参数；s 选择采样策略", ("y", "n", "s"), "n")
+        advanced = self.choice("编辑距离/角度等高级参数；s 采样策略；i 通用内部搜索", ("y", "n", "s", "i"), "n")
         if advanced == "s":
             choices = {str(index): key for index, key in enumerate(SEARCH_STRATEGIES, 1)}
             self.write("；".join(f"{index} {SEARCH_STRATEGIES[key]}" for index, key in choices.items()))
@@ -394,6 +394,13 @@ class TerminalApp:
             if selected == "stratified":
                 options.update(novelty_policy="retention", novelty_archive="bounded", local_refinement=False,
                                local_search_policy="fixed", local_max_depth=3)
+        elif advanced == "i":
+            options["conformer_policy"] = self.choice("参考策略：legacy 兼容；reference_only 仅参考；reference_ensemble 参考＋集合；resample 重采样",
+                ("legacy", "reference_only", "reference_ensemble", "resample"), options.get("conformer_policy", "legacy"))
+            options["terminal_hydrogen_rotations"] = self.number("表面末端氢取向份数（0 关闭；2/3/4/6）", options.get("terminal_hydrogen_rotations", 0), minimum=0)
+            options["chemical_exploration_fraction"] = float(self.ask("弱接触探索份额（0–0.25；正数启用自适应调度）", str(options.get("chemical_exploration_fraction", 0.))))
+            if options["chemical_exploration_fraction"]:
+                options["search_strategy"] = resolve_search_strategy({**options, "search_strategy": "adaptive"})
         elif advanced == "y":
             kinds = self.ask("位点类型 ontop/bridge/hollow（空格分隔）", " ".join(self.config["site_types"])).split()
             if not kinds or set(kinds) - {"ontop", "bridge", "hollow"}:

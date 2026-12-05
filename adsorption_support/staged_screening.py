@@ -23,8 +23,8 @@ from rdkit import Chem
 
 from .backend_config import BackendOptions
 from .descriptors import FeatureStore, interface_features, soap_distance
-from .endpoint_review import VERSION as REVIEW_VERSION, review_endpoint
-from .energy import compare_model_rankings, pre_relax
+from .endpoint_review import VERSION as REVIEW_VERSION, review_endpoint, qualify_endpoint
+from .energy import compare_model_rankings, pre_relax, constraint_text
 from .equivalence import graph_permutations
 from .models import LocalModelCalculator
 from .provenance import package_versions
@@ -362,6 +362,7 @@ def screen_relax(run, settings, *, cancel_event=None, log=None, calculator_facto
         record["phase"] = "bounded_pre_relaxation"
         publish()
         if pending:
+            say(constraint_text(slab, len(symbols)))
             with factory(settings.models[0]) as calculator:
                 calculator.adsorption_identity = metadata.get("identity", {})
                 for row in pending:
@@ -379,6 +380,7 @@ def screen_relax(run, settings, *, cancel_event=None, log=None, calculator_facto
                                              settings.admission, events=relaxed["events"])
                     endpoint = _endpoint(row, slab, symbols, relaxed["positions"])
                     energy = relaxed["trajectory"][-1]["energy_eV"] if relaxed["trajectory"] else None
+                    qualification = qualify_endpoint(relaxed, review, endpoint["endpoint_geometry_reason"])
                     item = {"candidate_id": row["candidate_id"], "source_file": "../" + row["file"],
                         "shortlist_reason": row.get("shortlist_reason"),
                         "initial_energy_eV": row.get("energy_eV"),
@@ -391,8 +393,7 @@ def screen_relax(run, settings, *, cancel_event=None, log=None, calculator_facto
                         "identity_events": review["findings"], "actual_contacts": endpoint["expected_contacts"],
                         "surface_atoms": endpoint["surface_atoms"], "binding_mode": endpoint["binding_mode"],
                         "surface_side": row.get("surface_side"), "metrics": endpoint["endpoint_metrics"],
-                        "admitted": bool(review["passed"] and relaxed["numerical_converged"] and energy is not None
-                                         and relaxed["status"] == "converged" and endpoint["endpoint_geometry_reason"] is None),
+                        "qualification": qualification, "admitted": qualification["recommendable_endpoint"],
                         "endpoint": endpoint}
                     item["file"] = _write_pose(directory, f"structures/{row['candidate_id']}_{uuid.uuid4().hex[:8]}", slab, symbols, endpoint, order)
                     item["sha256"] = digest(directory / item["file"])

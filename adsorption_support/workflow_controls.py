@@ -69,7 +69,7 @@ def restored_production(values):
     options = {**values, **(values.get("options") or {})}
     defaults = SamplingOptions()
     result = {key: options.get(key, getattr(defaults, key)) for key in
-              ("training_perturbations", "perturbation_scales", "fit_evaluation_budget")}
+              ("training_perturbations", "perturbation_scales", "fit_evaluation_budget", "conformer_policy", "terminal_hydrogen_rotations", "chemical_exploration_fraction")}
     backend = values.get("backend") or json.loads(values.get("backend_json") or "{}")
     for key in ("screening_strategy", "model_evaluation_budget", "training_output"):
         result[key] = backend.get(key, values.get(key, getattr(BackendOptions(), key)))

@@ -649,6 +649,10 @@ def parser() -> argparse.ArgumentParser:
     p.add_argument("--joint-torsions", action="store_true", help="联合拟合可转单键与多锚点接触距离")
     p.add_argument("--experimental-multidentate", action="store_true", help="显式启用三锚点实验通道，含2+1分配")
     p.add_argument("--torsion-max-evaluations", type=int, default=80)
+    p.add_argument("--conformer-policy", choices=("legacy", "reference_only", "reference_ensemble", "resample"), default="legacy")
+    p.add_argument("--terminal-hydrogen-rotations", type=int, choices=(0, 2, 3, 4, 6), default=0,
+                   help="表面放置后采样末端显式氢朝向；与全局姿态共用起点预算")
+    p.add_argument("--chemical-exploration-fraction", type=float, default=0., help="adaptive 中弱接触软规则探索的起点份额上限（0–0.25）")
     p.add_argument("--fit-evaluation-budget", type=int, help="独立的双齿/三齿/柔性拟合残差调用上限；0 禁用拟合")
     p.add_argument("--training-perturbations", action="store_true", help="训练用途：同原始预算内生产可重放的受约束非平衡结构")
     p.add_argument("--perturbation-scales", type=json.loads, help='无量纲扰动比例 JSON：contact、position、rotation、internal')
@@ -728,7 +732,7 @@ def cli_settings(args):
                             "energy_prune", "molecular_charge", "molecular_multiplicity", "surface_region_indices",
                             "surface_region_rule", "binding_kinds", "required_anchor_indices", "joint_torsions",
                             "experimental_multidentate", "torsion_max_evaluations", "workflow_preset",
-                            "training_perturbations", "fit_evaluation_budget")}}}
+                            "training_perturbations", "fit_evaluation_budget", "conformer_policy", "terminal_hydrogen_rotations", "chemical_exploration_fraction")}}}
     if args.perturbation_scales is not None:
         settings["options"]["perturbation_scales"] = args.perturbation_scales
     surface = terminal_surface_argument(args)
