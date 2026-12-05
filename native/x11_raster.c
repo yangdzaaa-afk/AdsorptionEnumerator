@@ -21,6 +21,14 @@ static int (*copy_gc)(Display *,GC,unsigned long,GC);
 static int (*set_color)(Display *,GC,unsigned long);
 static int (*fill_rects)(Display *,Drawable,GC,XRectangle *,int);
 static int (*free_gc)(Display *,GC);
+static Status (*original_alloc)(Display *,Colormap,XColor *);
+static int (*query_colors)(Display *,Colormap,XColor *,int);
+static int (*original_close)(Display *);
+static int (*original_free_colors)(Display *,Colormap,unsigned long *,int,unsigned long);
+static Display *palette_display;
+static int palette_state;
+static unsigned long palette_pixels[256];
+static unsigned long palette_references[256];
 
 static void initialize(void)
 {
@@ -30,6 +38,9 @@ static void initialize(void)
     LOAD(original_put,"XPutImage"); LOAD(create_gc,"XCreateGC");
     LOAD(copy_gc,"XCopyGC"); LOAD(set_color,"XSetForeground");
     LOAD(fill_rects,"XFillRectangles"); LOAD(free_gc,"XFreeGC");
+    LOAD(original_alloc,"XAllocColor"); LOAD(query_colors,"XQueryColors");
+    LOAD(original_close,"XCloseDisplay");
+    LOAD(original_free_colors,"XFreeColors");
 #undef LOAD
 }
 
@@ -40,6 +51,86 @@ static int enabled(Display *display)
     const char *setting = getenv("ADSORPTION_X11_RASTER");
     if (setting && !strcmp(setting,"0")) return 0;
     return (setting && !strcmp(setting,"1")) || !strcmp(ServerVendor(display),"Moba/X");
+}
+
+/* Tk 8.6 builds its 8-bit TrueColor photo palette with 256 synchronous
+ * grayscale XAllocColor requests (tkImgPhInstance.c, AllocateColors).
+ * Query all immutable TrueColor cells in one request, and cache only exact
+ * 16-bit grayscale matches. No rounding, allocation or color approximation.
+ */
+Status XAllocColor(Display *display,Colormap colormap,XColor *color)
+{
+    pthread_once(&once,initialize);
+    if (!original_alloc) { fputs("Adsorption X11 transport cannot resolve XAllocColor\n",stderr); abort(); }
+    if (!color || !query_colors || !enabled(display) || color->red!=color->green ||
+        color->red!=color->blue || color->red%257 || colormap!=DefaultColormap(display,DefaultScreen(display)))
+        return original_alloc(display,colormap,color);
+    Visual *visual=DefaultVisual(display,DefaultScreen(display));
+    if (visual->class!=TrueColor || visual->bits_per_rgb!=8 ||
+        visual->red_mask!=0xff0000 || visual->green_mask!=0xff00 || visual->blue_mask!=0xff)
+        return original_alloc(display,colormap,color);
+    if (palette_display && palette_display!=display) return original_alloc(display,colormap,color);
+    if (!palette_display) {palette_display=display;palette_state=0;}
+    if (!palette_state) {
+        XColor colors[256];
+        memset(colors,0,sizeof colors);
+        for (unsigned i=0;i<256;i++) colors[i].pixel=i*0x010101ul;
+        palette_state=-1;
+        if (query_colors(display,colormap,colors,256)) {
+            palette_state=1;
+            for (unsigned i=0;i<256;i++) {
+                if (colors[i].red!=i*257 || colors[i].green!=i*257 || colors[i].blue!=i*257) palette_state=-1;
+                palette_pixels[i]=colors[i].pixel;
+            }
+        }
+        if (palette_state==1 && getenv("ADSORPTION_X11_RASTER_STATS"))
+            fputs("ADSORB_X11 palette=256 exact-grayscale\n",stderr);
+    }
+    if (palette_state!=1) return original_alloc(display,colormap,color);
+    color->pixel=palette_pixels[color->red/257];
+    palette_references[color->red/257]++;
+    return 1;
+}
+
+int XFreeColors(Display *display,Colormap colormap,unsigned long *pixels,int count,unsigned long planes)
+{
+    pthread_once(&once,initialize);
+    if (!original_free_colors) { fputs("Adsorption X11 transport cannot resolve XFreeColors\n",stderr); abort(); }
+    if (palette_display!=display || palette_state!=1 || planes || count<=0 ||
+        colormap!=DefaultColormap(display,DefaultScreen(display)))
+        return original_free_colors(display,colormap,pixels,count,planes);
+    unsigned long *remaining=malloc((size_t)count*sizeof(*remaining));
+    /* Keep allocation/free accounting correct even under memory pressure
+     * by forwarding uncached entries individually if the buffer is absent. */
+    if (!remaining) {
+        int result=1;
+        for (int i=0;i<count;i++) {
+            unsigned long p=pixels[i],index=p&255;
+            if (p==palette_pixels[index] && palette_references[index]) palette_references[index]--;
+            else result=original_free_colors(display,colormap,&pixels[i],1,planes);
+        }
+        return result;
+    }
+    int retained=0;
+    for (int i=0;i<count;i++) {
+        unsigned long p=pixels[i],index=p&255;
+        if (p==palette_pixels[index] && palette_references[index]) palette_references[index]--;
+        else remaining[retained++]=p;
+    }
+    int result=original_free_colors(display,colormap,remaining,retained,planes);
+    free(remaining);
+    return result;
+}
+
+int XCloseDisplay(Display *display)
+{
+    pthread_once(&once,initialize);
+    if (!original_close) { fputs("Adsorption X11 transport cannot resolve XCloseDisplay\n",stderr); abort(); }
+    if (palette_display==display) {
+        palette_display=NULL;palette_state=0;
+        memset(palette_references,0,sizeof palette_references);
+    }
+    return original_close(display);
 }
 
 typedef struct { XRectangle box; uint32_t color; } Run;

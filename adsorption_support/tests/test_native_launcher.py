@@ -99,6 +99,8 @@ def test_custom_interpreter_uses_its_own_graphics_libraries(tmp_path, monkeypatc
 
 @pytest.mark.parametrize("other", ["", "/other/lib.so"])
 def test_renderer_drops_only_the_tk_transport_and_its_process_owner(monkeypatch, other):
+    # Exercise POSIX ELF loader tokens on every host, including Windows CI.
+    monkeypatch.setattr(native_launcher, "ROOT", native_launcher.Path("/project"))
     raster = str(native_launcher.ROOT / ".backends/desktop-runtime/lib/libadsorb-x11.so")
     monkeypatch.setenv("LD_PRELOAD", f"{raster}:{other}")
     monkeypatch.setenv("ADSORPTION_X11_GUI_PID", "123")

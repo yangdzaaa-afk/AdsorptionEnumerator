@@ -25,6 +25,7 @@ def test_native_transport_preserves_real_pixels_and_qualifies_binary(tmp_path):
     result = subprocess.run(command, capture_output=True, text=True, encoding="utf-8", timeout=90)
     assert result.returncode == 0, result.stdout + result.stderr
     assert json.loads(result.stdout)["pixel_cases"] == 32
+    assert json.loads(result.stdout)["palette_cases"] == 272
     assert subprocess.run([*command, "--verify"], capture_output=True, timeout=10).returncode == 0
     # The loader itself must not pull Xlib into unrelated Python subprocesses.
     library = tmp_path / ".backends/desktop-runtime/lib/libadsorb-x11.so"
@@ -46,7 +47,7 @@ def test_verifier_rejects_unqualified_or_wrong_platform_runtime(tmp_path):
     source.write_text("source", encoding="utf-8")
     library = runtime / "lib/libadsorb-x11.so"
     library.write_bytes(b"not-elf")
-    record = {"schema": "adsorption-xlib-raster-1", "pixel_cases": 32,
+    record = {"schema": "adsorption-xlib-raster-2", "pixel_cases": 32, "palette_cases": 272,
               "source_sha256": helper.digest(source), "binary_sha256": helper.digest(library)}
     manifest = runtime / "x11-raster.json"
     manifest.write_text(json.dumps(record), encoding="utf-8")

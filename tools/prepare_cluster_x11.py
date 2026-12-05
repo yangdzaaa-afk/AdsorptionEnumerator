@@ -19,7 +19,8 @@ def verify(root):
     record = json.loads((runtime / "x11-raster.json").read_text(encoding="utf-8"))
     library = runtime / "lib/libadsorb-x11.so"
     source = root / "native/x11_raster.c"
-    if record.get("schema") != "adsorption-xlib-raster-1" or record.get("pixel_cases") != 32:
+    if (record.get("schema") != "adsorption-xlib-raster-2" or record.get("pixel_cases") != 32
+            or record.get("palette_cases") != 272):
         raise ValueError("X11 像素验收记录不匹配")
     if any(
         path.is_symlink() or digest(path) != record[key]
@@ -76,11 +77,13 @@ def main(argv=None):
         if tested.returncode:
             raise RuntimeError(f"X11 像素验收失败（退出码 {tested.returncode}）：" + tested.stdout + tested.stderr)
         pixels = json.loads(tested.stdout)
-        if pixels.get("pixel_cases") != 32 or "ADSORB_X11 source=" not in tested.stderr:
+        if (pixels.get("pixel_cases") != 32 or pixels.get("palette_cases") != 272
+                or "ADSORB_X11 source=" not in tested.stderr or "ADSORB_X11 palette=256" not in tested.stderr):
             raise RuntimeError("没有实际覆盖图像加速路径")
         record = {
-            "schema": "adsorption-xlib-raster-1",
+            "schema": "adsorption-xlib-raster-2",
             "pixel_cases": 32,
+            "palette_cases": 272,
             "source_sha256": digest(root / "native/x11_raster.c"),
             "binary_sha256": digest(library),
             "glibc_symbols": sorted(

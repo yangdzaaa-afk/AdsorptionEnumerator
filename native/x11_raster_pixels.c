@@ -9,14 +9,32 @@
 #include <unistd.h>
 
 typedef int (*Put)(Display *,Drawable,GC,XImage *,int,int,int,int,unsigned,unsigned);
+typedef Status (*Allocate)(Display *,Colormap,XColor *);
+typedef int (*FreeColors)(Display *,Colormap,unsigned long *,int,unsigned long);
 int main(int argc,char **argv)
 {
     if (argc!=2) return 2;
     Display *d=XOpenDisplay(NULL);if (!d) return 3;
     void *library=dlopen(argv[1],RTLD_NOW|RTLD_LOCAL);if (!library) {fputs(dlerror(),stderr);return 4;}
     Put accelerated;*(void **)(&accelerated)=dlsym(library,"XPutImage");if (!accelerated) return 5;
+    Allocate allocate;*(void **)(&allocate)=dlsym(library,"XAllocColor");if (!allocate) return 5;
+    FreeColors release;*(void **)(&release)=dlsym(library,"XFreeColors");if (!release) return 5;
     char owner[32];snprintf(owner,sizeof owner,"%ld",(long)getpid());setenv("ADSORPTION_X11_GUI_PID",owner,1);
     unsigned checked=0;
+    unsigned palette_checked=0;
+    for (unsigned i=0;i<272;i++) {
+        unsigned short value=(i%256)*257;
+        XColor a={0,value,value,value,DoRed|DoGreen|DoBlue,0};
+        if (i>=256) {a.red=i*127;a.green=i*83;a.blue=i*51;}
+        XColor b=a;
+        Colormap map=DefaultColormap(d,DefaultScreen(d));
+        if (XAllocColor(d,map,&a)!=allocate(d,map,&b) || a.pixel!=b.pixel ||
+            a.red!=b.red || a.green!=b.green || a.blue!=b.blue || a.flags!=b.flags) {
+            fprintf(stderr,"palette mismatch index=%u\n",i);return 11;
+        }
+        XFreeColors(d,map,&a.pixel,1,0);release(d,map,&b.pixel,1,0);
+        palette_checked++;
+    }
     for (unsigned depth_index=0;depth_index<2;depth_index++) {
         unsigned depth=depth_index ? 32 : 24;
         for (unsigned mode=0;mode<16;mode++) {
@@ -57,5 +75,5 @@ int main(int argc,char **argv)
         }
     }
     XCloseDisplay(d);dlclose(library);
-    printf("{\"pixel_cases\":%u}\n",checked);return 0;
+    printf("{\"pixel_cases\":%u,\"palette_cases\":%u}\n",checked,palette_checked);return 0;
 }
