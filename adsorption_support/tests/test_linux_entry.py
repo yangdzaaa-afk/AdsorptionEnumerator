@@ -108,10 +108,12 @@ def test_real_cli_without_species_never_prompts_or_opens_tk():
     assert "不会打开交互提示" in result.stderr and not result.stdout
 
 
-def test_cli_json_error_preserves_nonzero_exit_and_machine_readable_reason(tmp_path):
+@pytest.mark.parametrize("encoding", ["utf-8", "ascii"])
+def test_cli_json_error_preserves_nonzero_exit_and_machine_readable_reason(tmp_path, encoding):
     result = subprocess.run([sys.executable, str(ROOT/"adsorption-C.py"), "--cli", "--json",
         "--adsorbate", "smiles:O", "--poscar", str(tmp_path/"missing"), "--output-dir", str(tmp_path/"output")],
-        capture_output=True, text=True, encoding="utf-8", input="", timeout=15)
+        capture_output=True, text=True, encoding="utf-8", input="", timeout=15,
+        env=dict(os.environ, PYTHONIOENCODING=encoding, PYTHONUTF8="0"))
     assert result.returncode == 2
     document = json.loads(result.stdout)
     assert document["exit_code"] == 2 and document["error"]

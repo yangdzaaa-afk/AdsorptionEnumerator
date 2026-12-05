@@ -40,7 +40,9 @@ python adsorption-C.py
 - 完整三维、Excel 和可选 Qt 查看器：`python -m pip install -r requirements-optional.txt`。
 - `tkinterdnd2` 已列入基本依赖；Tk 本身由 Python 发行版提供。
 
-Linux/SSH 无图形界面版本：
+Linux 日常入口现在默认打开完整可视化工作台：在已连接 X11 的终端输入 `adsorb`，或输入 `adsorb POSCAR` 预填表面。表面／分子输入、参数与预算、进度、三维浏览、勾选、备注、重新筛选、任务队列和导出均在窗口操作。桌面使用带 Tk 的 Python；SSH 使用现有 MobaXterm／X11 会话。内嵌预览和独立三维共用隔离 Qt/VTK 运行环境，默认全部层、实线晶胞、隐藏编号。旧文字向导改用 `adsorb tui`；`adsorb --cli ...` 保留无显示、无交互的批量入口，新增 `--json` 将结果与进度分别写 stdout／stderr。完整入口、自动化示例及验收见[Linux 工作台](docs/LINUX_WORKBENCH_20261205.zh-CN.md)。
+
+Linux 安装与启动（桌面另需 `requirements.txt` 和可选三维依赖）：
 
 ```bash
 python -m pip install -r requirements-core.txt
@@ -53,7 +55,7 @@ adsorb
 # 或：python adsorption-C.py --tui
 ```
 
-终端主页提供当前目录生成、打开结果、最近任务与更多设置。一个或多个中间体共用清单和摘要；采样参数、流程开关及预算均能修改。详细五步向导、草稿、预设和示例位于更多设置。结果命令支持结构视图、轮次、筛选、勾选、备注、重新后处理及 POSCAR 导出。终端模式无需 Tk、Qt、VTK 或显示服务。离线安装、集群运行及命令详见 [Linux 终端说明](docs/LINUX_TERMINAL.zh-CN.md)。
+无显示时运行 `adsorb tui` 或 `./start_linux.sh tui`。文字向导的主页提供当前目录生成、打开结果、最近任务与更多设置；终端模式无需 Tk、Qt、VTK 或显示服务。离线安装、集群运行及命令详见 [Linux 说明](docs/LINUX_TERMINAL.zh-CN.md)。
 
 需要三维挑选时，在结果页输入 `v`，或在任务目录运行 `adsorb view`。可选的 Qt/VTK 原生窗口支持切换构型、视角保持、勾选、备注和导出，关闭后返回终端；与终端共用同一份浏览状态。课题组集群使用独立 OSMesa 运行库在集群内渲染，再通过已有 MobaXterm X11 会话显示窗口，安装说明见上述 Linux 文档。
 
@@ -94,6 +96,8 @@ GUI 在高级接触设置选择“渐进自适应采样（实验）”；终端�
 可选结构反馈与父候选局部采样已接入 CLI、Python 和桌面“实验搜索设置”：在 `--search-strategy adaptive` 后添加 `--novelty-policy structural`；`--novelty-archive stratified` 启用最多 512 个代表的分层替换档案，`--local-refinement --local-search-policy multiscale --local-max-depth 3` 启用经过几何审核的子候选递归加密。全局和局部共用原始预算，稳定默认不变。`tools/compare_search.py --suite representative12 --isolated` 支持冻结的逐体系多构象／多齿配置与独立进程资源对照；`tools/read_dft_results.py` 可冻结原始候选台账、真实选样顺序与 DFT 输入散列，再回读已有 VASP 结果。真实 DFT 盆地召回和 ML 能量／力误差仍未测量。实现与 504 次固定预算消融见[复杂体系搜索验收](docs/SEARCH_BENCHMARK_20261205.zh-CN.md)，上轮实现记录见[首次科学搜索验收](docs/SCIENTIFIC_SEARCH_ACCEPTANCE.zh-CN.md)。
 
 通用内部搜索新增三个可选参数：`--conformer-policy reference_ensemble` 保留原始参考坐标并补充同图、同原子顺序的有限构象；`--terminal-hydrogen-rotations 3` 在表面放置后采样末端显式氢朝向；`--chemical-exploration-fraction 0.1` 为软化学规则排除的模式保留有上限的弱接触探索。后两类提案共用原始起点预算，化学探索要求 `adaptive`。默认仍为 `legacy`／0／0。每次生成写出 `coverage.json`，记录计划执行、未访问分支、几何拒绝及化学决策。两条预优化路径统一区分几何有效、ML 收敛与 ML 审核，保存原始力、约束后的力及内部几何变化；达到步数上限的结构保留待检查。用法与六体系独立输入对照见[通用搜索验收](docs/GENERAL_SEARCH_ACCEPTANCE_20261205.zh-CN.md)。
+
+继续内部柔性搜索时，可选 `--constrained-internal-samples 2`：固定实际接触锚点，有限嵌入环／柔性骨架，再用合格 MMFF94／UFF 做受约束分子内拟合。仅对中性、闭壳层、显式氢且参数完整的图启用，其他情况记录跳过原因；相对父构型的分子内能量变化仅作诊断，不删除高能候选。提案共用原始起点预算；嵌入尝试和能量／梯度评价共用 `--fit-evaluation-budget`，可取消、可重放。桌面已开放联合扭转和实验三齿控件，并可直接查看中文搜索覆盖报告。该能力是有限的固定锚点提案，尚不等于任意多齿或完整联合柔性。
 
 ## 科学能力与验证边界
 

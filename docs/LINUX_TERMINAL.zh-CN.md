@@ -1,6 +1,6 @@
-# Linux 离线终端版 3.7
+# Linux 可视化工作台、文字向导与自动化 CLI
 
-同一源码提供桌面 GUI、参数 CLI 和终端向导。终端向导使用数字菜单和逐行输入，适用于 SSH、tmux、screen 及无 DISPLAY 节点；不会导入 Tk、Qt、VTK，也不会联网查询物种。目录入口采用可修改的 `balanced-offline-3.7.1` 联合流程；兼容几何算法与参数 CLI 保持原有行为。具体默认值、流程开关和结果身份见 [推荐流程说明](WORKFLOW.zh-CN.md)。
+同一源码提供桌面 GUI、参数 CLI 和终端向导。`adsorb`／`adsorb POSCAR` 默认进入完整桌面工作台；文字菜单使用 `adsorb tui`，适用于 SSH、tmux、screen 及无 DISPLAY 节点。无显示批量任务使用 `adsorb --cli --adsorbate ...`，不会打开输入提示或导入 Tk、Qt、VTK。新 `--json` 输出适合脚本解析。完整入口迁移与批量示例见 [Linux 工作台](LINUX_WORKBENCH_20261205.zh-CN.md)；默认值和结果身份见 [推荐流程说明](WORKFLOW.zh-CN.md)。
 
 `--tui` 的标准输入、输出和错误流统一采用 UTF-8，避免 Windows 代码页或日志重定向导致中文菜单乱码。
 
@@ -18,6 +18,8 @@ adsorb
 adsorb POSCAR
 # 不安装命令时：
 ./start_linux.sh
+# 无图形显示时使用文字向导：
+adsorb tui
 ```
 
 启动器依次使用 `ADSORPTION_PYTHON` 指定的解释器、项目 `.venv`、已激活的虚拟环境、PATH 中的 python3。保留调用目录，列出其中的 POSCAR/CONTCAR，输出默认在所选源文件目录旁另建 `adsorption_001`。可输入其他路径并修改输出位置。也可以直接：
@@ -27,9 +29,9 @@ python /path/to/AdsorptionEnumerator/adsorption-C.py --tui
 python adsorption-C.py --tui --poscar '/path/表面 POSCAR' --output-dir '/work/吸附结果'
 ```
 
-命令参数可预填终端设置；`--cli` 仍用于脚本与调度器批量运行。无参数调用 `adsorption-C.py` 保留桌面 GUI 行为。`--tui --online` 会明确报错。启动器不自动安装或升级依赖。
+`adsorb POSCAR` 预填桌面的表面路径；`adsorb tui POSCAR` 预填文字向导。`--cli` 用于脚本与调度器批量运行，必须明确提供分子，不再用 `input()` 补问。无参数调用 `adsorption-C.py` 保留桌面 GUI 行为。`--tui --online` 会明确报错。启动器不自动安装或升级依赖。
 
-日常入口默认采用简洁交互：只显示一份表面和分子身份摘要、简短预选方案、动态进度及最终结果。`adsorb POSCAR` 或 `adsorb /path/CONTCAR` 将位置参数作为表面，直接进入任务，不会把它作为中间体。运行前按 `d` 查看详细流程和预算；完整重放命令、预检与计算日志保存到任务目录的 `session-*.log`。参数 CLI 的位置参数仍表示中间体，语义不变。
+以下文字菜单说明适用于 `adsorb tui`。文字入口只显示一份表面和分子身份摘要、简短预选方案、动态进度及最终结果。`adsorb tui POSCAR` 将位置参数作为表面，直接进入任务，不会把它作为中间体。运行前按 `d` 查看详细流程和预算；完整重放命令、预检与计算日志保存到任务目录的 `session-*.log`。参数 CLI 的位置参数仍表示中间体，语义不变。
 
 结果页默认只显示推荐数量、实际 ML 使用情况及操作入口：`1`（或 `v`）三维挑选，`2`（或 `l`）查看列表，`3` 导出推荐，`4` 查看详情，`0` 返回。完整帮助仅在输入 `help` 时展开，`log` 查看最近日志。错误、勾选和备注操作不重印整张表；只有明确查看列表、翻页或筛选时才显示候选表。主页、结果路径提示和结果页均可用 `0` 返回或退出。
 
@@ -50,7 +52,9 @@ macOS/Windows 的 wheel 不能直接用于 Linux。跨平台下载时须显式�
 
 ### MobaXterm 三维结果挑选
 
-课题组已配置 MobaXterm 的 SSH X11 转发时，在同一个终端会话中照常运行 `adsorb`。结果列表里输入 `v`，会打开程序自带的 Linux Qt/VTK 球棍窗口；也可以直接运行 `adsorb view` 或 `adsorb view /结果目录`。集群启动器会把当前 SSH 会话的 `DISPLAY` 和 X11 cookie 传入 Singularity 容器。窗口关闭后回到原来的终端结果页；当前构型、勾选、备注和视角状态自动保存到 `browse_state.json`。不打开三维窗口时，整个生成与结果流程仍在终端完成。该窗口独立于 VESTA，不需要把结构交给 VESTA 管理。
+课题组已配置 MobaXterm 的 SSH X11 转发时，运行 `adsorb` 使用完整桌面操作；已有结果可从桌面“打开已有结果”选择。使用旧文字流程时运行 `adsorb tui`，再在结果列表输入 `v`，打开 Linux Qt/VTK 球棍窗口；也可以运行 `adsorb view /结果目录`。集群启动器将当前 SSH 会话的 `DISPLAY` 和 X11 cookie 传入容器。勾选、备注和视角保存在 `browse_state.json`。该窗口独立于 VESTA，不需要把结构交给 VESTA 管理。
+
+站点若通过自定义 `run_cluster.sh` 安装命令，旧启动器末行的强制 `--tui` 会继续进入文字界面。迁移时保留既有容器、X11 绑定、资源预算和模型环境，将容器内最后的程序入口改为 `python /项目目录/adsorption_support/launcher.py --linux-entry "$@"`。桌面解释器需有 tkinter；已有隔离 Qt/VTK 环境可继续复用。本次源码更新不自动改写站点启动器。
 
 Qt/VTK 是可选组件，安装在专用查看环境中；终端由核心环境运行，只有输入 `v` 或执行 `adsorb view` 时才启动三维查看进程。
 
