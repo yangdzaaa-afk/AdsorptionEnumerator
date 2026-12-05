@@ -178,6 +178,11 @@ def _save_stage(run, record, key, path, data):
 def screen_relax(run, settings, *, cancel_event=None, log=None, calculator_factory=None, resume=None):
     from .refinement import _endpoint, _write_pose
     from .model_routing import route_options, attach_routing
+    if settings.research_goal == "training_data":
+        if resume:
+            raise ValueError("训练数据准备使用原始单点选样；请新建轮次，不续接搜索预优化。")
+        return screen_single_points(run, settings, cancel_event=cancel_event, log=log,
+                                    calculator_factory=calculator_factory)
     settings, routing = route_options(run, settings, injected=calculator_factory is not None)
     if not settings.models:
         if resume:
@@ -203,6 +208,7 @@ def screen_relax(run, settings, *, cancel_event=None, log=None, calculator_facto
         path = run / ("refinement_" + datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S_%f")) / "backend.json"
         path.parent.mkdir(exist_ok=False)
         record = {"version": VERSION, "model_mode": "screen_relax", "settings": settings.as_dict(),
+                  "research_goal": "structure_search", "vasp_task": "geometry_optimization",
                   "input_identity": identity, "status": "running", "phase": "input", "candidates": [],
                   "models": [], "recommended": [], "scientific_result_qualified": False,
                   "adsorption_energy_calculated": False, "DFT_basin_recall_measured": False,
@@ -235,6 +241,7 @@ def screen_relax(run, settings, *, cancel_event=None, log=None, calculator_facto
         if record["status"] not in {"completed", "completed_with_errors", "no_qualified_endpoints"}:
             return
         summary = {"version": VERSION, "model_mode": "screen_relax", "status": record["status"],
+                   "research_goal": "structure_search", "vasp_task": "geometry_optimization",
                    "manifest": str(path.relative_to(run)), "recommended_count": len(record["recommended"]),
                    "selection_directory": str(directory.relative_to(run) / "selected"),
                    "requested_models": len(settings.models), "loaded_models": len(record["models"]),

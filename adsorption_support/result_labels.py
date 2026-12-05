@@ -5,6 +5,17 @@ import re
 
 
 LABELS = {
+    "training_prediction_unknown": "保留预测未知的有效几何，供标注探索",
+    "training_energy_force_coverage": "覆盖不同预测能量和受力区域",
+    "training_geometry_coverage": "覆盖不同接触、姿态或内部构象",
+    "training_SOAP_diversity": "补充局部界面结构多样性",
+    "training_data": "势函数训练数据准备", "structure_search": "较优吸附构型搜索",
+    "single_point_energy_forces": "VASP 单点能量和力标注",
+    "geometry_optimization": "VASP 几何优化",
+    "not_evaluated": "未计算，预测未知",
+    "unknown": "未知", "research_goal": "科研用途", "vasp_task": "建议 VASP 任务",
+    "prediction_status": "模型预测状态", "prediction_error": "模型预测缺失原因",
+    "coverage_regions": "覆盖区域", "selection_policy": "选样策略",
     "no_qualified_endpoints": "尚无通过终点审核的候选",
     "reviewed_endpoint_group": "通过数值与身份审核的不同终点组代表",
     "required_surface_contact_missing": "未满足本任务要求的表面接触",

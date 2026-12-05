@@ -561,6 +561,7 @@ def generate(poscar: Path, adsorbate: str, output: Path, height: float = DEFAULT
     if backend is not None:
         from adsorption_support.backend_config import BackendOptions
         backend = BackendOptions.from_dict(backend)
+        backend.validate_sampling(asdict(sampling))
         if sampling.pipeline != "periodic_contact_v3":
             raise ValueError("联合科学后端仅适用于周期接触生成流程。")
     if sampling.pipeline == "legacy_grid_v2":
@@ -588,6 +589,8 @@ def parser() -> argparse.ArgumentParser:
     backend_config = p.add_mutually_exclusive_group()
     backend_config.add_argument("--backend-json", help="联合科学后端的 JSON 配置（离线位点、SOAP与本地模型）")
     backend_config.add_argument("--backend-config", type=Path, help="联合科学后端的 JSON 配置文件")
+    p.add_argument("--research-goal", choices=("structure_search", "training_data"),
+                   help="科研用途：较优构型搜索或训练数据准备；未提供后端时启用原生位点与 SOAP 选样")
     p.add_argument("--poscar", default="POSCAR")
     p.add_argument("--adsorbate", dest="adsorbate_option")
     p.add_argument("--output-dir", default="adsorption_output")
@@ -725,6 +728,10 @@ def cli_settings(args):
     elif args.backend_config:
         from adsorption_support.backend_config import load_backend_config
         settings["backend"] = load_backend_config(args.backend_config).as_dict()
+    if args.research_goal:
+        from adsorption_support.backend_config import BackendOptions
+        backend = settings.get("backend") or {"site_backends": ["native"]}
+        settings["backend"] = BackendOptions.from_dict({**backend, "research_goal": args.research_goal}).as_dict()
     return settings
 
 

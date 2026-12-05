@@ -86,8 +86,10 @@ def augment_catalog(root, rows, metadata):
             rid = manifest.parent.name
             rounds.append({"id": rid, "manifest": manifest.relative_to(root).as_posix(),
                            "model_mode": record.get("model_mode", "relax"),
+                           "research_goal": record.get("research_goal", "structure_search"),
+                           "vasp_task": record.get("vasp_task", "geometry_optimization"),
                            "status": record.get("status"), "phase": record.get("phase"),
-                           "error": record.get("error") or record.get("model_skip_reason"),
+                           "error": record.get("error") or record.get("model_skip_reason") or record.get("model_load_error"),
                            "models": record.get("models", []), "counts": record.get("counts", {}),
                            "model_routing": record.get("model_routing", {}),
                            "requested_model_count": len(record.get("settings", {}).get("models", [])),
@@ -123,6 +125,9 @@ def augment_catalog(root, rows, metadata):
                                 if item.get("energy_eV") is not None and record.get("relative_energy_reference_eV") is not None else None,
                             "max_force_eV_per_angstrom": item.get("max_force_eV_per_angstrom"),
                             "model_mode": "single_point", "numerical_converged": None,
+                            "research_goal": record.get("research_goal", "structure_search"),
+                            "vasp_task": record.get("vasp_task", "geometry_optimization"),
+                            "prediction_error": item.get("error") or item.get("prediction_reason"),
                             "energy_quantity": "same_system_single_point;not_adsorption_energy",
                             "models": record.get("models", []), "geometry_summary": item.get("geometry_summary"),
                             **group_details.get(str(item.get("candidate_id")), {})}
@@ -181,7 +186,11 @@ def augment_catalog(root, rows, metadata):
                     row = _annotate({**selected, "file": file}, origin, rid)
                     rows.append(row)
                 row.setdefault("recommendations", []).append({"refinement_id": rid, "file": file,
-                    "reason": selected.get("selection_reason"), "state": origin, "order": order})
+                    "reason": selected.get("selection_reason"), "state": origin, "order": order,
+                    "research_goal": record.get("research_goal", "structure_search"),
+                    "vasp_task": record.get("vasp_task", "geometry_optimization"),
+                    "coverage_regions": selected.get("coverage_regions"),
+                    "selection_policy": selected.get("selection_policy")})
                 row["recommended"] = True
                 row["selection_reason"] = selected.get("selection_reason")
                 # Relative energies are meaningful only inside this round's
@@ -252,6 +261,9 @@ def screening_summary(result, rows):
     endpoints = sum(row.get("structure_state") == "pre_relaxed" for row in recommended)
     if endpoints:
         lines.append(f"推荐集合包含 {endpoints} 个模型终点和 {len(recommended) - endpoints} 个原始几何探索起点；状态分别标明。")
+    elif recommended and active.get("research_goal") == "training_data":
+        lines.append("科研用途：训练数据准备；推荐 VASP 单点能量/力标注，保留原始非平衡构型，未做模型预优化。")
+        lines.append("按几何多样性及可用预测能量/受力区域选样；预测失败或未计算的有效几何保留探索机会，不代表已测得训练价值。")
     elif recommended and active.get("model_mode") == "single_point":
         lines.append("推荐均为已计算单点能量/力的原始几何；未做预优化，不表示优化收敛。")
     elif recommended:
@@ -291,6 +303,7 @@ def view_rows(rows, view="all", refinement=None, active=None):
             row = dict(row)
             for key in ("model_status", "model_energy_eV", "relative_model_energy_eV", "max_force_eV_per_angstrom",
                         "model_mode", "numerical_converged", "energy_quantity", "models", "geometry_summary",
+                        "research_goal", "vasp_task", "prediction_error", "coverage_regions", "selection_policy",
                         "similarity_group_id", "similarity_group_label", "group_member_count", "group_representative_id",
                         "group_representative_energy_eV", "group_soap_distance", "group_height_difference_angstrom",
                         "group_angle_difference_degrees", "nearest_selected_candidate_id", "nearest_selected_soap_distance", "selection_tier", "selection_explanation"):
@@ -302,7 +315,9 @@ def view_rows(rows, view="all", refinement=None, active=None):
             continue
         recommendation = next((item for item in row.get("recommendations", []) if item["refinement_id"] == target), None)
         if recommendation:
-            row = dict(row, selection_reason=recommendation["reason"])
+            row = dict(row, selection_reason=recommendation["reason"],
+                       **{key: recommendation[key] for key in ("research_goal", "vasp_task", "coverage_regions", "selection_policy")
+                          if key in recommendation})
         result.append(row)
     if view == "recommended" and any(row.get("model_mode") in {"single_point", "screen_relax"} for row in result):
         result.sort(key=lambda row: next((item.get("order", 0) for item in row.get("recommendations", [])

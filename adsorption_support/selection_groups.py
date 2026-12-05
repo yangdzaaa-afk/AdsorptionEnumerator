@@ -5,6 +5,9 @@ Every member is checked directly against its lowest-energy representative.
 """
 
 import math
+from collections import defaultdict, deque
+import hashlib
+import json
 
 import numpy as np
 
@@ -15,6 +18,116 @@ from .geometry import surface_frame
 GROUPING_VERSION = "observed-pose-groups-1.1"
 DEFAULTS = {"soap_distance": .08, "height_angstrom": .35, "angle_degrees": 15.,
             "internal_angstrom": .15, "energy_window_eV": .5}
+
+TRAINING_SELECTION_VERSION = "training-coverage-1.0"
+
+
+def training_regions(candidates, bins=4):
+    """Record actual numerical bin boundaries, including ties and absent predictions."""
+    regions = {}
+    for key in ("energy_eV", "max_force_eV_per_angstrom"):
+        values = [row[key] for row in candidates if row.get("status") == "evaluated"
+                  and row.get(key) is not None and math.isfinite(row[key])]
+        boundaries = (np.unique(np.quantile(values, np.arange(1, bins) / bins)).tolist()
+                      if values and min(values) != max(values) else [])
+        regions[key] = {"boundaries": boundaries, "minimum": min(values) if values else None,
+                        "maximum": max(values) if values else None, "available_count": len(values),
+                        "quantity": "same_model_combined_system_eV" if key == "energy_eV" else "unconstrained_all_atom_maximum_eV_A"}
+    return regions
+
+
+def training_tags(candidates, bins=4, *, regions=None):
+    """Empirical prediction regions describe coverage, never validity or uncertainty."""
+    regions = regions if regions is not None else training_regions(candidates, bins)
+    result = []
+    for row in candidates:
+        pose = row.get("geometry_summary", {})
+        tags = {"contact": json.dumps(row.get("contact_class", "unknown"), sort_keys=True),
+                "conformer": str(row.get("conformer_id", "unknown")),
+                "pose": json.dumps([pose.get("kind"), pose.get("label"), pose.get("side")]),
+                "prediction": "evaluated" if row.get("status") == "evaluated" else "unknown"}
+        for key, region in regions.items():
+            value = row.get(key)
+            tags[key] = (str(int(np.searchsorted(region["boundaries"], value, side="left")))
+                         if tags["prediction"] == "evaluated" and value is not None and math.isfinite(value)
+                         else "unknown")
+        result.append(tags)
+    return result
+
+
+def training_pool_ids(candidates, budget, *, cancel_event=None):
+    """Bound the SOAP pool in O(N log N), including unscored but valid geometries."""
+    tags = training_tags(candidates)
+    buckets = defaultdict(deque)
+    ordered = sorted(range(len(candidates)), key=lambda i: hashlib.sha256(
+        str(candidates[i]["candidate_id"]).encode()).digest())
+    for i in ordered:
+        if cancel_event is not None and cancel_event.is_set():
+            raise InterruptedError("训练数据候选池选样已取消。")
+        for axis, value in tags[i].items():
+            buckets[axis, value].append(i)
+    # Preserve a known/unknown prediction channel before the cheaper geometry
+    # strata can consume a small pool. This is exploration, not uncertainty.
+    axes = {name: i for i, name in enumerate(("prediction", "energy_eV", "max_force_eV_per_angstrom",
+                                             "contact", "conformer", "pose"))}
+    active = deque(buckets[key] for key in sorted(buckets, key=lambda key: (axes[key[0]], key[1])))
+    chosen = set()
+    while active and len(chosen) < min(budget, len(candidates)):
+        if cancel_event is not None and cancel_event.is_set():
+            raise InterruptedError("训练数据候选池选样已取消。")
+        bucket = active.popleft()
+        while bucket and bucket[0] in chosen:
+            bucket.popleft()
+        if bucket:
+            chosen.add(bucket.popleft())
+            active.append(bucket)
+    return {candidates[i]["candidate_id"] for i in chosen}
+
+
+def training_plan(candidates, features, limit, *, cancel_event=None):
+    """Cover geometry and energy/force regions, then maximize local SOAP diversity.
+
+    Near geometries remain eligible, including members of the same approximate
+    group. Predictions are not DFT labels; no force or energy rejection is used.
+    """
+    if len(candidates) != len(features):
+        raise ValueError("候选与描述符数量不一致。")
+    regions = training_regions(candidates, bins=min(4, max(1, limit)))
+    tags = training_tags(candidates, regions=regions)
+    covered, selected, reasons, details = set(), [], {}, {}
+    distances = np.full(len(candidates), math.inf)
+    available = set(range(len(candidates)))
+    while available and len(selected) < limit:
+        if cancel_event is not None and cancel_event.is_set():
+            raise InterruptedError("训练数据多样性选样已取消。")
+        def priority(i):
+            unseen = set(tags[i].items()) - covered
+            return len(unseen), distances[i], -int(candidates[i]["candidate_id"])
+        i = max(available, key=priority)
+        added = sorted(set(tags[i].items()) - covered)
+        reasons[i] = ("training_prediction_unknown" if ("prediction", "unknown") in added else
+                      "training_energy_force_coverage" if any(axis in {"energy_eV", "max_force_eV_per_angstrom"} for axis, _ in added) else
+                      "training_geometry_coverage" if added else "training_SOAP_diversity")
+        details[i] = {"research_goal": "training_data", "vasp_task": "single_point_energy_forces",
+                      "prediction_status": tags[i]["prediction"], "coverage_regions": tags[i],
+                      "coverage_added": dict(added), "selection_policy": TRAINING_SELECTION_VERSION,
+                      "requires_relaxation_convergence": False}
+        selected.append(i)
+        available.remove(i)
+        covered.update(tags[i].items())
+        for j in available:
+            if cancel_event is not None and cancel_event.is_set():
+                raise InterruptedError("训练数据描述符比较已取消。")
+            distances[j] = min(distances[j], soap_distance(features[i], features[j]))
+    return {"version": TRAINING_SELECTION_VERSION, "indices": selected, "reasons": reasons,
+            "selection_details": details, "groups": [], "group_count": 0,
+            "prediction_regions": regions,
+            "coverage": {axis: sorted({value for key, value in covered if key == axis})
+                         for axis in (tags[0] if tags else {})},
+            "energy_window_applied": False, "force_cutoff_applied": False,
+            "one_per_similarity_group": False, "coordinates_changed": False,
+            "stop_reason": "selection_budget" if len(selected) == limit else "candidate_pool_exhausted",
+            "scientific_training_value_measured": False}
 
 
 def pose_summary(coords, slab, symbols, side="top"):

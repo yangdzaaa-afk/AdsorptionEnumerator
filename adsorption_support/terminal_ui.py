@@ -230,6 +230,9 @@ class TerminalApp:
                 self.config[key] = deepcopy(settings[key])
         if "backend" in settings:
             self.config["backend"] = deepcopy(settings["backend"])
+        elif "backend_enabled" in settings:
+            from .workflow_controls import from_values
+            self.config["backend"] = from_values(settings)
         self.config.update(offline=True, make_plot=False)
         # Desktop recent-task snapshots are flat, while terminal drafts and
         # generated effective_config use nested options. Restore both forms.
@@ -437,7 +440,10 @@ class TerminalApp:
             backend = self.config.get("backend") or recommended_backend()
             path = self.ask("本地后端/模型 JSON 配置路径；- 保留当前", "-")
             if path != "-":
-                backend = load_backend_config(path.strip("\"'")).as_dict()
+                backend = load_backend_config(path.strip("\"'"),
+                    research_goal_default=backend.get("research_goal", "structure_search")).as_dict()
+            backend["research_goal"] = self.choice("科研用途：structure_search 较优构型搜索；training_data 训练数据准备",
+                ("structure_search", "training_data"), backend.get("research_goal", "structure_search"))
             backend["site_backends"] = self.ask("启用的位点来源 native voronoi catkit（空格分隔）",
                                                 " ".join(backend["site_backends"])).split()
             backend["postprocess"] = self.choice("启用 SOAP 多样性选样与后处理", ("y", "n"),
@@ -452,7 +458,7 @@ class TerminalApp:
             if backend["postprocess"]:
                 backend["selection_budget"] = self.number("每个中间体最终推荐上限", backend["selection_budget"])
                 backend["descriptor_budget"] = self.number("SOAP 候选池上限", backend["descriptor_budget"])
-            if backend.get("models"):
+            if backend.get("models") and backend["research_goal"] == "structure_search":
                 backend["model_mode"] = self.choice("模型模式：screen_relax 单点初筛＋代表预优化；single_point 仅单点；relax 旧预优化", ("screen_relax", "single_point", "relax"), backend.get("model_mode", "relax"))
                 if backend["model_mode"] in {"relax", "screen_relax"}:
                     backend["relaxation_budget"] = self.number("模型预弛豫总起点上限", backend["relaxation_budget"])
@@ -562,6 +568,8 @@ class TerminalApp:
         backend = BackendOptions.from_dict(config["backend"])
         if not backend.postprocess:
             return "预选：仅生成几何候选；自动推荐已关闭。"
+        if backend.research_goal == "training_data":
+            return f"用途：训练数据准备；保持原始构型，最多推荐 {backend.selection_budget} 个供 VASP 单点能量/力标注。"
         mode = ("单点初筛＋代表预优化与审核" if backend.model_mode == "screen_relax" else "ML 全库单点＋SOAP（坐标不变）" if backend.model_mode == "single_point" else "ML 预弛豫＋SOAP") if backend.models else "SOAP 几何多样性（ML 未启用）"
         return f"预选：{mode}；每个中间体推荐最多 {backend.selection_budget} 个。参数可调整。"
 

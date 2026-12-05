@@ -46,7 +46,17 @@ def workflow_text(config):
              "严格去重"]
     if backend is not None:
         settings = BackendOptions.from_dict(backend)
+        settings.validate_sampling(options)
         steps.insert(0, "联合位点 " + "+".join(settings.site_backends))
+        if settings.research_goal == "training_data":
+            steps.append("科研用途：势函数训练数据准备")
+            if settings.postprocess:
+                steps.append("适用模型单点评价，保持原始坐标" if settings.models else "几何多样性选样（ML 未启用）")
+                steps.append(f"覆盖几何与可用能量/受力区域，VASP 单点标注上限 {settings.selection_budget}")
+                steps.append("预测失败保留几何探索，不用低能窗口或弛豫收敛筛除")
+            else:
+                steps.append("自动选样未启用，保留几何候选供人工选择")
+            return " → ".join(steps)
         single_point = bool(settings.models) and settings.model_mode == "single_point"
         staged = bool(settings.models) and settings.model_mode == "screen_relax"
         if not single_point and not staged:
@@ -77,6 +87,15 @@ def screening_plan_text(config):
     if config.get("backend") is None:
         return "筛选模式：几何生成；SOAP 推荐与 ML 预筛选均未启用，结果需自行选样。"
     options = BackendOptions.from_dict(config["backend"])
+    options.validate_sampling(config.get("options", {}))
+    if options.research_goal == "training_data":
+        if not options.postprocess:
+            return "科研用途：训练数据准备；自动推荐已关闭，保留原始几何候选供人工选样。"
+        prediction = ("适用模型做单点能量和力评价，预测失败不自动排除有效几何。" if options.models else
+                      "ML 未启用，仅按几何多样性选样，不计算模型能量或力。")
+        return ("科研用途：势函数训练数据准备；" + prediction +
+                f"保持原始坐标，不做模型预优化；覆盖几何与可用预测区域，最多推荐 {options.selection_budget} 个供 VASP 单点能量/力标注。"
+                "不用低能窗口或收敛要求筛除非平衡结构，完整候选库保留。")
     if not options.postprocess:
         return "筛选模式：几何生成；SOAP 推荐与 ML 预筛选均已关闭，结果需自行选样。"
     target = f"最终推荐上限 {options.selection_budget} 个／中间体；完整候选库保留用于追溯。"
@@ -110,6 +129,7 @@ def validate_runtime(config):
     if backend is None:
         return
     options = BackendOptions.from_dict(backend)
+    options.validate_sampling(config.get("options", {}))
     missing = []
     if options.postprocess and importlib.util.find_spec("dscribe") is None:
         missing.append("SOAP 需要 DScribe：安装 requirements-backend.txt")

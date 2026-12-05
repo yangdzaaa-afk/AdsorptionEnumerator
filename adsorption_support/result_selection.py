@@ -303,6 +303,8 @@ def export_selected(output, selected_rows, destination, *, layout="flat") -> dic
                             "source_sha256": source_digest,
                             "sha256": target_digest})
             selections.append({"candidate_id": record.get("candidate_id"),
+                               "research_goal": record.get("research_goal", "structure_search"),
+                               "vasp_task": record.get("vasp_task", "geometry_optimization"),
                                "structure_id": record.get("structure_id"),
                                "structure_state": record.get("structure_state", "original"), "file": name,
                                "source_file": source_key, "sha256": target_digest,

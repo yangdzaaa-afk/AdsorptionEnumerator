@@ -124,6 +124,10 @@ def _refine_result(run, options=None, *, cancel_event=None, log=None, calculator
     Each invocation creates a new refinement directory, preserving old runs.
     """
     settings = options if isinstance(options, BackendOptions) else BackendOptions.from_dict(options)
+    if settings.research_goal == "training_data":
+        from .single_point import screen_single_points
+        return screen_single_points(run, settings, cancel_event=cancel_event, log=log,
+                                    calculator_factory=calculator_factory)
     if settings.models and settings.model_mode == "screen_relax":
         from .staged_screening import screen_relax
         return screen_relax(run, settings, cancel_event=cancel_event, log=log,
@@ -140,6 +144,7 @@ def _refine_result(run, options=None, *, cancel_event=None, log=None, calculator
     directory.mkdir(exist_ok=False)
     path = directory / "backend.json"
     record = {"version": REFINEMENT_VERSION, "status": "running", "phase": "input",
+              "research_goal": "structure_search", "vasp_task": "geometry_optimization",
               "settings": settings.as_dict(), "candidates": [], "models": [], "recommended": [],
               "scientific_result_qualified": False, "adsorption_energy_calculated": False,
               "DFT_basin_recall_measured": False, "source": "../metadata.json"}
@@ -177,6 +182,7 @@ def _refine_result(run, options=None, *, cancel_event=None, log=None, calculator
         record["screening_basis"] = basis
         atomic_json(path, record)
         summary = {"version": REFINEMENT_VERSION, "status": record["status"],
+                   "research_goal": "structure_search", "vasp_task": "geometry_optimization",
                    "manifest": str(path.relative_to(run)), "recommended_count": len(record["recommended"]),
                    "selection_directory": str(directory.relative_to(run) / "selected"),
                    "requested_models": len(settings.models), "loaded_models": len(record["models"]),

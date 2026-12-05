@@ -866,6 +866,9 @@ class AdsorptionApp:
                 if field in {"local_search_policy", "local_max_depth"}:
                     allowed = allowed and local
                 widget.configure(state=("readonly" if widget in self._readonly else "normal") if allowed else "disabled")
+        if "research_goal" in self.values:
+            from .workflow_controls import update_goal_controls
+            update_goal_controls(self)
 
     def _toggle_experimental(self):
         if self.show_experimental.get():
@@ -1714,8 +1717,10 @@ class AdsorptionApp:
             try:
                 value = json.loads(Path(path).read_text(encoding="utf-8"))
                 loaded = value.get("settings", value)
+                from .workflow_controls import restored_goal
                 self._apply_settings({**loaded, "distance_policy": resolve_distance_policy(loaded, historical=True),
-                                      "search_strategy": resolve_search_strategy(loaded), **_experiment_settings(loaded)})
+                                      "search_strategy": resolve_search_strategy(loaded), "research_goal": restored_goal(loaded),
+                                      **_experiment_settings(loaded)})
                 self.status.set(f"已载入设置：{Path(path).name}；当前结果仍属于上一轮，可比较改动后重新生成。" if self.result
                                 else f"已载入设置：{Path(path).name}；请核对基底与分子身份。")
             except (OSError, ValueError, AttributeError, TypeError) as error:
@@ -2703,6 +2708,8 @@ class AdsorptionApp:
             self._append_log("此旧任务未记录可复用设置；已有结构和浏览状态仍可查看。")
             return None
         restored = {**DEFAULTS, **recorded}
+        from .workflow_controls import restored_goal
+        restored["research_goal"] = restored_goal(recorded)
         if "backend" not in recorded and "backend_enabled" not in recorded:
             restored["backend"] = None
         options = recorded.get("options")

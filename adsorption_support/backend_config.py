@@ -8,6 +8,9 @@ import json
 from pathlib import Path
 
 
+RESEARCH_GOALS = {"structure_search": "较优吸附构型搜索", "training_data": "势函数训练数据准备"}
+
+
 @dataclass
 class BackendOptions:
     site_backends: tuple = ("native", "voronoi", "catkit")
@@ -24,6 +27,7 @@ class BackendOptions:
     relaxation: dict = field(default_factory=lambda: {"max_steps": 50, "fmax": .1, "maxstep": .1})
     postprocess: bool = True
     model_mode: str = "relax"
+    research_goal: str = "structure_search"
     admission: dict = field(default_factory=lambda: {
         "contact_mode": "near_surface", "anchor_elements": [], "contact_radius_ratio": 1.5,
         "fixed_tolerance_angstrom": .002, "surface_motion_angstrom": 1.})
@@ -34,6 +38,8 @@ class BackendOptions:
     @classmethod
     def from_dict(cls, value=None):
         result = cls(**dict(value or {}))
+        if not isinstance(result.research_goal, str) or result.research_goal not in RESEARCH_GOALS:
+            raise ValueError("research_goal 必须为 structure_search 或 training_data。")
         if result.model_mode not in {"single_point", "screen_relax", "relax"}:
             raise ValueError("model_mode 必须为 single_point、screen_relax 或 relax。")
         defaults = cls().admission
@@ -75,7 +81,7 @@ class BackendOptions:
             setattr(result, name, int(number))
         if result.max_image_extent < 2:
             raise ValueError("max_image_extent 必须至少为 2。")
-        if result.descriptor_budget < max(result.selection_budget, result.relaxation_budget if result.model_mode in {"relax", "screen_relax"} else 1):
+        if result.descriptor_budget < max(result.selection_budget, result.relaxation_budget if result.effective_model_mode in {"relax", "screen_relax"} else 1):
             raise ValueError("descriptor_budget 不能小于选样或预弛豫预算。")
         if isinstance(result.adaptive_rounds, bool) or int(result.adaptive_rounds) != result.adaptive_rounds or not 0 <= result.adaptive_rounds <= 3:
             raise ValueError("adaptive_rounds 必须为 0–3 的整数。")
@@ -169,11 +175,22 @@ class BackendOptions:
     def as_dict(self):
         return asdict(self)
 
+    @property
+    def effective_model_mode(self):
+        """The goal selects computation without overwriting the saved search preference."""
+        return "single_point" if self.research_goal == "training_data" else self.model_mode
 
-def load_backend_config(path):
+    def validate_sampling(self, sampling):
+        if self.research_goal == "training_data" and sampling.get("energy_prune"):
+            raise ValueError("训练数据准备保留合理非平衡构象，请关闭孤立分子能量窗剔除。")
+
+
+def load_backend_config(path, *, research_goal_default=None):
     """Resolve checkpoint/config paths relative to the file, not shell cwd."""
     path = Path(path).expanduser().resolve(strict=True)
     data = json.loads(path.read_text(encoding="utf-8"))
+    if research_goal_default is not None:
+        data.setdefault("research_goal", research_goal_default)
     for name in ("catkit_python", "catkit_path"):
         if data.get(name):
             value = Path(data[name]).expanduser()
