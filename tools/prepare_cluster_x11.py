@@ -20,7 +20,7 @@ def verify(root):
     library = runtime / "lib/libadsorb-x11.so"
     source = root / "native/x11_raster.c"
     if (record.get("schema") != "adsorption-xlib-raster-3" or record.get("pixel_cases") != 32
-            or record.get("palette_cases") != 272 or record.get("tk_cases") != 15):
+            or record.get("palette_cases") != 272 or record.get("tk_cases") != 18):
         raise ValueError("X11 像素验收记录不匹配")
     if any(
         path.is_symlink() or digest(path) != record[key]
@@ -114,7 +114,7 @@ def main(argv=None):
             if tested_tk.returncode:
                 raise RuntimeError(f"Tk 同步验收失败（{mode}）：" + tested_tk.stdout + tested_tk.stderr)
             checked = json.loads(tested_tk.stdout)
-            if (checked.get("tk_cases") != 5 or checked.get("errors_caught") != 2
+            if (checked.get("tk_cases") != 6 or checked.get("errors_caught") != 2
                     or checked.get("enabled") != (mode == "enabled")
                     or (mode == "enabled" and "deferred-empty-handler-sync" not in tested_tk.stderr)):
                 raise RuntimeError("Tk 同步验收未覆盖预期路径")

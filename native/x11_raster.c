@@ -71,6 +71,8 @@ static void (*original_delete_handler)(Tk_ErrorHandler);
 static _Thread_local struct {Tk_ErrorHandler token;Display *display;unsigned long request;} handlers[256];
 static _Thread_local Display *empty_handler_display;
 static _Thread_local int reported_empty_sync;
+static _Thread_local Display *deferred_display;
+static _Thread_local unsigned deferred_syncs;
 
 static void initialize_tk(void)
 {
@@ -116,12 +118,18 @@ int XSync(Display *display,Bool discard)
         /* A flush can dispatch an older error callback. Consume this scope
          * before flushing so an explicit XSync in that callback still waits. */
         empty_handler_display=NULL;
-        if (!reported_empty_sync && getenv("ADSORPTION_X11_RASTER_STATS")) {
-            fputs("ADSORB_X11 deferred-empty-handler-sync\n",stderr);
-            reported_empty_sync=1;
+        /* Bound Tk's pending deleted-handler list even if the GUI receives
+         * no server events. Changing displays also forces progress. */
+        if (deferred_display==display && deferred_syncs<64) {
+            deferred_syncs++;
+            if (!reported_empty_sync && getenv("ADSORPTION_X11_RASTER_STATS")) {
+                fputs("ADSORB_X11 deferred-empty-handler-sync\n",stderr);
+                reported_empty_sync=1;
+            }
+            return original_flush(display);
         }
-        return original_flush(display);
     }
+    deferred_display=display;deferred_syncs=0;
     return original_sync(display,discard);
 }
 
@@ -200,6 +208,7 @@ int XCloseDisplay(Display *display)
     if (!original_close) { fputs("Adsorption X11 transport cannot resolve XCloseDisplay\n",stderr); abort(); }
     for (unsigned i=0;i<256;i++) if (handlers[i].display==display) handlers[i].token=NULL;
     if (empty_handler_display==display) empty_handler_display=NULL;
+    if (deferred_display==display) {deferred_display=NULL;deferred_syncs=0;}
     if (palette_display==display) {
         palette_display=NULL;palette_state=0;
         memset(palette_references,0,sizeof palette_references);

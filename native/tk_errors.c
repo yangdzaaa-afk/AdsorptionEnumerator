@@ -54,6 +54,12 @@ int main(int argc,char **argv)
     }
     unsigned long empty_requests=NextRequest(display)-start;
     CHECK(enabled ? empty_requests==0 : empty_requests>0);
+    /* Long runs must periodically synchronize to bound pending Tk cleanup. */
+    XSync(display,False);XNoOp(display);start=NextRequest(display);
+    for (unsigned i=0;i<2000;i++) {
+        Tk_ErrorHandler h=create(display,-1,-1,-1,NULL,NULL);remove_handler(h);
+    }
+    CHECK(NextRequest(display)>start);
     /* Explicit caller synchronization always reaches the server. */
     start=NextRequest(display);XSync(display,False);CHECK(NextRequest(display)>start);
     Pixmap invalid=XCreatePixmap(display,DefaultRootWindow(display),1,1,DefaultDepth(display,DefaultScreen(display)));
@@ -77,6 +83,6 @@ int main(int argc,char **argv)
     }
     CHECK(enabled ? NextRequest(display)==start : NextRequest(display)>start);
     CHECK(eval(interp,"destroy .")==TCL_OK);delete_interp(interp);
-    printf("{\"tk_cases\":5,\"enabled\":%s,\"errors_caught\":%d}\n",enabled?"true":"false",caught);
+    printf("{\"tk_cases\":6,\"enabled\":%s,\"errors_caught\":%d}\n",enabled?"true":"false",caught);
     return 0;
 }
