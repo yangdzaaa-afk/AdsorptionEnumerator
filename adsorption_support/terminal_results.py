@@ -8,7 +8,7 @@ import shlex
 
 from .result_selection import export_selected, export_preview, load_browser_state, load_run, save_browser_state
 from .result_catalog import VIEWS, in_category, screening_summary, view_rows
-from .result_labels import flags_text, label, record_text
+from .result_labels import flags_text, label, record_text, endpoint_evidence_lines
 
 
 def decoded(value, default=None):
@@ -124,10 +124,8 @@ class ResultBrowser:
         self.write(f"\n#{row['candidate_id']}  {Path(self.output) / row['file']}")
         self.write(f"结构身份：{row.get('structure_id', '未记录')}；状态 {label(row.get('structure_state', 'original'))}；"
                    f"后处理轮次 {row.get('refinement_id') or '无'}；推荐原因 {label(row.get('selection_reason'))}")
-        if row.get("endpoint_review"):
-            review = row["endpoint_review"]
-            self.write("终点审核：" + ("通过" if review["passed"] else "未通过") + "；"
-                       + "、".join(label(code) for code in review["findings"]))
+        for line in endpoint_evidence_lines(row):
+            self.write(line)
         if row.get("ranking_evidence"):
             self.write("比较依据：" + label(row["ranking_evidence"]))
         agreement = decoded(row.get("model_agreement"), {})

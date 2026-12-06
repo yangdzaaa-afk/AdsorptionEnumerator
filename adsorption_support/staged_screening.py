@@ -23,7 +23,7 @@ from rdkit import Chem
 
 from .backend_config import BackendOptions
 from .descriptors import FeatureStore, interface_features, soap_distance
-from .endpoint_review import VERSION as REVIEW_VERSION, review_endpoint, qualify_endpoint
+from .endpoint_review import VERSION as REVIEW_VERSION, review_endpoint, qualify_endpoint, force_evidence
 from .energy import compare_model_rankings, pre_relax, constraint_text
 from .equivalence import graph_permutations
 from .models import LocalModelCalculator
@@ -34,7 +34,7 @@ from .single_point import accepted_rows, safe_source, scoring_atoms, screen_sing
 from .task_store import atomic_json
 
 
-VERSION = "staged-interface-screening-1.1"
+VERSION = "staged-interface-screening-1.2"
 
 
 def digest(path):
@@ -122,7 +122,10 @@ def secondary_scores(root, rows, configs, metadata, factory, check_cancel, *, ev
                         energy, forces = float(atoms.get_potential_energy()), atoms.get_forces()
                         if not math.isfinite(energy) or forces.shape != (len(structure), 3) or not np.isfinite(forces).all():
                             raise ValueError("额外模型返回无效能量或力。")
-                        table.append({"candidate_id": row["candidate_id"], "energy_eV": energy, "status": "evaluated"})
+                        evidence = force_evidence(structure, forces, [i-1 for i in metadata["adsorbate_poscar_indices"]])
+                        table.append({"candidate_id": row["candidate_id"], "energy_eV": energy, "status": "evaluated",
+                                      "model_name": calculator.model_info.get("name", config.get("name", config["kind"])),
+                                      "force_evidence": evidence})
                     except InterruptedError:
                         raise
                     except Exception as error:
@@ -386,6 +389,7 @@ def screen_relax(run, settings, *, cancel_event=None, log=None, calculator_facto
                         "initial_energy_eV": row.get("energy_eV"),
                         "replacement_after_failed_endpoint": bool(record["candidates"] and not record["candidates"][-1]["admitted"]),
                         "status": relaxed["status"], "error": relaxed.get("error"), "events": relaxed["events"],
+                        "identity_guard": relaxed.get("identity_guard", {}),
                         "numerical_converged": relaxed["numerical_converged"], "energy_eV": energy,
                         "trajectory_frames": len(relaxed["trajectory"]), "steps": relaxed["steps"],
                         "final_max_force_eV_per_angstrom": relaxed["final_max_force_eV_per_angstrom"],
@@ -422,6 +426,11 @@ def screen_relax(run, settings, *, cancel_event=None, log=None, calculator_facto
             tables = _load_checked(run, record, "endpoint_scores")
             record["model_agreement"] = compare_model_rankings(tables)
             record["secondary_review_failed"] = any(r["status"] == "failed" for t in tables for r in t)
+            for item in admitted:
+                item["secondary_force_evidence"] = [
+                    {"model_table_index": mi, "model_name": score.get("model_name"), **score["force_evidence"]}
+                    for mi, table in enumerate(tables[1:], 1) for score in table
+                    if score["candidate_id"] == item["candidate_id"] and score.get("force_evidence")]
         endpoints = []
         for item in admitted:
             row = {**item["endpoint"], "energy_eV": item["energy_eV"]}
@@ -451,6 +460,7 @@ def screen_relax(run, settings, *, cancel_event=None, log=None, calculator_facto
                     "selection_reason": "reviewed_endpoint_group", **details,
                     "primary_model_energy_eV": row["energy_eV"], "relative_primary_model_energy_eV": details["relative_energy_eV"],
                     "numerical_converged": True, "review": item["review"], "sha256": item["sha256"],
+                    "qualification": item["qualification"], "secondary_force_evidence": item.get("secondary_force_evidence", []),
                     "energy_quantity": "same_system_model_endpoint_energy;not_adsorption_energy",
                     "ranking_evidence": "single_candidate_no_ranking_evidence" if len(admitted) == 1 else "multiple_reviewed_candidates"})
         record["unresolved"] = {"reason": "no_qualified_endpoints" if not admitted else "budget_limited_provisional_selection",

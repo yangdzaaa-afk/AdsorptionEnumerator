@@ -483,6 +483,8 @@ class TerminalApp:
                 if backend["model_mode"] in {"relax", "screen_relax"}:
                     backend["relaxation_budget"] = self.number("模型预弛豫总起点上限", backend["relaxation_budget"])
                     backend["relaxation"]["max_steps"] = self.number("每个起点模型预弛豫最大步数", backend["relaxation"].get("max_steps", 50), minimum=0)
+                    backend["relaxation"]["identity_guard"] = self.choice("持续断键或氢转移时提前停止并保留（实验）", ("y", "n"),
+                        "y" if backend["relaxation"].get("identity_guard", False) else "n") == "y"
                     if backend["model_mode"] == "relax":
                         backend["adaptive_rounds"] = self.number("反馈补采轮数（0 关闭；计入总预算）", backend["adaptive_rounds"], minimum=0)
             self.config["backend"] = BackendOptions.from_dict(backend).as_dict()

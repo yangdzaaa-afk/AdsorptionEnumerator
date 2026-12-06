@@ -75,6 +75,7 @@ LABELS = {
     "completed": "已完成", "completed_with_errors": "已完成，部分步骤失败",
     "completed_with_model_skips": "已完成，部分模型步骤跳过", "converged": "数值收敛",
     "step_limit": "达到预弛豫步数上限", "failed": "失败", "cancelled": "已停止",
+    "identity_guard_stopped": "目标连接持续变化，提前停止并保留",
     "running": "运行中", "pending": "等待中", "evaluated": "已计算", "accepted": "已保留",
     "flagged": "带标记保留", "no_valid_candidates": "没有通过检查的候选",
     "exported_subset": "已导出的选样集合", "backend_incomplete": "后处理未完整完成",
@@ -122,6 +123,30 @@ def flags_text(value):
     if isinstance(value, dict):
         value = [key for key, enabled in value.items() if enabled]
     return "、".join(label(item) for item in (value or [])) or "无"
+
+
+def endpoint_evidence_lines(row):
+    """Shared concise explanation for desktop and terminal result details."""
+    lines = []
+    review = row.get("endpoint_review") or {}
+    if review:
+        lines.append("终点审核：" + ("通过" if review["passed"] else "未通过") + "；"
+                     + ("、".join(label(code) for code in review["findings"]) or "未发现几何身份异常"))
+        for bond in review.get("identity_evidence", {}).get("bond_lengths", []):
+            if bond["expected"] and not bond["present"]:
+                i, j = bond["atoms"]
+                lines.append(f"目标连接变化（分子内编号 {i+1}–{j+1}）："
+                             f"{bond['initial_angstrom']:.3f} → {bond['final_angstrom']:.3f} Å。")
+    for evidence in row.get("secondary_force_evidence") or []:
+        active = evidence.get("active_max_eV_per_angstrom")
+        raw = evidence.get("raw_all_atom_max_eV_per_angstrom")
+        text = f"末态复核 {evidence.get('model_name') or '额外模型'}：活动力 "
+        text += f"{active:.3f} eV/Å" if active is not None else "未记录"
+        text += f"；原始全原子最大力 {raw:.3f} eV/Å。" if raw is not None else "。"
+        lines.append(text)
+    if row.get("qualification"):
+        lines.append("证据范围：模型收敛与目标连接分别审核；本轮未验证 DFT 稳定性。")
+    return lines
 
 
 def record_text(value):

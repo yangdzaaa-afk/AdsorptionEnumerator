@@ -102,8 +102,10 @@ class BackendOptions:
             raise ValueError("bypass_fraction 必须在 [0,1) 内。")
         if not isinstance(result.soap, dict) or set(result.soap) - {"r_cut", "n_max", "l_max", "sigma"}:
             raise ValueError("SOAP 参数仅接受 r_cut / n_max / l_max / sigma。")
-        if not isinstance(result.relaxation, dict) or set(result.relaxation) - {"max_steps", "fmax", "maxstep", "optimizer"}:
-            raise ValueError("弛豫参数仅接受 max_steps / fmax / maxstep / optimizer。")
+        if not isinstance(result.relaxation, dict) or set(result.relaxation) - {"max_steps", "fmax", "maxstep", "optimizer", "identity_guard"}:
+            raise ValueError("弛豫参数仅接受 max_steps / fmax / maxstep / optimizer / identity_guard。")
+        if not isinstance(result.relaxation.get("identity_guard", False), bool):
+            raise ValueError("预弛豫 identity_guard 必须为布尔值。")
         for name in ("r_cut", "sigma"):
             value = result.soap.get(name, 5. if name == "r_cut" else .5)
             if isinstance(value, bool) or not math.isfinite(value) or value <= (1 if name == "r_cut" else 0):

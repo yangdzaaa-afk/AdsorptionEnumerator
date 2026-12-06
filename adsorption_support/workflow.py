@@ -82,6 +82,8 @@ def workflow_text(config):
             steps.append(f"SOAP 多样性选样（推荐上限 {settings.selection_budget}）" if settings.postprocess else "SOAP/模型后处理：未启用")
         if settings.models:
             steps.append("按输入核对模型适用域（无匹配则几何选样）")
+            if settings.effective_model_mode in {"relax", "screen_relax"} and settings.relaxation.get("identity_guard"):
+                steps.append("持续断键/氢转移提前停止并保留（实验；未核实分子图时只记录）")
             steps.append(("预算内几何预选单点" if settings.screening_strategy == "geometry_ml" else "全库单点初筛") + " → 不同组代表预优化 → 身份/接触审核 → 终点分组推荐" if staged else
                          "ML 全库单点能量/力筛选（坐标不变）" if settings.model_mode == "single_point" else
                          f"本地模型预弛豫（总起点上限 {settings.relaxation_budget}，最多 {settings.relaxation.get('max_steps', 50)} 步）")

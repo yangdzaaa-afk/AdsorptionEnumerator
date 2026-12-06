@@ -7,7 +7,27 @@ from ase.geometry import find_mic, get_distances
 from .geometry import surface_frame
 
 
-VERSION = "intact-interface-admission-1.1"
+VERSION = "intact-interface-admission-1.2"
+
+
+def force_evidence(structure, forces, adsorbate_indices):
+    """Separate raw reactions from force components in movable lattice directions."""
+    raw = np.asarray(forces, dtype=float)
+    if raw.shape != (len(structure), 3) or not np.isfinite(raw).all():
+        raise ValueError("模型返回无效原子力。")
+    flags = structure.site_properties.get("selective_dynamics")
+    active = np.array([[True]*3 if flags is None or row is None else row for row in (flags or [None]*len(structure))], dtype=bool)
+    projected = np.zeros_like(raw)
+    for i, mask in enumerate(active):
+        if mask.any():
+            basis, _ = np.linalg.qr(structure.lattice.matrix[mask].T)
+            projected[i] = basis @ (basis.T @ raw[i])
+    ads = list(adsorbate_indices)
+    return {"raw_all_atom_max_eV_per_angstrom": float(np.linalg.norm(raw, axis=1).max(initial=0)),
+            "raw_adsorbate_max_eV_per_angstrom": float(np.linalg.norm(raw[ads], axis=1).max()) if ads else None,
+            "active_max_eV_per_angstrom": float(np.linalg.norm(projected, axis=1).max()) if active.any() else None,
+            "constraint_basis": "movable_direct_lattice_vector_subspace",
+            "selective_dynamics_present": flags is not None, "calibrated_uncertainty": False}
 
 
 def qualify_endpoint(relaxed, review, geometry_reason=None):
@@ -17,37 +37,42 @@ def qualify_endpoint(relaxed, review, geometry_reason=None):
     frames = relaxed.get("trajectory") or []
     energy = frames[-1].get("energy_eV") if frames else None
     reviewed = bool(geometry and converged and review.get("passed") and energy is not None and np.isfinite(energy))
-    return {"version": "endpoint-evidence-levels-1", "geometry_valid": bool(geometry),
+    return {"version": "endpoint-evidence-levels-2", "geometry_valid": bool(geometry),
             "ML_converged": converged, "ML_reviewed": reviewed, "DFT_validated": False,
+            "molecular_identity": review.get("identity", "unverified"),
+            "identity_guard_stopped": bool(relaxed.get("identity_guard", {}).get("stopped")),
             "recommendable_endpoint": reviewed,
             "level": "ML_reviewed" if reviewed else "ML_converged" if converged else "geometry_valid" if geometry else "geometry_rejected"}
 
 
-def internal_geometry_change(initial, final, bonds):
+def internal_geometry_change(initial, final, bonds, *, cell=None):
     """Atom-mapped geometric changes; no strain energy or universal cutoff."""
     if bonds is None:
         return {"status": "graph_unknown", "strain_energy_calculated": False}
     initial, final = np.asarray(initial, dtype=float), np.asarray(final, dtype=float)
+    def vector(points, i, j):
+        delta = points[i]-points[j]
+        return find_mic(delta, cell, pbc=[True, True, False])[0] if cell is not None else delta
     neighbors = [set() for _ in initial]
     stretches, angles, torsions = [], [], []
     for bond in bonds:
         i, j = int(bond["i"]), int(bond["j"])
         neighbors[i].add(j)
         neighbors[j].add(i)
-        old = np.linalg.norm(initial[i]-initial[j])
-        new = np.linalg.norm(final[i]-final[j])
+        old = np.linalg.norm(vector(initial, i, j))
+        new = np.linalg.norm(vector(final, i, j))
         stretches.append(abs(new-old)/max(old, 1e-12))
     from itertools import combinations
     def angle(points, i, j, k):
-        first, second = points[i]-points[j], points[k]-points[j]
+        first, second = vector(points, i, j), vector(points, k, j)
         return float(np.rad2deg(np.arccos(np.clip(np.dot(first, second)/max(np.linalg.norm(first)*np.linalg.norm(second), 1e-12), -1., 1.))))
     for j, adjacent in enumerate(neighbors):
         for i, k in combinations(sorted(adjacent), 2):
             angles.append(abs(angle(final, i, j, k)-angle(initial, i, j, k)))
     def dihedral(points, i, j, k, last):
-        axis = points[k]-points[j]
+        axis = vector(points, k, j)
         axis /= max(np.linalg.norm(axis), 1e-12)
-        first, second = points[i]-points[j], points[last]-points[k]
+        first, second = vector(points, i, j), vector(points, last, k)
         first = first-np.dot(first, axis)*axis
         second = second-np.dot(second, axis)*axis
         if min(np.linalg.norm(first), np.linalg.norm(second)) < 1e-8:
@@ -98,6 +123,9 @@ def review_endpoint(slab, initial_coords, symbols, positions, bonds, policy, *, 
         findings.append("required_surface_contact_missing")
     # Check the final frame directly as well as persistent trajectory events.
     # A last-step H transfer must not escape a persistence-based detector.
+    identity_evidence = {"status": "graph_unknown", "bond_lengths": [], "lost_bonds": [], "added_bonds": [],
+                         "hydrogen_ownership": [], "index_convention": "zero_based;bond_indices_adsorbate_local;system_indices_substrate_then_adsorbate",
+                         "bond_radius_scale": 1.25, "basis": "periodic_geometric_connectivity;not_DFT_stability"}
     if bonds is None and len(symbols) > 1:
         findings.append("molecular_identity_unverified")
     elif bonds is not None:
@@ -105,6 +133,27 @@ def review_endpoint(slab, initial_coords, symbols, positions, bonds, policy, *, 
         _, pairs = get_distances(ads, cell=cell, pbc=[True, True, False])
         actual = {(i, j) for i in range(len(ads)) for j in range(i + 1, len(ads))
                   if pairs[i, j] <= 1.25 * (radii[i] + radii[j])}
+        _, initial_pairs = get_distances(np.asarray(initial_coords), cell=cell, pbc=[True, True, False])
+        identity_evidence.update(status="measured", lost_bonds=[list(pair) for pair in sorted(expected-actual)],
+                                 added_bonds=[list(pair) for pair in sorted(actual-expected)])
+        identity_evidence["bond_lengths"] = [
+            {"atoms": [i, j], "elements": [symbols[i], symbols[j]], "expected": (i, j) in expected,
+             "present": (i, j) in actual, "initial_angstrom": float(initial_pairs[i, j]),
+             "final_angstrom": float(pairs[i, j]), "radius_ratio": float(pairs[i, j]/(radii[i]+radii[j]))}
+            for i, j in sorted(expected | actual)]
+        all_symbols = [str(site.specie) for site in slab] + list(symbols)
+        heavy = [i for i, symbol in enumerate(all_symbols) if symbol != "H"]
+        for h, symbol in enumerate(symbols):
+            if symbol != "H":
+                continue
+            owners = sorted(j if i == h else i for i, j in expected if h in (i, j) and symbols[j if i == h else i] != "H")
+            _, h_distances = get_distances(ads[h:h+1], points[heavy], cell=cell, pbc=[True, True, False]) if heavy else (None, None)
+            nearest = int(np.argmin(h_distances)) if heavy else None
+            owner = heavy[nearest] if nearest is not None else None
+            identity_evidence["hydrogen_ownership"].append({"hydrogen_index": h, "expected_owners": owners,
+                "nearest_heavy_system_index": owner, "nearest_heavy_role": None if owner is None else "substrate" if owner < n else "adsorbate",
+                "nearest_heavy_distance_angstrom": float(h_distances[0, nearest]) if nearest is not None else None,
+                "expected_owner_distances_angstrom": [float(pairs[h, j]) for j in owners]})
         if actual != expected:
             findings.append("molecular_connectivity_changed")
         if any(pairs[i, j] < .55 * (radii[i] + radii[j]) for i in range(len(ads)) for j in range(i + 1, len(ads))):
@@ -135,7 +184,8 @@ def review_endpoint(slab, initial_coords, symbols, positions, bonds, policy, *, 
         "internal_dissociation", "hydrogen_transfer", "desorption_trend"}
     findings.extend(sorted(identity_events))
     return {"version": VERSION, "passed": not findings, "policy": dict(policy),
-            "internal_geometry_change": internal_geometry_change(initial_coords, ads, bonds),
+            "internal_geometry_change": internal_geometry_change(initial_coords, ads, bonds, cell=cell),
+            "identity_evidence": identity_evidence,
             "findings": sorted(set(findings)), "closest_eligible_contact": contact,
             "substrate_max_displacement_angstrom": float(motion.max(initial=0)),
             "identity": "preserved" if not set(findings) & {

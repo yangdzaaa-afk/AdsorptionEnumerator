@@ -31,7 +31,7 @@ from .search import mutate_candidate
 from .task_store import atomic_json
 
 
-REFINEMENT_VERSION = "offline-interface-refinement-1.1"
+REFINEMENT_VERSION = "offline-interface-refinement-1.2"
 
 
 def _actual_contacts(slab, coords, symbols):
@@ -309,6 +309,7 @@ def _refine_result(run, options=None, *, cancel_event=None, log=None, calculator
                             "adaptive_round": initial.get("adaptive_round", 0), "mutation": initial.get("mutation"),
                             "adaptive_initial_file": initial.get("adaptive_initial_file"),
                             "status": relaxed["status"], "events": relaxed["events"],
+                            "identity_guard": relaxed.get("identity_guard", {}),
                             "numerical_converged": relaxed["numerical_converged"],
                             "trajectory": str((candidate_directory / "trajectory.json").relative_to(directory)),
                             "trajectory_frames": len(relaxed["trajectory"]),

@@ -17,6 +17,7 @@ def fields(backend=None, *, enabled=False):
             "model_evaluation_budget": backend["model_evaluation_budget"],
             "selection_budget": backend["selection_budget"], "relaxation_budget": backend["relaxation_budget"],
             "model_max_steps": backend["relaxation"].get("max_steps", 50),
+            "model_identity_guard": backend["relaxation"].get("identity_guard", False),
             "adaptive_rounds": backend["adaptive_rounds"], "workflow_preset": PRESET_VERSION if enabled else None,
             "joint_torsions": False, "experimental_multidentate": False, "torsion_max_evaluations": 80,
             "training_perturbations": False, "fit_evaluation_budget": None,
@@ -49,6 +50,8 @@ def from_values(values):
     for key in ("selection_budget", "relaxation_budget", "adaptive_rounds"):
         backend[key] = int(values.get(key, backend[key]))
     backend["relaxation"]["max_steps"] = int(values.get("model_max_steps", 50))
+    if "model_identity_guard" in values:
+        backend["relaxation"]["identity_guard"] = values["model_identity_guard"]
     options = BackendOptions.from_dict(backend)
     options.validate_sampling(values)
     return options.as_dict()
@@ -136,6 +139,12 @@ def build(app, parent, row):
         app._entry(box, index, key, title, width=10)
         if key != "selection_budget":
             app._search_workflow_widgets.append(app._entries[key])
+    widget = ttk.Checkbutton(box, text="预优化：持续断键或氢转移时提前停止并保留（实验，不约束键）",
+                             variable=app.values["model_identity_guard"])
+    widget.grid(row=22, column=0, columnspan=2, sticky="w", pady=3)
+    app._editable.append(widget)
+    app._entries["model_identity_guard"] = widget
+    app._search_workflow_widgets.append(widget)
     def load():
         path = filedialog.askopenfilename(parent=app.root, title="加载离线位点/模型配置", filetypes=(("JSON", "*.json"),))
         if not path:

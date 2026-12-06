@@ -71,7 +71,9 @@ def _mapped_contact(edge, metadata):
 
 
 def _annotate(row, state="original", refinement=None):
-    for key, default in (("recommendations", []), ("events", []), ("model_agreement", None), ("single_point_scores", {}), ("geometry_summary", {}), ("endpoint_review", {})):
+    for key, default in (("recommendations", []), ("events", []), ("model_agreement", None), ("single_point_scores", {}),
+                         ("geometry_summary", {}), ("endpoint_review", {}), ("qualification", {}),
+                         ("identity_guard", {}), ("secondary_force_evidence", [])):
         if key in row:
             row[key] = decoded(row[key], default)
     row.update(structure_id=structure_id(row["file"]), structure_state=state,
@@ -167,6 +169,7 @@ def augment_catalog(root, rows, metadata):
                 row.update(group_details.get(cid, {}))
                 row.update(endpoint_review=item.get("review"), admitted=item.get("admitted"),
                            qualification=item.get("qualification"),
+                           identity_guard=item.get("identity_guard"), secondary_force_evidence=item.get("secondary_force_evidence", []),
                            content_sha256=item.get("sha256"),
                            model_mode=record.get("model_mode", "relax"), geometry_summary=item.get("geometry_summary"),
                            ranking_evidence=next((r.get("ranking_evidence") for r in record.get("recommended", [])

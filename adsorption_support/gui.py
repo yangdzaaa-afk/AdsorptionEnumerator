@@ -39,7 +39,7 @@ from .contact_distances import POLICIES as DISTANCE_POLICIES, prior_text, resolv
 from .geometry import (SEARCH_STRATEGIES, NOVELTY_POLICIES, NOVELTY_ARCHIVES, LOCAL_SEARCH_POLICIES,
                        SamplingOptions, resolve_search_strategy, CONFORMER_POLICIES)
 from .backend_config import SCREENING_STRATEGIES, TRAINING_OUTPUTS
-from .result_labels import label as status_label
+from .result_labels import label as status_label, endpoint_evidence_lines
 from .guided_setup import _set_text
 
 
@@ -3639,6 +3639,7 @@ class AdsorptionApp:
                 f"\n模型状态：{row.get('model_status', '未计算')}；数值收敛：{row.get('numerical_converged', '未记录')}"
                 f"\n同轮同模型复合体系相对能：{row.get('relative_model_energy_eV', '未记录')} eV（非吸附能）"
                 f"\n轨迹事件：{_compact(row.get('events')) or '未记录'}"
+                + "\n" + "\n".join(endpoint_evidence_lines(row))
             )
             if index != self._current_index:
                 self._current_index = index
