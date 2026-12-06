@@ -25,6 +25,8 @@ static Status (*original_alloc)(Display *,Colormap,XColor *);
 static int (*query_colors)(Display *,Colormap,XColor *,int);
 static int (*original_close)(Display *);
 static int (*original_free_colors)(Display *,Colormap,unsigned long *,int,unsigned long);
+static int (*original_sync)(Display *,Bool);
+static int (*original_flush)(Display *);
 static Display *palette_display;
 static int palette_state;
 static unsigned long palette_pixels[256];
@@ -41,6 +43,7 @@ static void initialize(void)
     LOAD(original_alloc,"XAllocColor"); LOAD(query_colors,"XQueryColors");
     LOAD(original_close,"XCloseDisplay");
     LOAD(original_free_colors,"XFreeColors");
+    LOAD(original_sync,"XSync"); LOAD(original_flush,"XFlush");
 #undef LOAD
 }
 
@@ -51,6 +54,75 @@ static int enabled(Display *display)
     const char *setting = getenv("ADSORPTION_X11_RASTER");
     if (setting && !strcmp(setting,"0")) return 0;
     return (setting && !strcmp(setting,"1")) || !strcmp(ServerVendor(display),"Moba/X");
+}
+
+/* Public Tk API tokens are opaque. No Tk structure layout is inspected.
+ * A deleted handler with an empty request interval cannot receive an error.
+ * Tk's periodic handler GC may nevertheless call XSync for older requests.
+ * Only that internal wait is replaced by a flush; the original Tk deletion,
+ * serial filtering and deferred cleanup still run. Explicit XSync and every
+ * request-bearing handler retain their original behavior.
+ */
+typedef struct Tk_ErrorHandler_ *Tk_ErrorHandler;
+typedef int Tk_ErrorProc(void *,XErrorEvent *);
+static pthread_once_t tk_once=PTHREAD_ONCE_INIT;
+static Tk_ErrorHandler (*original_create_handler)(Display *,int,int,int,Tk_ErrorProc *,void *);
+static void (*original_delete_handler)(Tk_ErrorHandler);
+static _Thread_local struct {Tk_ErrorHandler token;Display *display;unsigned long request;} handlers[256];
+static _Thread_local Display *empty_handler_display;
+static _Thread_local int reported_empty_sync;
+
+static void initialize_tk(void)
+{
+    void *library=dlopen("libtk8.6.so",RTLD_LAZY|RTLD_LOCAL);
+    if (!library) {fputs("Adsorption transport requires the qualified Tk 8.6 runtime\n",stderr);abort();}
+    *(void **)(&original_create_handler)=dlsym(library,"Tk_CreateErrorHandler");
+    *(void **)(&original_delete_handler)=dlsym(library,"Tk_DeleteErrorHandler");
+    if (!original_create_handler || !original_delete_handler) abort();
+}
+
+Tk_ErrorHandler Tk_CreateErrorHandler(Display *display,int error,int request,int minor,Tk_ErrorProc *proc,void *data)
+{
+    pthread_once(&tk_once,initialize_tk);
+    Tk_ErrorHandler token=original_create_handler(display,error,request,minor,proc,data);
+    if (enabled(display)) {
+        for (unsigned i=0;i<256;i++) if (!handlers[i].token || handlers[i].token==token) {
+            handlers[i].token=token;handlers[i].display=display;handlers[i].request=NextRequest(display);
+            break;
+        }
+    }
+    return token;
+}
+
+void Tk_DeleteErrorHandler(Tk_ErrorHandler token)
+{
+    pthread_once(&tk_once,initialize_tk);
+    Display *previous=empty_handler_display;
+    empty_handler_display=NULL;
+    for (unsigned i=0;i<256;i++) if (handlers[i].token==token) {
+        if (NextRequest(handlers[i].display)==handlers[i].request) empty_handler_display=handlers[i].display;
+        handlers[i].token=NULL;
+        break;
+    }
+    original_delete_handler(token);
+    empty_handler_display=previous;
+}
+
+int XSync(Display *display,Bool discard)
+{
+    pthread_once(&once,initialize);
+    if (!original_sync) abort();
+    if (empty_handler_display==display && !discard && original_flush && enabled(display)) {
+        /* A flush can dispatch an older error callback. Consume this scope
+         * before flushing so an explicit XSync in that callback still waits. */
+        empty_handler_display=NULL;
+        if (!reported_empty_sync && getenv("ADSORPTION_X11_RASTER_STATS")) {
+            fputs("ADSORB_X11 deferred-empty-handler-sync\n",stderr);
+            reported_empty_sync=1;
+        }
+        return original_flush(display);
+    }
+    return original_sync(display,discard);
 }
 
 /* Tk 8.6 builds its 8-bit TrueColor photo palette with 256 synchronous
@@ -126,6 +198,8 @@ int XCloseDisplay(Display *display)
 {
     pthread_once(&once,initialize);
     if (!original_close) { fputs("Adsorption X11 transport cannot resolve XCloseDisplay\n",stderr); abort(); }
+    for (unsigned i=0;i<256;i++) if (handlers[i].display==display) handlers[i].token=NULL;
+    if (empty_handler_display==display) empty_handler_display=NULL;
     if (palette_display==display) {
         palette_display=NULL;palette_state=0;
         memset(palette_references,0,sizeof palette_references);
