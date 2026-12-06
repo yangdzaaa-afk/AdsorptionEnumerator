@@ -4,11 +4,12 @@ import queue
 import threading
 import time
 from types import SimpleNamespace
-from unittest.mock import Mock
+from unittest.mock import Mock, call
 
 import pytest
 
 from adsorption_support import gui, input_preflight, embedded_viewer
+from adsorption_support import guided_setup
 
 
 class Value:
@@ -125,3 +126,70 @@ def test_repeated_input_wait_message_does_not_redraw_the_canvas():
     preview.canvas.itemconfigure.assert_not_called()
     embedded_viewer.EmbeddedPreview._message(preview, "读取完成")
     preview.canvas.itemconfigure.assert_called_once()
+
+
+def test_wrapping_does_not_rebuild_text_for_height_only_or_repeated_resize_events():
+    label = Mock()
+    label.winfo_ismapped.return_value = True
+    guided_setup._wrap(label)
+    changed = label.bind.call_args_list[0].args[1]
+    for width in (1, 300, 300, 300, 400, 400, 100, 110):
+        changed(SimpleNamespace(widget=label, width=width))
+    assert label.configure.call_args_list == [
+        call(wraplength=300), call(wraplength=400), call(wraplength=140)]
+
+
+def test_hidden_page_defers_label_wrapping_until_it_is_shown_at_its_final_width():
+    label = Mock()
+    label.winfo_ismapped.return_value = False
+    label.winfo_width.return_value = 350
+    guided_setup._wrap(label)
+    resized = label.bind.call_args_list[0].args[1]
+    mapped = label.bind.call_args_list[1].args[1]
+    for width in (1, 150, 200):
+        resized(SimpleNamespace(width=width))
+    label.configure.assert_not_called()
+    label.winfo_ismapped.return_value = True
+    mapped(SimpleNamespace())
+    label.configure.assert_called_once_with(wraplength=350)
+    mapped(SimpleNamespace())
+    label.configure.assert_called_once()
+
+
+def test_action_bar_reuses_its_existing_layout_across_same_target_pages():
+    start, cancel, back = Mock(), Mock(), Mock()
+    app = SimpleNamespace(start_button=start, cancel_button=cancel, back_to_setup_button=back,
+                          basic_tab="basic", notebook=Mock(), running=False)
+    app.notebook.select.return_value = "basic"
+    for _ in range(3):
+        gui.AdsorptionApp._workflow_page_changed(app)
+    assert start.pack.call_count == start.pack_forget.call_count == 1
+    app.notebook.select.return_value = "advanced"
+    gui.AdsorptionApp._workflow_page_changed(app)
+    app.notebook.select.return_value = "results"
+    gui.AdsorptionApp._workflow_page_changed(app)
+    assert back.pack.call_count == 1
+    app.running = True
+    gui.AdsorptionApp._workflow_page_changed(app)
+    gui.AdsorptionApp._workflow_page_changed(app)
+    assert cancel.pack.call_count == 1
+    app.running = False
+    gui.AdsorptionApp._workflow_page_changed(app)
+    assert back.pack.call_count == 2
+
+
+@pytest.mark.parametrize("overridden", [False, True])
+def test_molecule_edits_clear_overrides_without_retriggering_unchanged_defaults(overridden):
+    defaults = {"anchors": "heavy", "required_anchor_indices": "", "molecular_charge": "", "molecular_multiplicity": ""}
+    values = {name: Mock() for name in (*defaults, "adsorbate")}
+    for name, value in defaults.items():
+        values[name].get.return_value = "override" if overridden else value
+    values["adsorbate"].get.return_value = "smiles:O"
+    app = SimpleNamespace(values=values, _input_sources={"adsorbate": "smiles:CO"},
+                          _applying_settings=False, status=Mock(), _sync_input_selection=Mock())
+    gui.AdsorptionApp._input_source_changed(app, "adsorbate")
+    for name, value in defaults.items():
+        if overridden:
+            values[name].set.assert_called_once_with(value)
+        else:
+            values[name].set.assert_not_called()

@@ -40,6 +40,7 @@ from .geometry import (SEARCH_STRATEGIES, NOVELTY_POLICIES, NOVELTY_ARCHIVES, LO
                        SamplingOptions, resolve_search_strategy, CONFORMER_POLICIES)
 from .backend_config import SCREENING_STRATEGIES, TRAINING_OUTPUTS
 from .result_labels import label as status_label
+from .guided_setup import _set_text
 
 
 def make_embedded_preview(parent, **callbacks):
@@ -647,6 +648,8 @@ class AdsorptionApp:
         self._queue_surface_preview(show=False)
 
     def _build(self):
+        from .guided_setup import _wrap
+
         self.root.title("分子吸附构型生成器 · 简化界面")
         self.root.geometry("1180x840")
         self.root.minsize(820, 690)
@@ -660,7 +663,7 @@ class AdsorptionApp:
         identity_label = ttk.Label(outer, textvariable=self.identity_text, wraplength=940, justify="left")
         identity_label.grid(row=1, column=0, sticky="ew", pady=(0, 9))
         identity_label.grid_remove()
-        identity_label.bind("<Configure>", lambda event: event.widget.configure(wraplength=max(160, event.width)))
+        _wrap(identity_label, minimum=160)
         self.notebook = ttk.Notebook(outer)
         self.notebook.grid(row=2, column=0, sticky="nsew")
         outer.rowconfigure(1, weight=0)
@@ -689,7 +692,7 @@ class AdsorptionApp:
         footer.columnconfigure(0, weight=1)
         status_label = ttk.Label(footer, textvariable=self.status, wraplength=600)
         status_label.grid(row=0, column=0, sticky="ew", padx=(0, 12))
-        status_label.bind("<Configure>", lambda event: event.widget.configure(wraplength=max(160, event.width)))
+        _wrap(status_label, minimum=160)
         actions = ttk.Frame(footer)
         actions.grid(row=0, column=1, sticky="e")
         self.start_button = ttk.Button(actions, text="生成吸附候选", command=self.start)
@@ -704,14 +707,22 @@ class AdsorptionApp:
     def _workflow_page_changed(self, _event=None):
         if not hasattr(self, "back_to_setup_button"):
             return
-        for widget in (self.start_button, self.cancel_button, self.back_to_setup_button):
-            widget.pack_forget()
         if self.running:
-            self.cancel_button.pack(side="left")
+            target = self.cancel_button
         elif self.notebook.select() == str(self.basic_tab):
-            self.start_button.pack(side="left")
+            target = self.start_button
         else:
-            self.back_to_setup_button.pack(side="left")
+            target = self.back_to_setup_button
+        previous = getattr(self, "_active_workflow_action", None)
+        if previous is target:
+            return
+        if previous is None:
+            for widget in (self.start_button, self.cancel_button, self.back_to_setup_button):
+                widget.pack_forget()
+        else:
+            previous.pack_forget()
+        target.pack(side="left")
+        self._active_workflow_action = target
 
     def _scrollable(self, parent):
         parent.columnconfigure(0, weight=1)
@@ -755,6 +766,8 @@ class AdsorptionApp:
             canvas.yview_moveto((canvas.canvasy(0) + adjustment) / float(region[3]))
 
     def _entry(self, parent, row, field, label, hint="", *, button=None, width=30):
+        from .guided_setup import _wrap
+
         ttk.Label(parent, text=label).grid(row=row, column=0, sticky="w", padx=(0, 12), pady=5)
         box = ttk.Frame(parent)
         box.grid(row=row, column=1, sticky="ew", pady=5)
@@ -770,7 +783,7 @@ class AdsorptionApp:
         if hint:
             hint_label = ttk.Label(parent, text=hint, wraplength=720)
             hint_label.grid(row=row + 1, column=1, sticky="ew", pady=(0, 5))
-            hint_label.bind("<Configure>", lambda event: event.widget.configure(wraplength=max(160, event.width)))
+            _wrap(hint_label, minimum=160)
         return entry
 
     def _choice(self, parent, row, field, label, choices):
@@ -787,6 +800,8 @@ class AdsorptionApp:
         build_preparation(self)
 
     def _build_enumeration(self):
+        from .guided_setup import _wrap
+
         frame = self.enumeration_form
         frame.columnconfigure(0, weight=1)
         frame.columnconfigure(1, weight=1)
@@ -852,7 +867,7 @@ class AdsorptionApp:
         self._legacy_widgets.append(symmetry)
         pruning_hint = ttk.Label(pruning, text="默认遍历晶胞内位点，再对完整吸附结构去重。", wraplength=360)
         pruning_hint.grid(row=6, column=0, columnspan=2, sticky="ew", pady=(4, 0))
-        pruning_hint.bind("<Configure>", lambda event: event.widget.configure(wraplength=max(160, event.width)))
+        _wrap(pruning_hint, minimum=160)
         orientation = ttk.LabelFrame(frame, text="结合原子与定向姿态", padding=12)
         orientation.grid(row=2, column=0, columnspan=2, sticky="nsew")
         orientation.columnconfigure(1, weight=1)
@@ -863,7 +878,7 @@ class AdsorptionApp:
         self._editable.append(anchor)
         anchor_hint = ttk.Label(orientation, text="heavy：非氢原子；all：包含 H；或填 1,3 等从 1 开始的原子序号。", wraplength=740)
         anchor_hint.grid(row=1, column=1, sticky="ew", pady=(0, 8))
-        anchor_hint.bind("<Configure>", lambda event: event.widget.configure(wraplength=max(160, event.width)))
+        _wrap(anchor_hint, minimum=160)
         self._entry(orientation, 2, "azimuths", "方位角 / °", "多个角度用逗号分隔，围绕表面法向旋转。")
         self._entry(orientation, 4, "tilts", "倾斜角 / °", "枚举分子相对表面的倾斜方向。")
         self._entry(orientation, 6, "rolls", "自转角 / °", "枚举分子自身方向，配合方位角和倾斜角。")
@@ -1643,7 +1658,7 @@ class AdsorptionApp:
         context = getattr(self, "_input_display_context", None)
         if hasattr(self, "selection_mode_text"):
             kind = context.get("kind") if isinstance(context, dict) else None
-            self.selection_mode_text.set({
+            _set_text(self.selection_mode_text, {
                 "surface": "当前点选表面原子；它在面内扩胞中的复制会一起标出。",
                 "molecule": "当前点选分子原子；选择“必须同时结合”时最多选两个。",
             }.get(kind, "结构正在更新，显示完成后再点选。"))
@@ -1703,8 +1718,9 @@ class AdsorptionApp:
             # Atom identities and electronic overrides belong to one input.
             for name, default in (("anchors", "heavy"), ("required_anchor_indices", ""),
                                   ("molecular_charge", ""), ("molecular_multiplicity", "")):
-                self.values[name].set(default)
-            self.status.set("分子输入已更换；已清除旧锚点及电子态覆盖，正在重新识别。")
+                if self.values[name].get() != default:
+                    self.values[name].set(default)
+            _set_text(self.status, "分子输入已更换；已清除旧锚点及电子态覆盖，正在重新识别。")
         self._sync_input_selection()
 
     def new_task(self):
@@ -2049,7 +2065,7 @@ class AdsorptionApp:
         ready = self.resolver_callback is None or self._identity_ready_key == self._identity_key()
         state, message = self._surface_generation_state()
         surface_ready = state == "ready"
-        self.surface_check_text.set(message)
+        _set_text(self.surface_check_text, message)
         if hasattr(self, "surface_check_label"):
             self.surface_check_label.configure(foreground="#B42318" if state == "error" else "")
         molecule = self.values["adsorbate"].get().strip()
@@ -2069,8 +2085,8 @@ class AdsorptionApp:
             self.root.after_cancel(self._molecule_after_id)
             self._molecule_after_id = None
         self._clear_input_preview("分子输入已改变；等待重新解析。")
-        self.identity_text.set("输入已变化，正在核对分子身份…")
-        self.input_identity.set("正在识别当前分子…")
+        _set_text(self.identity_text, "输入已变化，正在核对分子身份…")
+        _set_text(self.input_identity, "正在识别当前分子…")
         from .guided_setup import refresh_input_context
         refresh_input_context(self)
         if not self.values["adsorbate"].get().strip():
