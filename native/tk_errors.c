@@ -59,14 +59,15 @@ int main(int argc,char **argv)
     Pixmap invalid=XCreatePixmap(display,DefaultRootWindow(display),1,1,DefaultDepth(display,DefaultScreen(display)));
     XFreePixmap(display,invalid);XSync(display,False);
     Tk_ErrorHandler h=create(display,-1,-1,-1,capture,NULL);
-    XFreePixmap(display,invalid);remove_handler(h);XSync(display,False);
+    XFreePixmap(display,invalid);XSync(display,False);
     CHECK(caught==1 && error_code==BadPixmap);
+    remove_handler(h);
     /* Empty inner handlers must not consume an outer handler's older error. */
     h=create(display,-1,-1,-1,capture,NULL);XFreePixmap(display,invalid);
     for (unsigned i=0;i<20;i++) {
         Tk_ErrorHandler inner=create(display,-1,-1,-1,NULL,NULL);remove_handler(inner);
     }
-    remove_handler(h);XSync(display,False);CHECK(caught==2);
+    XSync(display,False);CHECK(caught==2);remove_handler(h);
     h=create(display,-1,-1,-1,NULL,NULL);
     start=NextRequest(display);XSync(display,True);CHECK(NextRequest(display)>start);remove_handler(h);
     XSync(display,False);XNoOp(display);start=NextRequest(display);
