@@ -37,6 +37,7 @@ jobs:
 
   linux-desktop:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     env:
       LIBGL_ALWAYS_SOFTWARE: '1'
       OMP_NUM_THREADS: '2'
@@ -55,7 +56,9 @@ jobs:
       - name: Exercise the full graphical workflow
         run: xvfb-run -a python tools/verify.py gui
       - name: Verify rendering in a separate process
-        run: xvfb-run -a python tools/verify.py render
+        env:
+          PYTEST_ADDOPTS: '-vv -o faulthandler_timeout=45'
+        run: timeout --kill-after=10s 180s xvfb-run -a python tools/verify.py render
 
   scientific-backends:
     runs-on: ${{ matrix.os }}
