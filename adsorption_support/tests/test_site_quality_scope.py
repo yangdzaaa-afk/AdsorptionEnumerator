@@ -193,6 +193,36 @@ def test_independent_backends_complete_without_native_and_supply_their_own_expos
     assert not calls
 
 
+def test_acat_worker_uses_current_numpy_membership_without_modifying_numpy():
+    import json
+    from pathlib import Path
+    import subprocess
+    import sys
+    from importlib.util import find_spec
+    from ase.build import fcc111
+    root = Path(__file__).parents[2]
+    package_path = root/".backends/site-tools"
+    if not (package_path/"acat").is_dir() and find_spec("acat") is None:
+        pytest.skip("optional ACAT not installed")
+    atoms = fcc111("Cu", size=(2, 2, 3), vacuum=10.)
+    request = {"backend": "acat", "symbols": atoms.get_chemical_symbols(),
+               "positions": atoms.positions.tolist(), "cell": atoms.cell.tolist(),
+               "pbc": atoms.pbc.tolist(), "package_path": str(package_path) if package_path.is_dir() else None}
+    script = """import numpy as np
+np.__dict__.pop('in1d', None)
+np.__all__ = [name for name in np.__all__ if name != 'in1d']
+from adsorption_support.site_worker import main
+code = main()
+assert not hasattr(np, 'in1d')
+raise SystemExit(code)
+"""
+    result = subprocess.run([sys.executable, "-c", script], input=json.dumps(request),
+                            text=True, capture_output=True, cwd=root, timeout=90)
+    reply = json.loads(result.stdout)
+    assert result.returncode == 0 and reply["ok"], reply
+    assert reply["sites"] and reply["input_atoms"] == len(atoms)
+
+
 def test_cancelled_backend_is_not_reclassified_as_partial_failure(monkeypatch):
     slab, _, _ = slab_and_records()
     def cancel(*args, **kwargs):

@@ -1,6 +1,6 @@
-"""Isolated CatKit 0.5.4 adapter. Read one JSON request, emit one JSON reply.
+"""Isolated site package adapters. Read one JSON request, emit one JSON reply.
 
-Compatibility transformations are confined to this child interpreter. The
+Source adaptations are confined to this child interpreter. The
 installed distribution and shared Python/NumPy modules are never modified.
 """
 
@@ -14,7 +14,8 @@ import json
 import sys
 
 
-class _CatKitCompatibility(importlib.abc.MetaPathFinder):
+class _SitePackageAdapter(importlib.abc.MetaPathFinder):
+    """Exact substitutions for the pinned optional site packages."""
     patches = {
         "catkit.gen": [("from collections import MutableMapping", "from collections.abc import MutableMapping")],
         "catkit.gen.adsorption": [
@@ -22,6 +23,9 @@ class _CatKitCompatibility(importlib.abc.MetaPathFinder):
             ("np.array(self.r1_topology)", "np.array(self.r1_topology, dtype=object)"),
             ("np.array(self.r2_topology)", "np.array(self.r2_topology, dtype=object)"),
             ("topology = np.array(topology)", "topology = np.array(topology, dtype=object)"),
+        ],
+        "acat.adsorption_sites": [
+            ("np.in1d(ext_index, self.surf_ids)", "np.isin(ext_index, self.surf_ids)"),
         ],
     }
 
@@ -38,7 +42,7 @@ class _CatKitCompatibility(importlib.abc.MetaPathFinder):
                 source = self.get_data(self.path).decode("utf-8")
                 for old, new in patches:
                     if source.count(old) != 1:
-                        raise ImportError(f"CatKit source differs from supported 0.5.4: {old}")
+                        raise ImportError(f"Unsupported site backend source in {fullname}: {old}")
                     source = source.replace(old, new)
                 return compile(source, self.path, "exec")
 
@@ -52,7 +56,7 @@ def catkit_sites(request):
     version = importlib.metadata.version("CatKit")
     if version != "0.5.4":
         raise ImportError(f"supported CatKit version is 0.5.4, found {version}")
-    sys.meta_path.insert(0, _CatKitCompatibility())
+    sys.meta_path.insert(0, _SitePackageAdapter())
     from ase import Atoms
     from catkit.gen.adsorption import AdsorptionSites
 
@@ -88,6 +92,12 @@ def external_sites(request):
                     "indices": [int(i) for i in s["topology"]]} for s in rows]
         family = "autoadsorbate_shrinkwrap"
     else:
+        # ACAT's expanded atom indices are one-dimensional. isin preserves the
+        # same mask without restoring removed NumPy APIs or changing the wheel.
+        version = importlib.metadata.version("acat")
+        if version != "2.0.3":
+            raise ImportError(f"supported ACAT version is 2.0.3, found {version}")
+        sys.meta_path.insert(0, _SitePackageAdapter())
         from acat.adsorption_sites import SlabAdsorptionSites, ClusterAdsorptionSites
         from acat.settings import CustomSurface, adsorbate_elements
         excluded = sorted(set(request["symbols"]) & set(adsorbate_elements))
@@ -106,6 +116,7 @@ def external_sites(request):
              and np.isfinite(r["coordinate"]).all() and np.isfinite(r["normal"]).all()
              and np.linalg.norm(r["normal"]) > 1e-8 and r["indices"]]
     return {"sites": valid, "version": importlib.metadata.version(name), "algorithm_family": family,
+            "runtime_adapter": "acat203-numpy-membership-v1" if name == "acat" else None,
             "symmetry_reduced": False, "input_atoms": len(atoms), "worker_threads": 1,
             "invalid_proposals_skipped": len(records)-len(valid)}
 
