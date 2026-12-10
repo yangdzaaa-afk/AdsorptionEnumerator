@@ -320,6 +320,7 @@ def parse_settings(values: dict) -> dict:
     options["selected_site_ids"] = tuple(v for v in re.split(r"[,，\s]+", raw_sites.strip()) if v) if isinstance(raw_sites, str) else tuple(raw_sites)
     options["site_selection_mode"] = values.get("site_selection_mode", "reference")
     options["site_sampling_policy"] = values.get("site_sampling_policy", "all")
+    options["direction_budget_policy"] = values.get("direction_budget_policy", "individual")
     raw_combinations = values.get("site_combinations") or []
     options["site_combinations"] = json.loads(raw_combinations) if isinstance(raw_combinations, str) else raw_combinations
     options["joint_torsions"] = bool(values.get("joint_torsions", False))

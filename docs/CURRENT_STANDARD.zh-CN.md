@@ -1,5 +1,7 @@
 # 当前计算规范
 
+多齿逐边契约、拟合终点核验、可选方向区域预算和位点—吸附物矩阵见[本轮增量落实](EDGE_DIRECTION_REVIEW.zh-CN.md)。默认科学策略保持稳定。
+
 科学默认版本：`unified-science-4.0`。项目只维护当前格式与正式计算引擎，不迁移旧任务、旧配置或旧导出。
 
 当前增量能力与实测见 [统一规范增量复审落实](SCIENCE4_INCREMENTAL_REVIEW.zh-CN.md)：共享氢键/目标接触审核、任务参数传递、可选严格方向约简、三维探针、ACAT/AutoAdsorbate 适配，以及显式独立颗粒的完整构型生成。稳定全池采样与默认 native+pymatgen 后端保持不变。

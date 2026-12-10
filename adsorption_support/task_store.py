@@ -210,7 +210,7 @@ def cli_argv(settings, *, script=None, python=None):
               "similarity_tol", "collision_scale", "max_candidates", "pipeline", "search_strategy", "novelty_policy",
               "novelty_archive", "local_search_policy", "local_max_depth", "free_orientations",
               "off_symmetry", "max_denticity", "budget_per_stratum", "surface_side", "geometry_mode", "distance_policy",
-              "molecular_charge", "molecular_multiplicity", "surface_region_rule", "chemistry_policy", "torsion_max_evaluations", "workflow_preset", "fit_evaluation_budget", "conformer_policy", "terminal_hydrogen_rotations", "chemical_exploration_fraction", "constrained_internal_samples", "site_catalog", "site_sampling_policy")
+              "molecular_charge", "molecular_multiplicity", "surface_region_rule", "chemistry_policy", "torsion_max_evaluations", "workflow_preset", "fit_evaluation_budget", "conformer_policy", "terminal_hydrogen_rotations", "chemical_exploration_fraction", "constrained_internal_samples", "site_catalog", "site_sampling_policy", "direction_budget_policy")
     mappings.update((key, "--" + key.replace("_", "-")) for key in scalar)
     for key, flag in mappings.items():
         value = values.get(key)

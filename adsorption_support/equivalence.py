@@ -9,6 +9,7 @@ merging chemically different atom assignments.
 from __future__ import annotations
 
 from collections import defaultdict, OrderedDict
+from copy import deepcopy
 import hashlib
 import json
 from itertools import product
@@ -37,7 +38,8 @@ def graph_permutations(molecule, limit=4096):
 
 class ContactEquivalence:
     def __init__(self, slab, molecule, tolerance=.002, *, approximate=False, slab_tolerance=None,
-                 substrate_symmetry=None):
+                 substrate_symmetry=None, contact_tolerance=None, edge_contract=False,
+                 molecular_symmetry=None):
         species = [site.specie.symbol for site in molecule]
         self.base = SurfaceDeduplicator(
             slab, species, tolerance=tolerance,
@@ -46,7 +48,10 @@ class ContactEquivalence:
             substrate_symmetry=substrate_symmetry)
         self.tolerance = tolerance
         self.approximate = approximate
-        self.permutations, self.graph_info = graph_permutations(molecule)
+        self.contact_tolerance = contact_tolerance
+        self.edge_contract = edge_contract
+        self.permutations, self.graph_info = (graph_permutations(molecule) if molecular_symmetry is None
+                                             else molecular_symmetry)
         self.entries = []
         self.fingerprints = []
         self.last_match = None
@@ -92,6 +97,10 @@ class ContactEquivalence:
         inverse = {int(value): i for i, value in enumerate(permutation)}
         if not new:
             return True
+        explicit_tolerance = tolerance is not None or self.contact_tolerance is not None
+        padding = 1e-12 if explicit_tolerance else 1e-8
+        tolerance = (self.contact_tolerance if tolerance is None else tolerance)
+        tolerance = max(self.tolerance, self.base.slab_tolerance) if tolerance is None else tolerance
         costs = np.full((len(new), len(old)), np.inf)
         for ni, edge in enumerate(new):
             mi = inverse[int(edge["molecule_index"])]
@@ -102,6 +111,9 @@ class ContactEquivalence:
                 if (mi != int(target["molecule_index"])
                         or edge.get("contact_type") != target.get("contact_type")
                         or edge.get("contact_class", "chemical") != target.get("contact_class", "chemical")):
+                    continue
+                if self.edge_contract and (edge.get("target_distance") != target.get("target_distance")
+                        or tuple(edge.get("interval", ())) != tuple(target.get("interval", ()))):
                     continue
                 ti = int(target["surface_index"])
                 if str(self.base.slab[j].specie) != str(self.base.slab[ti].specie):
@@ -118,18 +130,17 @@ class ContactEquivalence:
                     donor_position = donor.coords + np.asarray(edge.get("surface_donor_image", (0, 0, 0))) @ self.base.slab.lattice.matrix
                     donor_position = donor_position @ rotation.T + translation + image_shift @ self.base.slab.lattice.matrix
                     target_donor_position = target_donor.coords + np.asarray(target.get("surface_donor_image", (0, 0, 0))) @ self.base.slab.lattice.matrix
-                    donor_tolerance = max(self.tolerance, self.base.slab_tolerance) if tolerance is None else tolerance
-                    if str(donor.specie) != str(target_donor.specie) or np.linalg.norm(donor_position - target_donor_position) > donor_tolerance + 1e-8:
+                    if str(donor.specie) != str(target_donor.specie) or np.linalg.norm(donor_position - target_donor_position) > tolerance + padding:
                         continue
                 target_position = self.base.slab[ti].coords + np.array(target.get("image", (0, 0, 0))) @ self.base.slab.lattice.matrix
                 # The same image shift must apply to the entire contact
                 # graph and molecule; never minimize each endpoint alone.
                 costs[ni, k] = np.linalg.norm(position - target_position)
-        tolerance = (max(self.tolerance, self.base.slab_tolerance) if tolerance is None else tolerance) + 1e-8
+        tolerance += padding
         rows, columns = linear_sum_assignment((costs > tolerance).astype(int))
         return bool(np.all(costs[rows, columns] <= tolerance))
 
-    def match_or_add(self, coords, contacts=(), *, side="top", file=None, add=True):
+    def match_or_add(self, coords, contacts=(), *, side="top", file=None, add=True, normal=None):
         coords = np.asarray(coords, dtype=float)
         fingerprint = self.base._fingerprint(coords)
         self.last_match = None
@@ -150,7 +161,10 @@ class ContactEquivalence:
                         distances = np.linalg.norm(entry["coords"] - aligned, axis=1)
                         maximum = float(distances.max())
                         rmsd = float(np.sqrt(np.mean(distances ** 2)))
-                        if maximum > self.tolerance + 1e-8 or rmsd > self.tolerance:
+                        if maximum > self.tolerance + (1e-12 if self.edge_contract else 1e-8) or rmsd > self.tolerance:
+                            continue
+                        if normal is not None and (entry.get("normal") is None or np.linalg.norm(
+                                np.asarray(normal) @ rotation.T-entry["normal"]) > 1e-7):
                             continue
                         if self.approximate and not self._contact_match(
                                 contacts, entry["contacts"], permutation, rotation, translation, image_shift):
@@ -165,8 +179,9 @@ class ContactEquivalence:
                         return self.last_match
         if not add:
             return None
-        self.entries.append({"coords": coords.copy(), "contacts": list(contacts),
-                             "side": side, "file": file})
+        self.entries.append({"coords": coords.copy(), "contacts": deepcopy(list(contacts)) if self.edge_contract else list(contacts),
+                             "side": side, "file": file,
+                             "normal": None if normal is None else np.asarray(normal).copy()})
         self.fingerprints.append(fingerprint)
         self._fingerprint_buckets[self._bucket(fingerprint)].append(len(self.entries) - 1)
         return None

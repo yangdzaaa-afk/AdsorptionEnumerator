@@ -92,6 +92,21 @@ class SitePanel:
             button.pack(side="left", padx=4)
             self.engine_widgets.append(button)
         ttk.Label(box, textvariable=self.status, wraplength=1060).pack(fill="x", pady=(0, 6))
+        from .geometry import DIRECTION_BUDGET_POLICIES
+        budget = ttk.Frame(box)
+        budget.pack(fill="x", pady=(0, 5))
+        ttk.Label(budget, text="接近方向预算：").pack(side="left")
+        policy_value = app.values["direction_budget_policy"]
+        policy_label = tk.StringVar(self.window)
+        def refresh_policy(*_):
+            policy_label.set(DIRECTION_BUDGET_POLICIES.get(policy_value.get(), policy_value.get()))
+        policy_value.trace_add("write", refresh_policy)
+        refresh_policy()
+        policy_box = ttk.Combobox(budget, textvariable=policy_label, state="readonly", width=28,
+                                 values=tuple(DIRECTION_BUDGET_POLICIES.values()))
+        policy_box.pack(side="left")
+        policy_box.bind("<<ComboboxSelected>>", lambda _: policy_value.set(next(
+            key for key, label in DIRECTION_BUDGET_POLICIES.items() if label == policy_label.get())))
         panes = ttk.Panedwindow(box, orient="horizontal")
         panes.pack(fill="both", expand=True)
         left, right = ttk.Frame(panes), ttk.Frame(panes)

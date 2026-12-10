@@ -21,6 +21,16 @@ from .contact_quality import target_metrics, VERSION as CONTACT_QUALITY_VERSION
 EXTREME_OVERLAP_RADIUS_FRACTION = .35
 
 
+def periodic_export_screen(slab, options):
+    """Use the actual fully periodic POSCAR cell for particle export checks."""
+    if options.geometry_mode != "particle":
+        return None
+    from pymatgen.core import Lattice, Structure
+    periodic = Structure(Lattice(slab.lattice.matrix), slab.species, slab.cart_coords,
+                         coords_are_cartesian=True, site_properties=slab.site_properties)
+    return ContactScreen(periodic, options)
+
+
 class ContactScreen:
     def __init__(self, slab, options):
         self.slab = slab
@@ -155,6 +165,16 @@ class ContactScreen:
             return "collision", sorted(set(flags)), metrics
         metrics["geometry_valid"] = True
         return None, sorted(set(flags)), metrics
+
+    def final_variants(self, pose, symbols, *, molecule=None, export_screen=None):
+        """Shared production/audit gate after repairs, including export images."""
+        for variant in self.variants(pose, symbols, molecule=molecule):
+            if export_screen is not None and variant["reason"] is None:
+                reason, flags, _ = export_screen.evaluate(variant["coords"], symbols, variant["contacts"])
+                if reason is not None:
+                    variant["reason"] = "periodic_collision"
+                    variant["flags"] = sorted(set(variant["flags"]+flags+["particle_export_periodic_overlap"]))
+            yield variant
 
     def variants(self, pose, symbols, *, molecule=None):
         """A repair succeeds only with valid geometry and all target contacts.

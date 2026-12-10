@@ -58,12 +58,14 @@ SEARCH_STRATEGIES = {"stratified": "稳定分层采样", "adaptive": "渐进自�
 NOVELTY_POLICIES = {"retention": "保留产出", "structural": "结构分级（实验）"}
 NOVELTY_ARCHIVES = {"bounded": "原固定档案", "stratified": "接触分层替换（实验）"}
 LOCAL_SEARCH_POLICIES = {"fixed": "固定尺度邻域", "multiscale": "多尺度与子候选递进（实验）"}
+DIRECTION_BUDGET_POLICIES = {"individual": "逐方向预算", "regions_v1": "方向区域共享预算（实验）"}
 
 
 def normalize_experiment_choices(values):
     result = {}
     for field, choices in (("novelty_policy", NOVELTY_POLICIES), ("novelty_archive", NOVELTY_ARCHIVES),
-                           ("local_search_policy", LOCAL_SEARCH_POLICIES)):
+                           ("local_search_policy", LOCAL_SEARCH_POLICIES),
+                           ("direction_budget_policy", DIRECTION_BUDGET_POLICIES)):
         if field not in values:
             continue
         value = values[field]
@@ -142,6 +144,7 @@ class SamplingOptions:
     site_selection_mode: str = "reference"
     site_combinations: tuple = ()
     site_sampling_policy: str = "all"
+    direction_budget_policy: str = "individual"
 
     @classmethod
     def from_dict(cls, data=None):
@@ -157,6 +160,8 @@ class SamplingOptions:
         values["search_strategy"] = resolve_search_strategy(values)
         values.update(normalize_experiment_choices(values))
         result = cls(**values)
+        if result.direction_budget_policy not in DIRECTION_BUDGET_POLICIES:
+            raise ValueError("direction_budget_policy 必须为 individual 或 regions_v1。")
         if result.site_catalog is not None and (not isinstance(result.site_catalog, str) or not result.site_catalog.strip()):
             raise ValueError("site_catalog 必须为位点库路径或留空。")
         if result.site_catalog and result.pipeline != "periodic_contact_v3":

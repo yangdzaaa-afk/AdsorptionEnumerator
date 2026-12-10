@@ -1018,34 +1018,41 @@ def _triple_poses(conformer, site, mode, options, normal, periodic=None):
                       flags=["contact_prior_residual"] if residual > 0.05 else [], score=residual)
 
 
-def _prefit_duplicate(conformer, pose, options):
+def _prefit_duplicate(conformer, pose, options, *, fitted=False):
     registry = _option(options, "_prefit_registry", None)
     symmetry = _option(options, "_substrate_symmetry", None)
     if registry is None or symmetry is None or symmetry.slab_tolerance > 1e-5:
         return False
-    from .equivalence import ContactEquivalence
-    contract = tuple(sorted((int(e["molecule_index"]), e.get("contact_class", "chemical"), e.get("contact_type", ""),
+    from .equivalence import ContactEquivalence, graph_permutations
+    # This is only an archive index. Every edge's values must also match
+    # its actual endpoint under the same molecular/substrate operation.
+    contract = tuple(sorted((e.get("contact_class", "chemical"), e.get("contact_type", ""),
                              float(e.get("target_distance", 0.)), tuple(float(v) for v in e["interval"])) for e in pose["contacts"]))
-    key = (int(conformer.properties.get("conformer_id", 0)), pose["mode"]["kind"], contract)
+    key = (id(conformer), pose["mode"]["kind"], contract, fitted,
+           bool(_option(options, "joint_torsions", False)), int(_option(options, "torsion_max_evaluations", 80)))
     archives, work = registry["archives"], registry["work"]
     work["proposed"] += 1
     if key not in archives:
         if len(archives) >= 64 or registry["count"] >= 512:
             work["archive_limit_retained"] += 1
             return False
-        archives[key] = (ContactEquivalence(symmetry.slab, conformer, 1e-7,
-            approximate=True, substrate_symmetry=symmetry), [])
-    matcher, normals = archives[key]
-    match = matcher.match_or_add(pose["coords"], pose["contacts"], side=pose["site"].get("side", "top"), add=False)
+        molecular = registry.setdefault("molecular_symmetries", {})
+        conformer_key = id(conformer)
+        if conformer_key not in molecular:
+            molecular[conformer_key] = graph_permutations(conformer)
+        archives[key] = ContactEquivalence(symmetry.slab, conformer, 1e-7,
+            approximate=True, substrate_symmetry=symmetry, contact_tolerance=1e-7,
+            edge_contract=True, molecular_symmetry=molecular[conformer_key])
+    matcher = archives[key]
+    can_add = registry["count"] < 512
+    match = matcher.match_or_add(pose["coords"], pose["contacts"], side=pose["site"].get("side", "top"),
+                                 normal=pose["normal"], add=can_add)
     if match is not None:
-        rotation, _ = symmetry.operations[match["operation_index"]]
-        if np.linalg.norm(np.asarray(pose["normal"]) @ rotation.T-normals[match["index"]]) <= 1e-7:
-            work["omitted"] += 1
-            return True
-        return False
-    if registry["count"] < 512:
-        matcher.match_or_add(pose["coords"], pose["contacts"], side=pose["site"].get("side", "top"))
-        normals.append(np.asarray(pose["normal"]))
+        work["omitted"] += 1
+        if fitted:
+            work["postfit_omitted"] = work.get("postfit_omitted", 0) + 1
+        return True
+    if can_add:
         registry["count"] += 1
     else:
         work["archive_limit_retained"] += 1
@@ -1053,18 +1060,19 @@ def _prefit_duplicate(conformer, pose, options):
 
 
 def _site_poses(conformer, site, mode, options, rng, surface_atoms, tree, periodic=None):
-    normals = site.get("normals", [site.get("normal", [0, 0, 1])])
     streams = []
-    for raw_normal in normals:
+    members = site.get("_direction_members", [site])
+    for member, raw_normal in ((member, normal) for member in members
+                              for normal in member.get("normals", [member.get("normal", [0, 0, 1])])):
         normal = _unit(raw_normal)
         if mode["kind"] == "single":
-            streams.append(_single_poses(conformer, site, mode, options, normal))
+            streams.append(_single_poses(conformer, member, mode, options, normal))
         elif mode["kind"] == "pair":
-            streams.append(_pair_poses(conformer, site, mode, options, normal, surface_atoms, tree, periodic))
+            streams.append(_pair_poses(conformer, member, mode, options, normal, surface_atoms, tree, periodic))
         elif mode["kind"] == "triple":
-            streams.append(_triple_poses(conformer, site, mode, options, normal, periodic))
+            streams.append(_triple_poses(conformer, member, mode, options, normal, periodic))
         else:
-            streams.append(_face_poses(conformer, site, mode, options, normal, rng, surface_atoms, periodic))
+            streams.append(_face_poses(conformer, member, mode, options, normal, rng, surface_atoms, periodic))
     for pose in _round_robin(streams):
         if mode["kind"] in {"pair", "triple"}:
             from .site_constraints import pose_allowed
@@ -1073,8 +1081,28 @@ def _site_poses(conformer, site, mode, options, rng, surface_atoms, tree, period
             selected = _option(options, "_prefit_region_indices", ())
             if selected and not pose_matches_region(pose, set(selected), _option(options, "surface_region_rule", "any")):
                 continue
-        if mode["kind"] in {"pair", "triple"} and _prefit_duplicate(conformer, pose, options):
-            continue
+        fitting_enabled = (_option(options, "joint_torsions", False) and mode["kind"] in {"pair", "triple"}
+                           and periodic is not None)
+        fit_context = None
+        registry = _option(options, "_prefit_registry", None)
+        if fitting_enabled and registry is not None:
+            cache = registry.setdefault("fit_contexts", {})
+            if id(conformer) not in cache:
+                from .flexible import rotatable_groups
+                graph = _graph(conformer)
+                freedoms = conformer.properties.get("molecular_freedoms")
+                freedoms = freedoms if freedoms is not None else {"rotatable_groups": rotatable_groups(graph)}
+                cache[id(conformer)] = graph, freedoms
+            fit_context = cache[id(conformer)]
+        verify_fit = fitting_enabled and fit_context is not None and bool(fit_context[1]["rotatable_groups"])
+        if mode["kind"] in {"pair", "triple"}:
+            duplicate = _prefit_duplicate(conformer, pose, options)
+            if duplicate and not verify_fit:
+                continue
+            if duplicate and verify_fit:
+                work = _option(options, "_prefit_registry", {})["work"]
+                work["omitted"] -= 1
+                work["fit_verification_required"] = work.get("fit_verification_required", 0) + 1
         if pose.get("orientation") is None:
             source_center = conformer.cart_coords.mean(axis=0)
             target_center = pose["coords"].mean(axis=0)
@@ -1083,12 +1111,12 @@ def _site_poses(conformer, site, mode, options, rng, surface_atoms, tree, period
             pose["orientation"] = rigid_orientation(matrix, source_center, target_center, _frame(pose["normal"]),
                                                       sampling=pose.pop("_orientation_sampling", None)
                                                       or {"method": "actual_rigid_contact_transform"})
-        if _option(options, "joint_torsions", False) and mode["kind"] in {"pair", "triple"} and periodic is not None:
+        if fitting_enabled:
             from .flexible import fit_contact_torsions
-            placed, fitting = fit_contact_torsions(pose["coords"], _graph(conformer), pose["contacts"], periodic.slab,
+            placed, fitting = fit_contact_torsions(pose["coords"], fit_context[0] if fit_context else _graph(conformer), pose["contacts"], periodic.slab,
                 pose["normal"], max_evaluations=_option(options, "torsion_max_evaluations", 80),
                 cancel_event=_option(options, "_cancel_event", None), diagnostics=_option(options, "_generation_work", None),
-                freedoms=conformer.properties.get("molecular_freedoms"))
+                freedoms=fit_context[1] if fit_context else conformer.properties.get("molecular_freedoms"))
             pose = {**pose, "coords": placed, "torsion_fit": fitting}
             if fitting["status"] == "improved":
                 fitting["input_rigid_orientation"] = pose.get("orientation")
@@ -1100,6 +1128,11 @@ def _site_poses(conformer, site, mode, options, rng, surface_atoms, tree, period
                 if pose["placement_score"] <= .05:
                     pose["flags"] = [flag for flag in pose.get("flags", []) if flag != "contact_prior_residual"]
                 pose["flags"] = [*pose.get("flags", []), "joint_torsion_contact_fit"]
+            if verify_fit and _prefit_duplicate(conformer, pose, options, fitted=True):
+                continue
+            if duplicate and verify_fit:
+                work = _option(options, "_prefit_registry", {})["work"]
+                work["fitted_distinct_retained"] = work.get("fitted_distinct_retained", 0) + 1
         yield pose
 
 
@@ -1525,6 +1558,78 @@ class LocalSearchFrontier:
                 "parent_audit": "unflagged_geometry_and_contact_screen;no_energy_validation"}
 
 
+def _regional_site_poses(conformer, sites, mode, options, rng, atoms, tree, periodic,
+                         selected_surface, region, seed_identity, diagnostics, *, factory):
+    """Round-robin regions inside one existing budget, then sites/directions."""
+    grouped = defaultdict(list)
+    for site in sites:
+        grouped[site["direction_budget_region"]].append(site)
+    children, states = [], []
+    for sector in rng.permutation(sorted(grouped)):
+        sector = int(sector)
+        state = {"constructed": 0, "active": 0, "peak_active": 0,
+                 "available_sites": len(grouped[sector]), "region": sector}
+        states.append(state)
+        children.append(factory(conformer, grouped[sector], mode, options, rng, atoms, tree, periodic,
+            selected_surface, region, {**seed_identity, "direction_region": sector}, state))
+    diagnostics["regions"] = states
+
+    def update():
+        diagnostics["constructed"] = sum(s["constructed"] for s in states)
+        diagnostics["active"] = sum(s["active"] for s in states)
+        diagnostics["peak_active"] = max(diagnostics["peak_active"], diagnostics["active"])
+    try:
+        for pose in _round_robin(children):
+            update()
+            yield pose
+    finally:
+        for child in children:
+            child.close()
+        update()
+
+
+def _direction_budget_groups(sites, policy="individual", slab=None):
+    """Budget sectors are spherical Voronoi cells, never equivalence proofs.
+
+    The 26 cube face/edge/vertex rays use the lattice frame, so rotating the
+    structure and cell together preserves sectors. Within a sector each
+    physical site has one lazy generator, interleaving its complete directions.
+    Regions are internal children of the environment/mode/conformer budget;
+    they never multiply the number of independently allocated strata.
+    """
+    from .geometry import surface_frame
+    frame = surface_frame(slab)[1] if slab is not None else np.eye(3)
+    rays = np.asarray([_unit(v) for v in product((-1., 0., 1.), repeat=3) if any(v)])
+    grouped = defaultdict(list)
+    for site_number, site in enumerate(sites):
+        environment = site.get("budget_group", site.get("environment", "unspecified"))
+        environment = environment if isinstance(environment, str) else json.dumps(environment, sort_keys=True, default=str)
+        labels, occurrences = site.get("normal_labels", []), defaultdict(int)
+        sectors = defaultdict(list)
+        for index, normal in enumerate(site.get("normals", [site.get("normal", [0, 0, 1])])):
+            label = str(labels[index]) if index < len(labels) else f"approach_{index}"
+            occurrence = occurrences[label]
+            occurrences[label] += 1
+            actual = label if occurrence == 0 else f"{label}:{occurrence}"
+            local = {**site, "normals": [normal], "normal_labels": [actual], "approach_label": actual,
+                     "reference_direction_index": index}
+            if site.get("direction_evidence"):
+                local["direction_evidence"] = [site["direction_evidence"][index]]
+            if policy == "individual":
+                grouped[environment, actual].append(local)
+            else:
+                direction = _unit(normal) @ frame
+                sector = int(np.argmax(rays @ direction))
+                local["direction_budget_region"] = sector
+                sectors[sector].append((tuple(np.round(direction, 12)), local))
+        for sector, entries in sectors.items():
+            members = [entry for _, entry in sorted(entries, key=lambda pair: pair[0])]
+            grouped[environment, "direction_regions"].append({**members[0],
+                "_budget_site_number": site_number, "_direction_members": members,
+                "normals": [m["normals"][0] for m in members]})
+    return grouped
+
+
 def pose_streams(conformer, sites, modes, options, seed=61453, *, max_streams=None, slab=None):
     """Return streams separating environment/mode/conformer/approach/distance.
 
@@ -1556,23 +1661,7 @@ def pose_streams(conformer, sites, modes, options, seed=61453, *, max_streams=No
         selected_surface = set()
     if region and not selected_surface:
         return []
-    grouped = defaultdict(list)
-    for site in sites:
-        environment = site.get("budget_group", site.get("environment", "unspecified"))
-        environment = environment if isinstance(environment, str) else json.dumps(environment, sort_keys=True, default=str)
-        normals = site.get("normals", [site.get("normal", [0, 0, 1])])
-        labels = site.get("normal_labels", [])
-        occurrences = defaultdict(int)
-        for index, normal in enumerate(normals):
-            label = str(labels[index]) if index < len(labels) else f"approach_{index}"
-            occurrence = occurrences[label]
-            occurrences[label] += 1
-            branch = label if occurrence == 0 else f"{label}:{occurrence}"
-            local = {**site, "normals": [normal], "normal_labels": [branch], "approach_label": branch,
-                     "reference_direction_index": index}
-            if site.get("direction_evidence"):
-                local["direction_evidence"] = [site["direction_evidence"][index]]
-            grouped[environment, branch].append(local)
+    grouped = _direction_budget_groups(sites, _option(options, "direction_budget_policy", "individual"), slab)
     conformer_id = int(conformer.properties.get("conformer_id", 0))
     maximum = int(_option(options, "max_denticity", 2))
     streams = []
@@ -1613,7 +1702,8 @@ def pose_streams(conformer, sites, modes, options, seed=61453, *, max_streams=No
                 from .site_symmetry import representative_order
                 ordered_sites = representative_order(ordered_sites,
                     approximate=_option(options, "_site_representative_approximate", True))
-            joint_factors = [matches[id(site)]["factor"] for site in local_sites]
+            physical_sites = {site.get("_budget_site_number", id(site)): site for site in local_sites}
+            joint_factors = [matches[id(site)]["factor"] for site in physical_sites.values()]
             joint_factor = sum(joint_factors) / len(joint_factors) if joint_enabled else 1.
             joint = {
                 "version": matches[id(ordered_sites[0])]["version"],
@@ -1623,7 +1713,7 @@ def pose_streams(conformer, sites, modes, options, seed=61453, *, max_streams=No
                 "tier": "preferred" if joint_factor > 1 else "exploration",
                 "rules": sorted({rule for site in local_sites for rule in matches[id(site)]["rules"]}),
                 "basis": "mean_over_reference_site_endpoints",
-                "site_count": len(local_sites),
+                "site_count": len(physical_sites),
                 "adsorption_energy_predicted": False,
             }
             faces = (mode.get("requested_ring_face"),)
@@ -1649,15 +1739,18 @@ def pose_streams(conformer, sites, modes, options, seed=61453, *, max_streams=No
                     int.from_bytes(digest[offset:offset + 4], "big") for offset in range(0, 16, 4)))
                 rng = np.random.default_rng(child_seed)
                 diagnostics = {"version": "lazy-site-generators-1", "constructed": 0,
-                               "active": 0, "peak_active": 0, "available_sites": len(ordered_sites)}
+                               "active": 0, "peak_active": 0, "available_sites": len(physical_sites)}
                 factory = (_representative_site_poses
                     if _option(options, "site_sampling_policy", "all") == "representative_first_v1"
                     and mode["kind"] not in {"pair", "triple"} else _lazy_site_poses)
-                generator = factory(
+                generator_args = (
                     conformer, ordered_sites, local_mode, local_options, rng, atoms, tree, periodic,
                     selected_surface, region, {"root_seed": int(seed),
                         "stream_spawn_key": list(child_seed.spawn_key), "identity_version": "stream-key-sha256-1"},
                     diagnostics)
+                generator = (_regional_site_poses(*generator_args, factory=factory)
+                    if _option(options, "direction_budget_policy", "individual") == "regions_v1"
+                    else factory(*generator_args))
                 close = generator.close
                 if region and _option(options, "search_strategy", "stratified") != "adaptive":
                     first = next(generator, None)
@@ -1672,7 +1765,9 @@ def pose_streams(conformer, sites, modes, options, seed=61453, *, max_streams=No
                     "key": stream_key,
                     "environment": environment, "mode": local_mode,
                     "approach_label": approach, "distance_scale": float(scale),
-                    "contact_pattern": pattern, "site_count": len(local_sites),
+                    "direction_budget_policy": _option(options, "direction_budget_policy", "individual"),
+                    "direction_count": sum(len(s.get("_direction_members", [s])) for s in local_sites),
+                    "contact_pattern": pattern, "site_count": len(physical_sites),
                     "preparation": diagnostics,
                     "close": close,
                     "generator": generator,

@@ -131,15 +131,18 @@ def test_third_atom_can_shield_an_otherwise_feasible_two_endpoint_probe():
     assert _probe_path(context, start, direction, radii, 1.2) is None
 
 
-def test_multidentate_strict_pose_reduction_precedes_torsion_fit_and_keeps_distinct_images(monkeypatch):
+@pytest.mark.parametrize("distinct_fit", [False, True])
+def test_multidentate_reduction_verifies_torsion_fit_and_keeps_distinct_images(monkeypatch, distinct_fit):
     from adsorption_support import binding, flexible
     from adsorption_support.geometry import SamplingOptions, SubstrateSymmetry
     from pymatgen.core import Molecule
+    from rdkit import Chem
     slab, native, _ = slab_and_records()
-    molecule = Molecule(["O", "C", "O"], [[0., 0., 7.], [1.25, 1., 7.], [2.5, 0., 7.]])
-    mode = {"kind": "pair", "anchors": [0, 2]}
+    molecule = Molecule(["O", "C", "C", "O"], [[0., 0., 7.], [.8, .7, 7.], [1.7, .7, 7.], [2.5, 0., 7.]],
+                        properties={"source_molblock": Chem.MolToMolBlock(Chem.MolFromSmiles("OCCO"))})
+    mode = {"kind": "pair", "anchors": [0, 3]}
     contacts = [{"molecule_index": m, "surface_index": s, "image": [0, 0, 0],
-                 "interval": [1.8, 2.3], "target_distance": 2.} for m, s in [(0, 0), (2, 1)]]
+                 "interval": [1.8, 2.3], "target_distance": 2.} for m, s in [(0, 0), (3, 1)]]
     first = {"coords": molecule.cart_coords, "contacts": contacts, "normal": np.array([0., 0., 1.]),
              "site": native, "mode": mode, "flags": []}
     duplicate = deepcopy(first)
@@ -152,6 +155,9 @@ def test_multidentate_strict_pose_reduction_precedes_torsion_fit_and_keeps_disti
     calls = []
     def fit(coords, *args, **kwargs):
         calls.append(1)
+        if distinct_fit and len(calls) == 2:
+            coords = coords.copy()
+            coords[0] += [.2, .1, .05]
         return coords, {"status": "reference_retained"}
     monkeypatch.setattr(flexible, "fit_contact_torsions", fit)
     options = SamplingOptions(joint_torsions=True, site_sampling_policy="representative_first_v1")
@@ -160,8 +166,11 @@ def test_multidentate_strict_pose_reduction_precedes_torsion_fit_and_keeps_disti
     options._prefit_registry = {"archives": {}, "count": 0, "work": work}
     periodic = binding._PeriodicSurfaceSearch(slab, [native])
     poses = list(binding._site_poses(molecule, native, mode, options, np.random.default_rng(17), [], None, periodic))
-    assert len(poses) == len(calls) == 2
-    assert work["proposed"] == 3 and work["omitted"] == 1
+    assert len(poses) == (3 if distinct_fit else 2) and len(calls) == 3
+    assert work["proposed"] == 6 and work["omitted"] == (0 if distinct_fit else 1)
+    assert work["fit_verification_required"] == 1
+    assert work.get("postfit_omitted", 0) == (0 if distinct_fit else 1)
+    assert work.get("fitted_distinct_retained", 0) == int(distinct_fit)
 
 
 def test_unverified_patch_does_not_promote_its_shielded_endpoints_to_exposed_atoms():

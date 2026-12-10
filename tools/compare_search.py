@@ -26,7 +26,7 @@ sys.path.insert(0, str(ROOT))
 
 CASES = (("Cu111-water", "Cu", "O"), ("Cu111-carbon-dioxide", "Cu", "O=C=O"),
          ("Ag111-pyridine", "Ag", "n1ccccc1"))
-STRATEGIES = ("stratified", "adaptive", "structural", "local", "archive", "multiscale-shallow", "multiscale", "internal", "constrained", "sites")
+STRATEGIES = ("stratified", "adaptive", "structural", "local", "archive", "multiscale-shallow", "multiscale", "internal", "constrained", "sites", "regions", "sites-regions")
 
 
 def case_configuration(case, strategy, budget):
@@ -35,16 +35,18 @@ def case_configuration(case, strategy, budget):
     if strategy not in STRATEGIES:
         raise ValueError("不支持的基准搜索策略。")
     reserved = {"search_strategy", "novelty_policy", "novelty_archive", "local_refinement",
-                "local_search_policy", "local_max_depth", "max_candidates", "conformer_policy", "terminal_hydrogen_rotations", "chemical_exploration_fraction", "constrained_internal_samples", "site_sampling_policy"}
+                "local_search_policy", "local_max_depth", "max_candidates", "conformer_policy", "terminal_hydrogen_rotations", "chemical_exploration_fraction", "constrained_internal_samples", "site_sampling_policy", "direction_budget_policy"}
     supplied = case.get("sampling", {})
     if not isinstance(supplied, dict) or set(supplied) & reserved:
         raise ValueError("逐体系 sampling 不能覆盖搜索策略或总预算。")
     physical = {"conformers": 1, "off_symmetry": 0, "max_denticity": 1,
                 "binding_kinds": ["single", "free"], "distance_policy": "auto", "distance_scales": [1.],
                 "budget_per_stratum": max(64, budget), "free_orientations": 16, **supplied}
-    policy = {"search_strategy": "stratified" if strategy in {"stratified", "sites"} else "adaptive",
-              "novelty_policy": "retention" if strategy in {"stratified", "adaptive", "sites"} else "structural",
-              "site_sampling_policy": "representative_first_v1" if strategy == "sites" else "all",
+    stable = {"stratified", "sites", "regions", "sites-regions"}
+    policy = {"search_strategy": "stratified" if strategy in stable else "adaptive",
+              "novelty_policy": "retention" if strategy in stable | {"adaptive"} else "structural",
+              "site_sampling_policy": "representative_first_v1" if strategy in {"sites", "sites-regions"} else "all",
+              "direction_budget_policy": "regions_v1" if strategy in {"regions", "sites-regions"} else "individual",
               "local_refinement": strategy in {"local", "multiscale-shallow", "multiscale"},
               "novelty_archive": "stratified" if strategy in {"archive", "multiscale-shallow", "multiscale"} else "bounded",
               "local_search_policy": "multiscale" if strategy in {"multiscale-shallow", "multiscale"} else "fixed",
@@ -65,6 +67,10 @@ def case_configuration(case, strategy, budget):
     if "site_backends" in case:
         from adsorption_support.backend_config import BackendOptions
         frozen["backend"] = BackendOptions.from_dict({"site_backends": case["site_backends"], "postprocess": False}).as_dict()
+    if "research_goal" in case:
+        from adsorption_support.backend_config import BackendOptions
+        frozen["backend"] = BackendOptions.from_dict({**frozen.get("backend", {}), "postprocess": False,
+                                                       "research_goal": case["research_goal"]}).as_dict()
     digest = hashlib.sha256(json.dumps(frozen, sort_keys=True, separators=(",", ":"), allow_nan=False).encode()).hexdigest()
     return options, frozen, digest
 
@@ -193,6 +199,7 @@ def run_case(program, poscar, root, case_id, smiles, seed, strategy, budget, *, 
     except (OSError, ValueError) as error:
         row.update(status="failed", error=str(error))
     row["wall_seconds"] = time.perf_counter() - start
+    row["strict_independent_outputs_per_second"] = row.get("stats", {}).get("accepted", 0) / row["wall_seconds"]
     row["cpu_seconds"] = time.process_time() - cpu
     row["process_peak_rss_bytes"] = peak_rss_bytes()
     row["rss_scope"] = "process_lifetime_high_water_not_incremental_per_case"
@@ -235,6 +242,7 @@ def main(argv=None):
     parser.add_argument("--isolated", action="store_true", help="各次运行使用独立进程，记录独立 RSS 高水位")
     parser.add_argument("--case-worker", type=Path, help=argparse.SUPPRESS)
     parser.add_argument("--suite", choices=("representative12", "internal6", "spatial6"))
+    parser.add_argument("--research-goal", choices=("structure_search", "training_data"), default="structure_search")
     args = parser.parse_args(argv)
     if args.case_worker:
         if hasattr(os, "nice"):
@@ -275,7 +283,7 @@ def main(argv=None):
     rows = []
     report = {"schema_version": "paired-smiles-search-comparison-3",
               "benchmark_tool_sha256": hashlib.sha256(Path(__file__).read_bytes()).hexdigest(),
-              "stable_checkpoint": "73242ea", "raw_pose_budgets": budgets,
+              "stable_checkpoint": "8e14e24", "raw_pose_budgets": budgets, "research_goal": args.research_goal,
               "strategies": args.strategies,
               "source": ("frozen independent slab recipes/files and SMILES; see case manifest" if args.suite or args.case_manifest else
                          "ASE ideal unrelaxed FCC(111) slabs; independently resolved SMILES"),
@@ -298,6 +306,7 @@ def main(argv=None):
             parser.error("输入清单需要独立 case_id 及固定 development/holdout 划分。")
         report["source"] = "explicit frozen slab and SMILES manifest; preserve supplied split"
     for case in cases:
+        case = {**case, "research_goal": args.research_goal}
         case_id, smiles = case["case_id"], case["smiles"]
         if not case_id or Path(case_id).name != case_id or case_id in {".", ".."}:
             parser.error("case_id 必须为单层目录名称。")

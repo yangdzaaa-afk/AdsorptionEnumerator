@@ -25,7 +25,7 @@ from adsorption_support.coverage_assessment import assess_search, coverage_text
 from adsorption_support.equivalence import ContactEquivalence, StructuralNovelty, StratifiedStructuralNovelty
 from adsorption_support.geometry import surface_frame, unwrap_slab, boundary_conditions
 from adsorption_support.reporting import write_reports
-from adsorption_support.screening import ContactScreen, EXTREME_OVERLAP_RADIUS_FRACTION
+from adsorption_support.screening import ContactScreen, EXTREME_OVERLAP_RADIUS_FRACTION, periodic_export_screen
 from adsorption_support.identity import identity_text, with_identity
 from adsorption_support.poscar_writer import CandidatePoscarWriter
 from adsorption_support.provenance import generation_provenance
@@ -84,6 +84,21 @@ def _plan(streams, sampling, *, seed=61453):
     allocations = [total // len(streams) + (i < total % len(streams))
                    for i in range(len(streams))]
     return total, allocations
+
+
+def prepare_contact_modes(molecule, slab, sites, sampling):
+    """Common chemical hypotheses and context for production and bounded audits."""
+    surface = annotate_surface_sites(slab, sites)
+    modes = enumerate_binding_modes(molecule, sampling.anchors, max_denticity=sampling.max_denticity,
+        binding_kinds=sampling.binding_kinds, required_anchor_indices=sampling.required_anchor_indices,
+        include_donor_hydrogens=sampling.chemistry_policy == "chon" and sampling.anchors == "heavy")
+    modes, chemistry = apply_chemistry_policy(molecule, _graph(molecule), modes, sampling.chemistry_policy,
+        exploration_fraction=sampling.chemical_exploration_fraction)
+    if sampling.chemistry_policy == "chon":
+        modes = add_surface_donor_modes(add_weak_contact_modes(modes, chemistry), chemistry)
+        sampling._molecular_analysis, sampling._surface_analysis = chemistry, surface
+        sampling._surface_cell = slab.lattice.matrix
+    return modes, chemistry, surface
 
 
 def _redistribute_budget(streams, coverage, per_stratum_cap):
@@ -217,11 +232,7 @@ def generate_periodic(poscar, adsorbate, output, *, sampling, site_types, repeat
     sampling._surface_input_indices = expanded_input_indices
     normal, _ = surface_frame(slab)
     screen = ContactScreen(slab, sampling)
-    export_screen = None
-    if sampling.geometry_mode == "particle":
-        export_slab = Structure(Lattice(slab.lattice.matrix), slab.species, slab.cart_coords,
-                                coords_are_cartesian=True, site_properties=slab.site_properties)
-        export_screen = ContactScreen(export_slab, sampling)
+    export_screen = periodic_export_screen(slab, sampling)
     output.mkdir(parents=True, exist_ok=True)
     molecule, source = resolver(adsorbate, output / "molecule_cache.json", offline, seed, False)
     molecule, source = with_identity(molecule, source, charge=sampling.molecular_charge,
@@ -312,9 +323,12 @@ def generate_periodic(poscar, adsorbate, output, *, sampling, site_types, repeat
         sampling._orientation_reduction_work = {"version": "strict-target-stabilizer-1", "proposed": 0, "omitted": 0,
             "scope": "single_anchor;strict_substrate_and_contact_stabilizer;graph_automorphisms;1e-7_A",
             "approximate_symmetry_deletes_poses": False}
-        sampling._prefit_registry = {"archives": {}, "count": 0, "work": {"version": "strict-multidentate-prefit-1",
+        sampling._prefit_registry = {"archives": {}, "count": 0, "work": {"version": "strict-multidentate-prefit-2",
             "proposed": 0, "omitted": 0, "archive_limit_retained": 0,
-            "scope": "pair_triple_full_rigid_pose_and_contact_contract;before_joint_torsions;after_rigid_target_solve",
+            "scope": "per_edge_contract_and_coherent_images;flexible_duplicates_verified_after_actual_fit",
+            "pose_tolerance_A": 1e-7, "endpoint_tolerance_A": 1e-7,
+            "substrate_mapping_tolerance_A": sampling._substrate_symmetry.slab_tolerance,
+            "distance_contract": "exact_per_edge_values", "normal_vector_tolerance": 1e-7,
             "max_entries": 512, "max_contracts": 64, "approximate_symmetry_deletes_poses": False}}
     if sampling.selected_site_ids:
         from .site_constraints import restrict_sites
@@ -329,21 +343,9 @@ def generate_periodic(poscar, adsorbate, output, *, sampling, site_types, repeat
                              "complete_catalog_count": complete_count, "selected_count": len(sites),
                              "selection_mode": sampling.site_selection_mode, "combinations": sampling.site_combinations}
     counts = dict(Counter(site["site_type"] for site in sites))
-    surface_chemistry = annotate_surface_sites(slab, sites)
+    modes, chemistry, surface_chemistry = prepare_contact_modes(molecule, slab, sites, sampling)
     screen.surface_analysis = surface_chemistry
-    modes = enumerate_binding_modes(molecule, sampling.anchors, max_denticity=sampling.max_denticity,
-                                    binding_kinds=sampling.binding_kinds,
-                                    required_anchor_indices=sampling.required_anchor_indices,
-                                    include_donor_hydrogens=sampling.chemistry_policy == "chon" and sampling.anchors == "heavy")
-    modes, chemistry = apply_chemistry_policy(molecule, _graph(molecule), modes, sampling.chemistry_policy,
-                                             exploration_fraction=sampling.chemical_exploration_fraction)
     screen.molecular_analysis = chemistry
-    if sampling.chemistry_policy == "chon":
-        modes = add_weak_contact_modes(modes, chemistry)
-        modes = add_surface_donor_modes(modes, chemistry)
-        sampling._molecular_analysis = chemistry
-        sampling._surface_analysis = surface_chemistry
-        sampling._surface_cell = slab.lattice.matrix
     say(f"离线化学分析 {chemistry['version']}：{chemistry['status']}；"
         f"排除 {chemistry['excluded_mode_count']} 个不适用的完整分子配位假设（未计入姿态尝试数）。")
     if not modes:
@@ -432,6 +434,8 @@ def generate_periodic(poscar, adsorbate, output, *, sampling, site_types, repeat
     coverage = [{"key": repr(stream["key"]), "allocation": allocation, "initial_allocation": allocation, "sampled": 0,
                  "chemistry_weight": stream.get("budget_weight", 1.),
                  "joint_match": stream.get("joint_match"),
+                 "direction_budget_policy": sampling.direction_budget_policy,
+                 "available_direction_count": stream.get("direction_count"),
                  "site_count": stream.get("site_count"), "observed_sites": set(),
                  "observed_approaches": set(), "observed_scales": set(),
                  "observed_contact_patterns": set(),
@@ -531,12 +535,7 @@ def generate_periodic(poscar, adsorbate, output, *, sampling, site_types, repeat
                     current["observed_orientations"].add(angles)
             raw_accepted_before, raw_duplicate_before = stats["accepted"], stats["duplicate"]
             raw_novelty_credit = 0.
-            for variant in screen.variants(pose, symbols, molecule=conformer):
-                if export_screen is not None and variant["reason"] is None:
-                    export_reason, export_flags, _ = export_screen.evaluate(variant["coords"], symbols, variant["contacts"])
-                    if export_reason is not None:
-                        variant["reason"] = "periodic_collision"
-                        variant["flags"] = sorted(set(variant["flags"]+export_flags+["particle_export_periodic_overlap"]))
+            for variant in screen.final_variants(pose, symbols, molecule=conformer, export_screen=export_screen):
                 stats["attempted"] += 1
                 stats["repair_attempted"] += bool(variant.get("repair"))
                 stats["repair_failed"] += bool(variant.get("repair") and not variant["repair"].get("success", False))

@@ -403,6 +403,7 @@ def parser() -> argparse.ArgumentParser:
     p.add_argument("--site-ids", dest="selected_site_ids", nargs="+",  help="仅使用位点库中选定的位点身份")
     p.add_argument("--site-selection-mode", choices=("reference", "pool", "combination"))
     p.add_argument("--site-sampling-policy", choices=("all", "representative_first_v1"))
+    p.add_argument("--direction-budget-policy", choices=("individual", "regions_v1"))
     p.add_argument("--site-combinations", type=json.loads,  help="明确的多齿位点组合 JSON 数组")
     p.add_argument("--terminal-hydrogen-rotations", type=int, choices=(0, 2, 3, 4, 6),
                    help="表面放置后采样末端显式氢朝向；与全局姿态共用起点预算")
@@ -516,7 +517,7 @@ def cli_settings(args):
                             "energy_prune", "molecular_charge", "molecular_multiplicity", "surface_region_indices",
                             "surface_region_rule", "binding_kinds", "required_anchor_indices", "joint_torsions",
                             "experimental_multidentate", "torsion_max_evaluations", "workflow_preset",
-                            "training_perturbations", "fit_evaluation_budget", "conformer_policy", "terminal_hydrogen_rotations", "chemical_exploration_fraction", "constrained_internal_samples", "site_catalog", "selected_site_ids", "site_selection_mode", "site_combinations", "site_sampling_policy")}}}
+                            "training_perturbations", "fit_evaluation_budget", "conformer_policy", "terminal_hydrogen_rotations", "chemical_exploration_fraction", "constrained_internal_samples", "site_catalog", "selected_site_ids", "site_selection_mode", "site_combinations", "site_sampling_policy", "direction_budget_policy")}}}
     if args.perturbation_scales is not None:
         settings["options"]["perturbation_scales"] = args.perturbation_scales
     surface = terminal_surface_argument(args)

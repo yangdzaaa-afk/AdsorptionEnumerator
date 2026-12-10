@@ -26,7 +26,7 @@ def fields(backend=None, *, enabled=False):
             "adaptive_rounds": backend["adaptive_rounds"], "workflow_preset": PRESET_VERSION if enabled else None,
             **{name: value for name, value in asdict(SamplingOptions()).items() if name in
                {"joint_torsions", "experimental_multidentate", "torsion_max_evaluations", "training_perturbations",
-                "fit_evaluation_budget", "perturbation_scales"}},
+                "fit_evaluation_budget", "perturbation_scales", "direction_budget_policy"}},
             **{"site_" + name: name in backend["site_backends"] for name in ("native", "voronoi", "catkit", "pymatgen", "spatial", "acat", "autoadsorbate")}}
 
 
@@ -98,7 +98,7 @@ def snapshot_production(values):
     defaults = SamplingOptions()
     result = {key: options.get(key, getattr(defaults, key)) for key in
               ("training_perturbations", "perturbation_scales", "fit_evaluation_budget", "conformer_policy", "terminal_hydrogen_rotations", "chemical_exploration_fraction",
-               "constrained_internal_samples", "joint_torsions", "experimental_multidentate", "torsion_max_evaluations", "site_catalog", "selected_site_ids", "site_selection_mode", "site_combinations", "site_sampling_policy")}
+               "constrained_internal_samples", "joint_torsions", "experimental_multidentate", "torsion_max_evaluations", "site_catalog", "selected_site_ids", "site_selection_mode", "site_combinations", "site_sampling_policy", "direction_budget_policy")}
     backend = values.get("backend") or json.loads(values.get("backend_json") or "{}")
     for key in ("screening_strategy", "model_evaluation_budget", "training_output"):
         result[key] = backend.get(key, values.get(key, getattr(BackendOptions(), key)))
