@@ -343,7 +343,9 @@ def enumerate_spatial_sites(slab, site_types=("ontop", "bridge", "hollow"), *, s
         record = context.record(center, [atoms[i] for i in ids], face, "spatial", direction=unique[0])
         record.update(normals=unique, normal_labels=["spatial_probe"]*len(unique),
             accessibility={"method": "straight_rolling_probe-1", "probe_radius_A": probe,
-                           "path": "continuous_outward_ray", "complete_pore_connectivity": False},
+                           "path": "continuous_outward_ray", "complete_pore_connectivity": False,
+                           "obstacle_scope": "all_finite_atoms" if context.particle else "finite_periodic_cloud",
+                           "periodic_image_extent": 0 if context.particle else 2},
             coverage="finite_local_3D_patches;not_exhaustive", flags=["spatial_probe_accessible"])
         result.append(record)
     exposed = sorted({a["index"] for s in result for a in s["surface_atoms"]})
