@@ -1,20 +1,22 @@
 """ASF proposals with their actual Delaunay atom/image ensembles.
 
 ASF performs its own surface selection. Coordinates alone are never mapped
-to a guessed nearest pair/triple. The ASF ensemble hook retains endpoints,
+to a guessed nearest pair/triple. ASF's actual mesh supplies Delaunay endpoints,
 and shared co-circular normalization removes square/hexagon diagonals.
 """
 from itertools import product
 import importlib.metadata
+from importlib import import_module
 
 import numpy as np
 from pymatgen.analysis.adsorption import AdsorbateSiteFinder
 from pymatgen.core import Lattice, Structure
+from scipy.spatial import Delaunay
 
 from .sites import _planar_mesh
 
 
-VERSION = "pymatgen-ensemble-topology-1"
+VERSION = "pymatgen-ensemble-topology-2"
 
 
 def enumerate_asf(context, face, *, cancel_event=None):
@@ -32,14 +34,11 @@ def enumerate_asf(context, face, *, cancel_event=None):
     aligned = Structure(Lattice(context.reduced @ frame), context.original.species,
         context.centers @ frame, coords_are_cartesian=True,
         site_properties={"adsorption_original_index": list(range(len(context.original)))})
-    ensembles = []
-
     class TracedFinder(AdsorbateSiteFinder):
-        def ensemble_center(self, site_list, indices, cartesian=True):
+        def get_extended_surface_mesh(self, *args, **kwargs):
             check()
-            result = super().ensemble_center(site_list, indices, cartesian=cartesian)
-            ensembles.append((np.asarray(result), [site_list[int(i)] for i in indices]))
-            return result
+            self.traced_mesh = super().get_extended_surface_mesh(*args, **kwargs)
+            return self.traced_mesh
 
     finder = TracedFinder(aligned, mi_vec=[0., 0., 1.])
 
@@ -61,14 +60,38 @@ def enumerate_asf(context, face, *, cancel_event=None):
         atom = endpoint(site)
         records.append(context.record(atom["coordinate"], [atom], face, "pymatgen"))
     # Invoke the real public ASF API with complete sites, not symmetry reps.
-    finder.find_adsorption_sites(distance=0., put_inside=True, symm_reduce=0.,
-                                near_reduce=0., no_obtuse_hollow=False)
+    public = finder.find_adsorption_sites(distance=0., put_inside=True, symm_reduce=0.,
+                                         near_reduce=0., no_obtuse_hollow=False)
+    # Recent pymatgen-core vectorizes ensemble centers and no longer invokes
+    # ensemble_center(). Trace the real mesh instead and reconstruct the same
+    # Delaunay ensembles, checking their centers against the public API output.
+    # This is topology from ASF's mesh, not a nearest-endpoint guess.
+    mesh = finder.traced_mesh
+    rotation = import_module(AdsorbateSiteFinder.__module__).get_rot(finder.slab)
+    triangulation = Delaunay([rotation.operate(s.coords)[:2] for s in mesh])
+    ensembles = []
+    for triangle in triangulation.simplices:
+        check()
+        if -1 in triangle:
+            continue
+        ensembles.append(("hollow", triangle))
+        ensembles.extend(("bridge", [triangle[a], triangle[b]]) for a, b in ((0, 1), (1, 2), (0, 2)))
     # ASF's 5x5 mesh starts at image (0,0). Its interior cell (2,2)
     # contains all edge-crossing ensembles; the boundary cell may not.
     mesh_shift = np.array([2, 2, 0]) @ context.reduced
-    for coordinate, sites in ensembles:
-        coordinate = coordinate @ frame.T - mesh_shift
+    public_fractional = {kind: np.asarray([aligned.lattice.get_fractional_coords(p) for p in public[kind]])
+                         for kind in ("bridge", "hollow")}
+    for kind, indices in ensembles:
+        sites = [mesh[int(i)] for i in indices]
+        coordinate = np.mean([s.coords for s in sites], axis=0) @ frame.T - mesh_shift
         if context.central(coordinate):
+            targets = public_fractional[kind]
+            if not len(targets):
+                continue
+            delta = aligned.lattice.get_fractional_coords(coordinate @ frame) - targets
+            delta[:, :2] -= np.rint(delta[:, :2])
+            if not np.any(np.linalg.norm(delta @ aligned.lattice.matrix, axis=1) <= 1e-6):
+                raise ValueError("ASF Delaunay 端点与公共 API 位点输出不一致。")
             records.append(context.record(coordinate, [endpoint(s, mesh_shift) for s in sites], face, "pymatgen"))
 
     # Normalize ASF's selected surface with the same polygon semantics used

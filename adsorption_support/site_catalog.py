@@ -47,8 +47,11 @@ def implementation_signature():
     files = ("sites.py", "site_backends.py", "site_worker.py", "pymatgen_sites.py", "site_symmetry.py", "equivalence.py", "geometry.py",
              "surface_input.py", "site_catalog.py", "site_identity.py", "site_constraints.py")
     packages = {}
-    for name in ("numpy", "scipy", "ase", "pymatgen", "spglib"):
-        packages[name] = importlib.metadata.version(name)
+    for name in ("numpy", "scipy", "ase", "pymatgen", "pymatgen-core", "spglib"):
+        try:
+            packages[name] = importlib.metadata.version(name)
+        except importlib.metadata.PackageNotFoundError:
+            packages[name] = None
     catkit_root = root.parent / ".backends" / "catkit" / "catkit"
     optional = {str(path.relative_to(catkit_root)): sha256(path.read_bytes()).hexdigest()
                 for path in sorted(catkit_root.rglob("*.py"))} if catkit_root.exists() else {}
