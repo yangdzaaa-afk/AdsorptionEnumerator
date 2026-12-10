@@ -118,7 +118,9 @@ def test_native_picker_camera_keys_editing_export_and_reopen(application, tmp_pa
         destination.mkdir()
         monkeypatch.setattr(QtWidgets.QFileDialog, "getExistingDirectory", lambda *a: str(destination))
         picker.export()
-        wait(application, lambda: any(destination.glob("*/selection.json")))
+        # The file exists before the worker's queued completion signal clears
+        # exporting. Closing earlier correctly opens the in-progress dialog.
+        wait(application, lambda: not picker.exporting and any(destination.glob("*/selection.json")))
         selected = next(destination.glob("*/selection.json"))
         copied, copied_rows, _ = load_run(selected.parent)
         assert len(copied_rows) == 1 and copied["default_view"] == "all"
