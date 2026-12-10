@@ -14,9 +14,12 @@ from pathlib import Path, PurePosixPath, PureWindowsPath
 from .result_labels import label
 
 VIEWS = {"recommended": "推荐结构", "original": "全部几何初态", "endpoints": "模型终点",
+         "reactive": "反应性终点", "nonphysical": "非物理终点",
          "groups": "相似构型组", "review": "待检查", "all": "全部结构"}
 CATEGORIES = {"all": "全部类别", "top": "顶位", "bridge": "桥位", "hollow": "空穴位",
-              "multidentate": "多齿吸附", "non_equilibrium": "非平衡扰动", "unknown_prediction": "模型预测未知"}
+              "multidentate": "多齿吸附", "non_equilibrium": "非平衡扰动", "unknown_prediction": "模型预测未知",
+              "intact_endpoint": "连接保持", "dissociated_endpoint": "内部断键", "hydrogen_transfer_endpoint": "氢转移",
+              "contact_migrated_endpoint": "接触迁移", "desorption_endpoint": "脱附趋势", "unconverged_endpoint": "预优化未收敛"}
 
 
 def in_category(row, category):
@@ -31,6 +34,8 @@ def in_category(row, category):
         return len(decoded(row.get("anchor_indices"), []) or []) >= 2
     if category == "unknown_prediction":
         return row.get("model_status") in {"not_evaluated", "failed"}
+    if category in CATEGORIES:
+        return (row.get("endpoint_classification") or {}).get("category") == category
     raise ValueError("未知构型类别。")
 
 
@@ -73,7 +78,7 @@ def _mapped_contact(edge, metadata):
 def _annotate(row, state="original", refinement=None):
     for key, default in (("recommendations", []), ("events", []), ("model_agreement", None), ("single_point_scores", {}),
                          ("geometry_summary", {}), ("endpoint_review", {}), ("qualification", {}),
-                         ("identity_guard", {}), ("secondary_force_evidence", [])):
+                         ("identity_guard", {}), ("secondary_force_evidence", []), ("endpoint_classification", {}), ("model_rank_evidence", [])):
         if key in row:
             row[key] = decoded(row[key], default)
     row.update(structure_id=structure_id(row["file"]), structure_state=state,
@@ -132,7 +137,8 @@ def augment_catalog(root, rows, metadata):
             for selected in record.get("recommended", []):
                 if selected.get("similarity_group_id"):
                     group_details.setdefault(str(selected["candidate_id"]), {}).update({
-                        key:selected.get(key) for key in ("nearest_selected_candidate_id", "nearest_selected_soap_distance", "selection_tier", "selection_explanation")})
+                        key:selected.get(key) for key in ("nearest_selected_candidate_id", "nearest_selected_soap_distance", "selection_tier", "selection_explanation",
+                                                        "selection_channel", "selection_policy", "model_rank_evidence")})
             for item in record.get("candidates", []):
                 if record.get("model_mode") == "single_point":
                     original = originals.get(str(item.get("candidate_id")))
@@ -168,6 +174,7 @@ def augment_catalog(root, rows, metadata):
                            events=item.get("events", []), actual_contact_basis="geometric_neighbours_after_pre_relaxation")
                 row.update(group_details.get(cid, {}))
                 row.update(endpoint_review=item.get("review"), admitted=item.get("admitted"),
+                           endpoint_classification=item.get("endpoint_classification"),
                            qualification=item.get("qualification"),
                            identity_guard=item.get("identity_guard"), secondary_force_evidence=item.get("secondary_force_evidence", []),
                            content_sha256=item.get("sha256"),
@@ -231,6 +238,10 @@ def augment_catalog(root, rows, metadata):
             row.update(row["single_point_scores"][active])
             row["selection_reason"] = next((item["reason"] for item in row.get("recommendations", []) if item["refinement_id"] == active), None)
         row["active_recommended"] = any(r["refinement_id"] == active for r in row.get("recommendations", []))
+        if row.get("structure_state") == "pre_relaxed" and not row.get("endpoint_classification") and row.get("endpoint_review"):
+            from .endpoint_review import classify_endpoint
+            row["endpoint_classification"] = classify_endpoint(row["endpoint_review"],
+                numerical_converged=row.get("numerical_converged"), events=row.get("events", ()))
         row["needs_review"] = bool(decoded(row.get("flags"), []) or row.get("events")
                                    or (row.get("model_agreement") or {}).get("rank_span", 0))
     return rows, {"refinement_runs": rounds, "active_refinement": active,
@@ -276,6 +287,13 @@ def screening_summary(result, rows):
     lines = [f"重点查看：推荐 {count} 个；候选库 {original_count} 个用于追溯。", ml,
              f"推荐 POSCAR 目录：{Path(result['output']) / active['recommended_directory']}"]
     lines.extend(coverage)
+    current_endpoints = [row for row in rows if row.get("structure_state") == "pre_relaxed"
+                         and row.get("refinement_id") == active["id"]]
+    reactive = sum(bool((row.get("endpoint_classification") or {}).get("reactive")) for row in current_endpoints)
+    nonphysical = sum(bool((row.get("endpoint_classification") or {}).get("nonphysical")) for row in current_endpoints)
+    if reactive or nonphysical:
+        lines.append(f"另存终点：反应性几何 {reactive} 个，非物理结构 {nonphysical} 个；"
+                     "可切换对应视图复核。反应性终点不作为原目标完整分子的推荐结果。")
     routing = active.get("model_routing", {})
     if routing.get("decisions"):
         lines.append(f"模型分流：注册 {routing['requested_count']} 个，适用 {routing['selected_count']} 个。"
@@ -317,6 +335,8 @@ def view_rows(rows, view="all", refinement=None, active=None):
              or any(r["refinement_id"] == refinement for r in row.get("recommendations", [])))
             and (view in {"all", "groups"} or view == "original" and row.get("structure_state", "original") == "original"
                  or view == "endpoints" and row.get("structure_state") == "pre_relaxed"
+                 or view == "reactive" and (row.get("endpoint_classification") or {}).get("reactive")
+                 or view == "nonphysical" and (row.get("endpoint_classification") or {}).get("nonphysical")
                  or view == "review" and row.get("needs_review")
                  or view == "recommended" and any(r["refinement_id"] == (refinement or active)
                                                    for r in row.get("recommendations", [])))]

@@ -21,6 +21,7 @@ DEFAULTS = {"soap_distance": .08, "height_angstrom": .35, "angle_degrees": 15.,
             "internal_angstrom": .15, "energy_window_eV": .5}
 
 TRAINING_SELECTION_VERSION = "training-coverage-1.1"
+MULTIMODEL_SELECTION_VERSION = "bounded-model-channels-1"
 
 
 def training_regions(candidates, bins=4):
@@ -138,12 +139,146 @@ def training_plan(candidates, features, limit, *, cancel_event=None):
             "scientific_training_value_measured": False}
 
 
-def search_plan(candidates, features, limit, exploration_fraction, *, exploration_ids=(), model_winner_ids=(), **kwargs):
+def multimodel_plan(candidates, features, tables, limit, exploration_fraction, *, exploration_ids=(), **kwargs):
+    """Select within one budget using separate model rankings and geometry groups.
+
+    Secondary windows are relative to each model's own minimum. One selected
+    member per approximate group avoids paying for a second near-identical
+    model winner. Missing predictions do not create disagreement evidence.
+    """
+    from .energy import compare_model_rankings
+    if len(candidates) != len(features) or limit < 1:
+        raise ValueError("候选与描述符数量必须一致，推荐预算必须为正。")
+    valid = [{r["candidate_id"]: r["energy_eV"] for r in table
+              if r.get("status", "evaluated") == "evaluated" and r.get("energy_eV") is not None
+              and math.isfinite(r["energy_eV"])} for table in tables]
+    ids = {r["candidate_id"]: i for i, r in enumerate(candidates)}
+    valid = [{cid: energy for cid, energy in table.items() if cid in ids} for table in valid]
+    if len(valid) < 2 or not any(valid[1:]):
+        return search_plan(candidates, features, limit, exploration_fraction, exploration_ids=exploration_ids, **kwargs)
+    good = [i for i, row in enumerate(candidates) if row.get("energy_eV") is not None and math.isfinite(row["energy_eV"])
+            and row.get("status", "evaluated") == "evaluated"]
+    if not good:
+        return search_plan(candidates, features, limit, exploration_fraction, exploration_ids=exploration_ids, **kwargs)
+    base = grouped_plan([candidates[i] for i in good], [features[i] for i in good], limit, 0., **kwargs)
+    primary = [good[i] for i in base["indices"]]
+    for group in base["groups"]:
+        group["index"] = good[group["index"]]
+    base["memberships"] = {good[i]: value for i, value in base["memberships"].items()}
+    good_set = set(good)
+    for i, row in enumerate(candidates):
+        if i not in good_set:
+            matched, difference = None, None
+            for group in base["groups"]:
+                if kwargs.get("cancel_event") is not None and kwargs["cancel_event"].is_set():
+                    raise InterruptedError("预测未知构型分组已取消。")
+                rep = group["index"]
+                geometry = geometry_difference(row, candidates[rep], base["thresholds"], kwargs.get("permutations"))
+                if geometry is not None:
+                    distance = soap_distance(features[i], features[rep])
+                    if distance <= base["thresholds"]["soap_distance"]+1e-10:
+                        matched, difference = group, {**geometry, "soap_distance": distance}
+                        break
+            if matched is not None:
+                member = {"candidate_id": row["candidate_id"], "energy_eV": None, **difference}
+                matched["members"].append(member)
+                matched["member_count"] += 1
+                base["memberships"][i] = {"group_id": matched["id"], **member}
+                continue
+            base["groups"].append({"id": f"unknown-{row['candidate_id']}", "index": i,
+                "representative_candidate_id": row["candidate_id"], "label": f"预测未知 · #{row['candidate_id']}",
+                "member_count": 1, "members": [{"candidate_id": row["candidate_id"], "energy_eV": None,
+                    "soap_distance": 0., "height_difference_angstrom": 0., "angle_difference_degrees": 0.}],
+                "prediction_unknown": True})
+    group_by_id = {member["candidate_id"]: group for group in base["groups"] for member in group["members"]}
+    groups = {i: group_by_id[candidates[i]["candidate_id"]]["id"]
+              for i in range(len(candidates))}
+    window = base["thresholds"]["energy_window_eV"]
+    secondary, winner_ids = [], []
+    model_pools = []
+    for model_index, table in enumerate(valid[1:], 1):
+        ordered = sorted(table, key=lambda cid: (table[cid], cid))
+        if ordered:
+            winner_ids.append((model_index, ordered[0]))
+        model_pools.append([ids[cid] for cid in ordered if table[cid] <= table[ordered[0]]+window+1e-10])
+    for rank in range(max(map(len, model_pools), default=0)):
+        secondary.extend(pool[rank] for pool in model_pools if rank < len(pool))
+    agreement = compare_model_rankings(tables)
+    disagreement = [ids[row["candidate_id"]] for row in sorted(agreement["candidates"],
+        key=lambda row: (-row["rank_span"], row["candidate_id"])) if row["rank_span"] > 0 and row["candidate_id"] in ids]
+    selected, occupied, reasons, details = [], set(), {}, {}
+    cancel = kwargs.get("cancel_event")
+    def add(i, channel):
+        if groups[i] in occupied or len(selected) >= limit:
+            return False
+        selected.append(i)
+        occupied.add(groups[i])
+        reasons[i] = channel
+        group = group_by_id.get(candidates[i]["candidate_id"])
+        details[i] = {"selection_policy": MULTIMODEL_SELECTION_VERSION, "selection_channel": channel,
+            "selection_explanation": {"primary_model_low_energy": "主模型低能组代表。",
+                "secondary_model_low_energy": "额外模型自身低能窗口内优选；不受主模型能量窗口限制。",
+                "model_rank_disagreement": "模型相对排序分歧探索；不是校准不确定度。",
+                "independent_geometry_exploration": "独立几何探索；不受模型能量窗口限制。"}[channel]}
+        if group:
+            details[i].update(similarity_group_id=group["id"], similarity_group_label=group["label"],
+                group_member_count=group["member_count"], group_representative_id=group["representative_candidate_id"],
+                relative_energy_eV=candidates[i]["energy_eV"]-min(candidates[j]["energy_eV"] for j in good) if i in good_set else None)
+        details[i]["model_rank_evidence"] = [
+            {"model_table_index": mi, "relative_energy_eV": table[candidates[i]["candidate_id"]]-min(table.values())}
+            for mi, table in enumerate(valid) if candidates[i]["candidate_id"] in table]
+        return True
+    add(primary[0], "primary_model_low_energy")
+    geometry_slots = min(max(0, limit-2), math.ceil(limit*exploration_fraction)) if exploration_fraction else 0
+    channels = [(secondary, "secondary_model_low_energy"), (disagreement, "model_rank_disagreement"),
+                (primary, "primary_model_low_energy")]
+    while len(selected) < limit-geometry_slots:
+        changed = False
+        for pool, channel in channels:
+            if cancel is not None and cancel.is_set():
+                raise InterruptedError("多模型联合选样已取消。")
+            i = next((i for i in pool if groups[i] not in occupied), None)
+            if i is not None:
+                changed |= add(i, channel)
+            if len(selected) >= limit-geometry_slots:
+                break
+        if not changed:
+            break
+    geometry_count = 0
+    while geometry_count < geometry_slots:
+        if cancel is not None and cancel.is_set():
+            raise InterruptedError("多模型几何探索已取消。")
+        available = [i for i in range(len(candidates)) if groups[i] not in occupied]
+        if not available:
+            break
+        i = max(available, key=lambda i: (candidates[i]["candidate_id"] in exploration_ids,
+            min(soap_distance(features[i], features[j]) for j in selected), -candidates[i]["candidate_id"]))
+        add(i, "independent_geometry_exploration")
+        geometry_count += 1
+    selected_ids = {candidates[i]["candidate_id"] for i in selected}
+    for group in base["groups"]:
+        members = {m["candidate_id"] for m in group["members"]}
+        group["recommended"] = bool(members & selected_ids)
+        group["selected_candidate_id"] = next((cid for cid in selected_ids if cid in members), None)
+        group["excluded_reason"] = None if group["recommended"] else "joint_selection_budget_or_model_windows"
+    return {**base, "version": MULTIMODEL_SELECTION_VERSION, "indices": selected, "reasons": reasons,
+        "selection_details": details, "policy": "within_model_windows;bounded_channels;one_per_group;no_absolute_energy_average",
+        "model_agreement": agreement, "calibrated_uncertainty": False, "unfilled_slots": max(0, limit-len(selected)),
+        "group_count": len(base["groups"]), "source_count": len(candidates), "unknown_prediction_count": len(candidates)-len(good),
+        "secondary_winner_disposition": [{"model_table_index": mi, "candidate_id": cid,
+            "selected_group_member_id": next((candidates[i]["candidate_id"] for i in selected if groups[i] == groups[ids[cid]]), None),
+            "disposition": "selected" if cid in selected_ids else "similar_group_already_selected" if groups[ids[cid]] in occupied else "budget_limited"}
+            for mi, cid in winner_ids], "channel_counts": dict(Counter(reasons.values())), "reserved_geometry_slots": geometry_slots}
+
+
+def search_plan(candidates, features, limit, exploration_fraction, *, exploration_ids=(), model_winner_ids=(), model_tables=None, **kwargs):
     """Energy groups plus an independent geometry channel with no energy window.
 
     Unknown predictions remain eligible for exploration. This is a bounded
     selection policy, never proof that unselected initial states are unstable.
     """
+    if model_tables is not None:
+        return multimodel_plan(candidates, features, model_tables, limit, exploration_fraction, exploration_ids=exploration_ids, **kwargs)
     good = [i for i, row in enumerate(candidates) if row.get("status") == "evaluated"]
     if len(good) == len(candidates) and not exploration_ids:
         return grouped_plan(candidates, features, limit, exploration_fraction, **kwargs)

@@ -364,7 +364,7 @@ class ResultBrowser:
             self.write('n/p 翻页；show 编号 查看；pick 编号... 切换勾选；note 编号 备注；\n'
                        'filter mode=pair side=top element=Ni,Ag flag=yes；category=non_equilibrium 筛非平衡；clear 清筛选；\n'
                        'all/none 勾选/清除当前筛选；preview 查看导出清单；export "目录" flat|directories；q 保存返回。')
-            self.write("view recommended|groups|original|endpoints|review|all 切换结构视图；group G编号 展开同组；resume [轮次] 继续分阶段筛选；reselect 复用分数重新选样；round all|轮次名；"
+            self.write("view recommended|groups|original|endpoints|reactive|nonphysical|review|all 切换结构视图；group G编号 展开同组；resume [轮次] 继续分阶段筛选；reselect 复用分数重新选样；round all|轮次名；"
                        '不同状态请使用列表中的完整编号；refine ["本地配置.json"] 新一轮后处理。')
         self.save()
         if cmd in {"n", "p", "filter", "clear"}:

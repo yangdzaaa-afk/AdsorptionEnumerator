@@ -23,18 +23,18 @@ from rdkit import Chem
 
 from .backend_config import BackendOptions
 from .descriptors import FeatureStore, interface_features, soap_distance
-from .endpoint_review import VERSION as REVIEW_VERSION, review_endpoint, qualify_endpoint, force_evidence
+from .endpoint_review import VERSION as REVIEW_VERSION, review_endpoint, qualify_endpoint, force_evidence, classify_endpoint
 from .energy import compare_model_rankings, pre_relax, constraint_text
 from .equivalence import graph_permutations
 from .models import LocalModelCalculator
 from .provenance import package_versions
 from .runtime_budget import current_budget, resource_limited, ModelEvaluationBudget
-from .selection_groups import grouped_plan, pose_summary, training_pool_ids
+from .selection_groups import search_plan, pose_summary, training_pool_ids
 from .single_point import accepted_rows, safe_source, scoring_atoms, screen_single_points
 from .task_store import atomic_json
 
 
-VERSION = "staged-interface-screening-1.2"
+VERSION = "staged-interface-screening-1.3"
 
 
 def digest(path):
@@ -398,6 +398,8 @@ def screen_relax(run, settings, *, cancel_event=None, log=None, calculator_facto
                         "surface_atoms": endpoint["surface_atoms"], "binding_mode": endpoint["binding_mode"],
                         "surface_side": row.get("surface_side"), "metrics": endpoint["endpoint_metrics"],
                         "qualification": qualification, "admitted": qualification["recommendable_endpoint"],
+                        "endpoint_classification": classify_endpoint(review, numerical_converged=relaxed["numerical_converged"],
+                            geometry_reason=endpoint["endpoint_geometry_reason"], events=relaxed["events"]),
                         "endpoint": endpoint}
                     item["file"] = _write_pose(directory, f"structures/{row['candidate_id']}_{uuid.uuid4().hex[:8]}", slab, symbols, endpoint, order)
                     item["sha256"] = digest(directory / item["file"])
@@ -443,8 +445,9 @@ def screen_relax(run, settings, *, cancel_event=None, log=None, calculator_facto
         if endpoints:
             with FeatureStore(directory) as features:
                 interface_features(slab, symbols, endpoints, feature_store=features, cancel_event=cancel_event, **settings.soap)
-                plan = grouped_plan(endpoints, features, settings.selection_budget, settings.bypass_fraction,
-                                    thresholds=settings.grouping, permutations=permutations, cancel_event=cancel_event)
+                plan = search_plan([{**row, "status": "evaluated"} for row in endpoints], features,
+                                    settings.selection_budget, settings.bypass_fraction,
+                                    model_tables=tables, thresholds=settings.grouping, permutations=permutations, cancel_event=cancel_event)
             record["final_selection"] = plan
             record["endpoint_groups"] = [[m["candidate_id"] for m in g["members"]] for g in plan["groups"]]
             for number, i in enumerate(plan["indices"], 1):
@@ -457,7 +460,7 @@ def screen_relax(run, settings, *, cancel_event=None, log=None, calculator_facto
                 details["selection_explanation"] = details["selection_explanation"].replace("全库最低单点能量", "已审核终点中最低主模型能量").replace("最低模型能量代表", "最低主模型终点能量代表")
                 record["recommended"].append({"candidate_id": row["candidate_id"], "state": "pre_relaxed",
                     "file": str(destination.relative_to(directory)), "source_file": item["file"],
-                    "selection_reason": "reviewed_endpoint_group", **details,
+                    "selection_reason": plan["reasons"].get(i, "reviewed_endpoint_group"), **details,
                     "primary_model_energy_eV": row["energy_eV"], "relative_primary_model_energy_eV": details["relative_energy_eV"],
                     "numerical_converged": True, "review": item["review"], "sha256": item["sha256"],
                     "qualification": item["qualification"], "secondary_force_evidence": item.get("secondary_force_evidence", []),

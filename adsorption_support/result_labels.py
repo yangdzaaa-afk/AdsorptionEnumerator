@@ -5,6 +5,13 @@ import re
 
 
 LABELS = {
+    "primary_model_low_energy": "主模型低能代表", "secondary_model_low_energy": "额外模型低能代表",
+    "intact_endpoint": "目标连接保持", "dissociated_endpoint": "内部断键（几何判据）",
+    "hydrogen_transfer_endpoint": "氢归属变化（几何判据）", "connectivity_changed_endpoint": "分子连接变化",
+    "reactive_history_endpoint": "轨迹存在反应性事件，末态连接恢复或待核实",
+    "desorption_endpoint": "脱附趋势", "nonphysical_endpoint": "非物理结构",
+    "identity_unknown_endpoint": "目标身份未知", "unconverged_endpoint": "未收敛，连接未见变化",
+    "contact_migrated_endpoint": "实际接触改变（含迁移候选）", "review_endpoint": "其他待复核终点",
     "qualification": "构型证据等级", "geometry_valid": "几何检查通过", "geometry_rejected": "几何检查未通过",
     "ML_converged": "模型数值收敛", "ML_reviewed": "模型终点审核通过", "DFT_validated": "独立 DFT 验证",
     "internal_proposal": "表面内部取向来源", "internal_geometry_change": "内部几何变化",
@@ -128,6 +135,9 @@ def flags_text(value):
 def endpoint_evidence_lines(row):
     """Shared concise explanation for desktop and terminal result details."""
     lines = []
+    outcome = row.get("endpoint_classification") or {}
+    if outcome:
+        lines.append("终点分类：" + label(outcome["category"]) + "；分类依据为几何和轨迹，未验证 DFT 稳定性。")
     review = row.get("endpoint_review") or {}
     if review:
         lines.append("终点审核：" + ("通过" if review["passed"] else "未通过") + "；"

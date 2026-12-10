@@ -7,7 +7,57 @@ from ase.geometry import find_mic, get_distances
 from .geometry import surface_frame
 
 
-VERSION = "intact-interface-admission-1.2"
+VERSION = "intact-interface-admission-1.3"
+
+
+def classify_endpoint(review, *, numerical_converged=None, geometry_reason=None, events=()):
+    """Separate potentially reactive geometries from nonphysical outputs.
+
+    This describes observed geometry and history, never reaction products or
+    DFT stability. Numerical convergence is an independent axis.
+    """
+    findings = set(review.get("findings", ()))
+    evidence = review.get("identity_evidence", {})
+    event_names = {event["event"] for event in events}
+    lost = [bond for bond in evidence.get("bond_lengths", ()) if bond["expected"] and not bond["present"]]
+    heavy_loss = any("H" not in bond["elements"] for bond in lost)
+    h_transfer = any(owner.get("expected_owners") and owner.get("nearest_heavy_radius_ratio") is not None
+                     and owner["nearest_heavy_radius_ratio"] <= 1.25
+                     and owner.get("nearest_heavy_system_index") not in owner.get("expected_owner_system_indices", ())
+                     and any(owner["hydrogen_index"] in bond["atoms"] for bond in lost)
+                     for owner in evidence.get("hydrogen_ownership", ()))
+    nonphysical = bool(geometry_reason or findings & {
+        "invalid_endpoint_coordinates", "extreme_interface_overlap", "internal_atom_overlap", "periodic_copy_contact"})
+    reactive = bool(h_transfer or heavy_loss or "molecular_connectivity_changed" in findings or
+                    event_names & {"internal_dissociation", "hydrogen_transfer"})
+    if nonphysical:
+        category = "nonphysical_endpoint"
+    elif h_transfer:
+        category = "hydrogen_transfer_endpoint"
+    elif heavy_loss:
+        category = "dissociated_endpoint"
+    elif "molecular_connectivity_changed" in findings:
+        category = "connectivity_changed_endpoint"
+    elif event_names & {"internal_dissociation", "hydrogen_transfer"}:
+        category = "reactive_history_endpoint"
+    elif "required_surface_contact_missing" in findings and "desorption_trend" in event_names:
+        category = "desorption_endpoint"
+    elif "molecular_identity_unverified" in findings:
+        category = "identity_unknown_endpoint"
+    elif numerical_converged is False:
+        category = "unconverged_endpoint"
+    elif event_names & {"contact_mode_change", "denticity_change"}:
+        category = "contact_migrated_endpoint"
+    elif review.get("passed"):
+        category = "intact_endpoint"
+    else:
+        category = "review_endpoint"
+    return {"version": "endpoint-outcomes-1", "category": category,
+            "reactive": bool(reactive and not nonphysical), "nonphysical": nonphysical,
+            "numerical_converged": numerical_converged, "DFT_validated": False,
+            "target_identity": review.get("identity", "unverified"),
+            "findings": sorted(findings), "trajectory_event_types": sorted(event_names),
+            "basis": "geometric_observations_and_history;not_product_identity_or_stability"}
 
 
 def force_evidence(structure, forces, adsorbate_indices):
@@ -151,8 +201,10 @@ def review_endpoint(slab, initial_coords, symbols, positions, bonds, policy, *, 
             nearest = int(np.argmin(h_distances)) if heavy else None
             owner = heavy[nearest] if nearest is not None else None
             identity_evidence["hydrogen_ownership"].append({"hydrogen_index": h, "expected_owners": owners,
+                "expected_owner_system_indices": [n+j for j in owners],
                 "nearest_heavy_system_index": owner, "nearest_heavy_role": None if owner is None else "substrate" if owner < n else "adsorbate",
                 "nearest_heavy_distance_angstrom": float(h_distances[0, nearest]) if nearest is not None else None,
+                "nearest_heavy_radius_ratio": float(h_distances[0, nearest] / (radii[h]+covalent_radii[atomic_numbers[all_symbols[owner]]])) if owner is not None else None,
                 "expected_owner_distances_angstrom": [float(pairs[h, j]) for j in owners]})
         if actual != expected:
             findings.append("molecular_connectivity_changed")

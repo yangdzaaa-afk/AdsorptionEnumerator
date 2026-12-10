@@ -25,7 +25,7 @@ from .selection_groups import (TRAINING_SELECTION_VERSION, grouped_plan, pose_su
 from .task_store import atomic_json
 
 
-VERSION = "budgeted-single-point-1.2"
+VERSION = "budgeted-single-point-1.3"
 
 
 def accepted_rows(ledger):
@@ -423,6 +423,7 @@ def screen_single_points(run, settings, *, cancel_event=None, log=None, calculat
         say(f"候选核验完成：几何有效 {len(eligible)}；进入选样 {len(candidates)}；SOAP 池上限 {settings.descriptor_budget}。")
         secondary_failed = False
         secondary_winners = set()
+        selection_tables = None
         if len(settings.models) > 1 and not reuse:
             from .staged_screening import secondary_scores
             # Review starts with independently sampled geometries, before
@@ -438,6 +439,7 @@ def screen_single_points(run, settings, *, cancel_event=None, log=None, calculat
             record["secondary_single_point_attempts"] = calls
             record["secondary_backend_evaluations"] = sum(model.get("single_point_force_evaluations", 0) for model in models)
             record["model_agreement"] = compare_model_rankings([primary_table, *tables])
+            selection_tables = [primary_table, *tables]
             for table in tables:
                 valid = [row for row in table if row["status"] == "evaluated"]
                 if valid:
@@ -490,6 +492,7 @@ def screen_single_points(run, settings, *, cancel_event=None, log=None, calculat
                 plan = search_plan(candidates, features, settings.selection_budget, settings.bypass_fraction,
                     exploration_ids=exploration_ids if settings.bypass_fraction else (),
                     model_winner_ids=secondary_winners,
+                    model_tables=selection_tables,
                     thresholds=settings.grouping, permutations=permutations, cancel_event=cancel_event,
                     progress=lambda n,t,g:say(f"相似分组 {n}/{t}；当前 {g} 组"))
             record["final_selection"] = plan

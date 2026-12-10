@@ -19,7 +19,7 @@ from .backend_config import BackendOptions
 from .binding import _graph
 from .descriptors import FeatureStore, contact_class, interface_features, select_diverse, shortlist_ledger
 from .energy import compare_model_rankings, pre_relax, constraint_text
-from .endpoint_review import review_endpoint, qualify_endpoint
+from .endpoint_review import review_endpoint, qualify_endpoint, classify_endpoint
 from .equivalence import ContactEquivalence
 from .geometry import SamplingOptions, _radii
 from .models import LocalModelCalculator
@@ -31,7 +31,7 @@ from .search import mutate_candidate
 from .task_store import atomic_json
 
 
-REFINEMENT_VERSION = "offline-interface-refinement-1.2"
+REFINEMENT_VERSION = "offline-interface-refinement-1.3"
 
 
 def _actual_contacts(slab, coords, symbols):
@@ -337,6 +337,8 @@ def _refine_result(run, options=None, *, cancel_event=None, log=None, calculator
                                                  settings.admission, events=relaxed["events"])
                         item["review"] = review
                         item["qualification"] = qualify_endpoint(relaxed, review, endpoint["endpoint_geometry_reason"])
+                        item["endpoint_classification"] = classify_endpoint(review, numerical_converged=relaxed["numerical_converged"],
+                            geometry_reason=endpoint["endpoint_geometry_reason"], events=relaxed["events"])
                         item["admitted"] = item["qualification"]["recommendable_endpoint"]
                         if item["admitted"]:
                             endpoints.append(endpoint)
