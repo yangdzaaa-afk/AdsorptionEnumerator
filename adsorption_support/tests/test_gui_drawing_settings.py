@@ -1,0 +1,120 @@
+"""Native sketching and configuration selection use the actual desktop flow."""
+from copy import deepcopy
+from types import SimpleNamespace
+import json
+import time
+
+import pytest
+
+from adsorption_support import gui
+from adsorption_support.desktop_settings import recommended_values, effective_text, DESKTOP_PRESET
+from adsorption_support.molecule_editor import MoleculeEditor
+from adsorption_support.tests import test_gui as base_gui
+from adsorption_support.workflow_controls import fields, from_values
+
+
+@pytest.fixture
+def ui_root(monkeypatch):
+    yield from base_gui.tk_root.__wrapped__(monkeypatch)
+
+
+def test_recommendation_is_explicit_preserves_input_and_model_references():
+    original = dict(gui.DEFAULTS, **fields({"models": [{"kind": "mace", "name": "existing", "path": "/local/model"}]}),
+                    distance_policy="legacy", poscar="/input/POSCAR", adsorbate="[NH]O")
+    before = deepcopy(original)
+    new = recommended_values(original)
+    assert original == before
+    assert new["poscar"] == original["poscar"] and new["adsorbate"] == original["adsorbate"]
+    assert new["distance_policy"] == "auto" and new["conformer_policy"] == "auto_ensemble"
+    assert new["workflow_preset"] == DESKTOP_PRESET
+    assert new["model_enabled"]
+    backend = from_values(new)
+    assert backend["models"][0]["path"] == "/local/model"
+    assert backend["model_evaluation_budget"] == 2000
+
+
+def test_effective_summary_does_not_claim_ml_when_backend_is_off():
+    text = effective_text({"backend_enabled": False, "model_enabled": True, "soap_enabled": True,
+                           "distance_policy": "旧版共价半径策略"}, "恢复上次保存配置")
+    assert "ML 关闭" in text and "SOAP 关闭" in text
+    assert "恢复上次保存配置" in text and "旧版" in text
+
+
+def test_advanced_parameters_round_trip_and_validate():
+    settings = fields(enabled=True)
+    settings.update(model_fmax="0.05", model_maxstep="0.08", model_energy_window="0.3")
+    backend = from_values(settings)
+    assert backend["relaxation"]["fmax"] == .05
+    assert backend["relaxation"]["maxstep"] == .08
+    assert backend["grouping"]["energy_window_eV"] == .3
+    restored = fields(backend, enabled=True)
+    assert restored["model_fmax"] == .05 and restored["model_energy_window"] == .3
+    settings["model_fmax"] = "nan"
+    with pytest.raises(ValueError):
+        from_values(settings)
+
+
+def wait(root, predicate):
+    deadline = time.monotonic() + 15
+    while not predicate() and time.monotonic() < deadline:
+        root.update()
+        time.sleep(.01)
+    assert predicate()
+
+
+def test_sketch_draw_edit_anchor_undo_validate_and_accept_3d(ui_root, tmp_path):
+    accepted = []
+    editor = MoleculeEditor(ui_root, tmp_path, accepted.append)
+    try:
+        ui_root.update()
+        editor.element.set("N")
+        editor.press(SimpleNamespace(x=220, y=180))
+        editor.element.set("O")
+        editor.move(SimpleNamespace(x=290, y=180))
+        editor.release(SimpleNamespace(x=290, y=180))
+        assert len(editor.drawing["atoms"]) == 2
+        assert len(editor.drawing["bonds"]) == 1
+        editor.tool.set("吸附锚点")
+        editor.press(SimpleNamespace(x=220, y=180))
+        assert editor.drawing["anchors"] == [0]
+        editor.undo()
+        assert editor.drawing["anchors"] == []
+        editor.redo()
+        assert editor.drawing["anchors"] == [0]
+        editor.check()
+        wait(ui_root, lambda: not editor.busy)
+        assert editor.checked_revision == editor.revision, editor.status.get()
+        assert "H 数 3" in editor.status.get()
+        editor.accept()
+        wait(ui_root, lambda: bool(accepted))
+        assert accepted[0]["anchors"] == [1]
+        assert accepted[0]["formula"] == "H3NO"
+        assert editor.closed
+    finally:
+        editor.close()
+
+
+def test_restored_config_is_visible_and_recommended_button_changes_only_on_request(ui_root, tmp_path):
+    settings = base_gui.settings.__wrapped__(tmp_path)
+    settings.update(distance_policy="legacy", backend_enabled=False)
+    app = gui.create_app(ui_root, lambda **kwargs: None, settings)
+    assert "旧版共价半径策略" in app.effective_settings.get()
+    assert "ML 关闭" in app.effective_settings.get()
+    app.use_recommended_settings()
+    assert app.values["distance_policy"].get() == gui.DISTANCE_POLICIES["auto"]
+    assert app.values["conformer_policy"].get() == "按柔性分配（保留参考）"
+    assert DESKTOP_PRESET in app.effective_settings.get()
+    assert app.values["poscar"].get() == settings["poscar"]
+
+
+def test_historical_backend_json_does_not_inherit_new_control_defaults(ui_root, tmp_path):
+    backend = {"relaxation": {"fmax": .04, "maxstep": .06}, "grouping": {"energy_window_eV": .25}}
+    settings = base_gui.settings.__wrapped__(tmp_path)
+    settings.update(backend_json=json.dumps(backend), backend_enabled=False)
+    app = gui.create_app(ui_root, lambda **kwargs: None, settings)
+    assert app.values["model_fmax"].get() == "0.04"
+    assert app.values["model_maxstep"].get() == "0.06"
+    assert app.values["model_energy_window"].get() == "0.25"
+    assert not app.values["backend_enabled"].get()
+    app._apply_settings({"backend_json": json.dumps({"relaxation": {"fmax": .08}}), "backend_enabled": False})
+    assert app.values["model_fmax"].get() == "0.08"

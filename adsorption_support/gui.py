@@ -523,8 +523,20 @@ class AdsorptionApp:
         from .workflow import recommended_backend
         new_default = defaults is None and not history.get("defaults")
         backend = settings.get("backend")
+        if backend is None and settings.get("backend_json"):
+            try:
+                backend = json.loads(settings["backend_json"])
+            except (TypeError, ValueError):
+                pass  # Existing validation reports malformed saved JSON.
         workflow_fields = fields(backend or (recommended_backend() if new_default else None), enabled=new_default or backend is not None)
         settings = {**workflow_fields, **settings}
+        if new_default:
+            from .desktop_settings import recommended_values
+            settings = recommended_values(settings)
+        self._configuration_origin = ("恢复上次保存配置" if defaults is None and history.get("defaults")
+                                      else "传入/复用配置" if defaults is not None else "当前推荐配置")
+        self.effective_settings = tk.StringVar(root, value="")
+        self.effective_settings_short = tk.StringVar(root, value="")
         self.values = {}
         for field, value in settings.items():
             if field in {"options", "site_types", "backend"}:
@@ -634,6 +646,7 @@ class AdsorptionApp:
             self.values[field].trace_add("write", self._search_choice_changed)
         self._update_controls()
         self._refresh_recent()
+        self._settings_changed()
         self._poll_id = root.after(100, self._poll)
         root.protocol("WM_DELETE_WINDOW", self.close)
         if self.resolver_callback is not None:
@@ -836,7 +849,7 @@ class AdsorptionApp:
         conformers = ttk.LabelFrame(frame, text="内部构象采样", padding=12)
         conformers.grid(row=1, column=0, sticky="nsew", padx=(0, 8), pady=(0, 12))
         conformers.columnconfigure(1, weight=1)
-        self._entry(conformers, 0, "conformers", "采样数", width=12)
+        self._entry(conformers, 0, "conformers", "构象请求数 / 自动模式上限", "自动模式按柔性分配，最多64；实际保留数量另行报告。", width=12)
         self._entry(conformers, 1, "conformer_rmsd", "构象全原子 RMSD / Å", width=12)
         self._entry(conformers, 2, "seed", "随机种子", width=12)
         energy = ttk.Checkbutton(conformers, text="按孤立分子能量窗剔除构象", variable=self.values["energy_prune"])
@@ -1433,7 +1446,7 @@ class AdsorptionApp:
                     sites = enumerate_periodic_sites(slab, config["site_types"], **keywords)
                 count = "尚未解析分子"
                 options = config["options"]
-                if molecule is not None and options["conformers"] <= 32 and not cancellation.is_set():
+                if molecule is not None and (options["conformers"] <= 32 or options["conformer_policy"] == "auto_ensemble") and not cancellation.is_set():
                     conformers, _info = build_conformers(
                         molecule, source.get("smiles"), count=options["conformers"], seed=config["seed"],
                         optimize=config["optimize"], rmsd_threshold=options["conformer_rmsd"],
@@ -1683,6 +1696,10 @@ class AdsorptionApp:
     def _settings_changed(self, *_args):
         from .guided_setup import refresh_input_context
         refresh_input_context(self)
+        from .desktop_settings import effective_text
+        if hasattr(self, "effective_settings"):
+            _set_text(self.effective_settings, effective_text(self._settings_snapshot(), self._configuration_origin))
+            _set_text(self.effective_settings_short, effective_text(self._settings_snapshot(), self._configuration_origin, compact=True))
         self._sync_input_selection()
         if hasattr(self, "start_button"):
             self._refresh_start_state()
@@ -1723,7 +1740,44 @@ class AdsorptionApp:
             _set_text(self.status, "分子输入已更换；已清除旧锚点及电子态覆盖，正在重新识别。")
         self._sync_input_selection()
 
-    def new_task(self):
+    def use_recommended_settings(self):
+        from .desktop_settings import DESKTOP_PRESET, recommended_values
+        self._apply_settings(recommended_values(self._settings_snapshot()))
+        self._configuration_origin = f"显式选择推荐配置 {DESKTOP_PRESET}"
+        self._settings_changed()
+        self.status.set("已应用当前推荐设置；保留输入和本地模型配置。生成前请核对实际流程与预算。")
+
+    def draw_molecule(self):
+        if not self._can_accept_drop():
+            return
+        try:
+            seed = int(self.values["seed"].get())
+            if not 0 <= seed <= 2147483647:
+                raise ValueError
+        except ValueError:
+            self.status.set("绘制前请将随机种子设置为 0–2147483647 的整数。")
+            return
+        existing = getattr(self, "_molecule_editor", None)
+        if existing is not None and not existing.closed:
+            existing.window.lift()
+            return
+        from .molecule_editor import MoleculeEditor
+        from .task_store import default_store_path
+        directory = default_store_path().parent / "drawn_molecules"
+        def accepted(value):
+            if self._closing or self._destroyed:
+                return
+            self.values["adsorbate"].set(value["path"])
+            # Input trace first clears previous atom identities, then apply
+            # the drawing's own order before newly added explicit H atoms.
+            self.values["molecular_charge"].set(str(value["charge"]))
+            self.values["anchors"].set(",".join(map(str, value["anchors"])) or "heavy")
+            self.status.set(f"已导入绘制分子 {value['formula']}；请核对三维结构和自旋多重度。")
+            self.preview_molecule_input()
+        self._molecule_editor = MoleculeEditor(self.root, directory, accepted,
+            source=self.values["adsorbate"].get(), seed=seed)
+
+    def new_task(self, recommended=True):
         self._save_browser_state()
         self._cancel_browser_save()
         self.result = None
@@ -1736,6 +1790,8 @@ class AdsorptionApp:
         self._apply_settings({**self._settings_snapshot(), "poscar": "", "adsorbate": "", "task_name": "",
                               "anchors": "heavy", "required_anchor_indices": (), "surface_region_indices": (),
                               "molecular_charge": None, "molecular_multiplicity": None})
+        if recommended:
+            self.use_recommended_settings()
         self.embedded_preview.clear("新建任务；请先导入表面与分子。")
         self._refresh_result_filters()
         self._show_page(0)
@@ -1753,6 +1809,9 @@ class AdsorptionApp:
             self._applying_settings = previous
         self._update_controls()
 
+        if hasattr(self, "effective_settings"):
+            self._settings_changed()
+
     def _apply_settings_values(self, values):
         values = {**values, **(values.get("options") or {})}
         values.pop("options", None)
@@ -1763,6 +1822,10 @@ class AdsorptionApp:
         if "backend" in values:
             from .workflow_controls import fields
             values = {**fields(values["backend"], enabled=values["backend"] is not None), **values}
+        elif values.get("backend_json"):
+            from .workflow_controls import fields
+            values = {**fields(json.loads(values["backend_json"]),
+                              enabled=values.get("backend_enabled", False)), **values}
         for key, value in values.items():
             if key in self.values:
                 if key in CHOICE_FIELDS:
@@ -1779,6 +1842,8 @@ class AdsorptionApp:
             self._toggle_experimental()
         if not self.result:
             self._settings_baseline = self._settings_snapshot()
+        if hasattr(self, "_configuration_origin"):
+            self._configuration_origin = "加载/复用设置（以实际参数为准）"
 
     def save_settings(self):
         path = filedialog.asksaveasfilename(parent=self.root, title="保存可复用设置", defaultextension=".json", filetypes=(("JSON", "*.json"),))
@@ -3527,6 +3592,9 @@ class AdsorptionApp:
             self._preview_after_id = None
         self.embedded_preview.close()
         self.input_preview.close()
+        editor = getattr(self, "_molecule_editor", None)
+        if editor is not None:
+            editor.close()
         self._close_reference_window(preserve_camera=False)
         self._identity_revision += 1
         if self._surface_after_id is not None:

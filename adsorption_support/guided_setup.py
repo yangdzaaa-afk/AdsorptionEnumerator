@@ -116,7 +116,9 @@ def build_preparation(app):
     more = ttk.Menubutton(actions, text="更多任务")
     more.pack(side="left")
     menu = tk.Menu(more, tearoff=False)
-    for label, callback in (("新建任务", app.new_task),
+    for label, callback in (("新建任务（当前推荐）", app.new_task),
+                            ("新建任务（沿用当前参数）", lambda: app.new_task(recommended=False)),
+                            ("使用当前推荐设置", app.use_recommended_settings),
                             ("沿用基底换分子", lambda: app.reuse_task("molecule")),
                             ("沿用分子换基底", lambda: app.reuse_task("surface")),
                             ("批量中间体…", app.open_queue),
@@ -131,10 +133,17 @@ def build_preparation(app):
     workflow_button = ttk.Button(actions, text="流程与预算…", command=workflow)
     workflow_button.pack(side="left", padx=6)
     app._editable.append(workflow_button)
-    from .workflow import STARTUP_NOTICE
-    _wrap(ttk.Label(header, text=STARTUP_NOTICE, wraplength=800, justify="left")).grid(
-        row=2, column=0, sticky="ew", pady=(7, 0))
     app.preparation_task_menu = menu
+    config = ttk.Frame(header)
+    config.grid(row=2, column=0, sticky="ew", pady=(5, 0))
+    config.columnconfigure(0, weight=1)
+    _wrap(ttk.Label(config, textvariable=app.effective_settings_short, wraplength=760,
+                    justify="left")).grid(row=0, column=0, sticky="ew")
+    from tkinter import messagebox
+    recommended = ttk.Button(config, text="实际配置…", command=lambda: messagebox.showinfo(
+        "本次实际配置", app.effective_settings.get(), parent=app.root))
+    recommended.grid(row=0, column=1, sticky="ne", padx=(8, 0))
+    app._editable.append(recommended)
 
     workspace = ttk.Frame(frame)
     workspace.grid(row=1, column=0, sticky="nsew")
@@ -169,6 +178,9 @@ def build_preparation(app):
     app.molecule_input_card = molecule
     molecule.grid(row=1, column=0, sticky="ew", pady=(0, 10))
     _input_field(app, molecule, "adsorbate", "名称、SMILES、CAS 或分子文件", ("选文件…", app._browse_molecule))
+    draw = ttk.Button(molecule, text="绘制…", command=app.draw_molecule)
+    draw.grid(row=1, column=2, sticky="e", padx=(5, 0))
+    app._editable.append(draw)
     identity = getattr(app, "input_identity", app.identity_text)
     _wrap(ttk.Label(molecule, textvariable=identity, wraplength=260, justify="left")).grid(row=2, column=0, columnspan=2, sticky="ew", pady=(7, 0))
     app.co_choices = ttk.Frame(molecule)
@@ -209,7 +221,7 @@ def build_preparation(app):
     change_output.grid(row=1, column=1, padx=(5, 0))
     app._editable.append(change_output)
 
-    preview = ttk.LabelFrame(workspace, text="当前结构", padding=8)
+    preview = ttk.LabelFrame(workspace, text="当前结构 · VESTA 风格", padding=8)
     preview.grid(row=0, column=1, sticky="nsew")
     preview.columnconfigure(0, weight=1)
     preview.rowconfigure(2, weight=1)

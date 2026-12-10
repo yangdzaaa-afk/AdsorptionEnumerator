@@ -188,7 +188,7 @@ def cli_argv(settings, *, script=None, python=None):
         ("surface_side", {"上表面": "top", "下表面": "bottom", "双面": "both"}),
         ("geometry_mode", {"自动检查真空表面": "slab", "手动指定表面模式（记录判断依据）": "manual"}),
         ("chemistry_policy", {"CHON 完整分子化学分析": "chon", "保留全部几何假设": "geometry"}),
-        ("conformer_policy", {"兼容原参考策略": "legacy", "仅参考结构": "reference_only", "参考结构＋构象集合": "reference_ensemble", "重新生成构象集合": "resample"}),
+        ("conformer_policy", {"兼容原参考策略": "legacy", "按柔性分配（保留参考）": "auto_ensemble", "仅参考结构": "reference_only", "参考结构＋构象集合": "reference_ensemble", "重新生成构象集合": "resample"}),
         ("surface_region_rule", {"至少一个中心在选区内": "any", "全部中心都在选区内": "all"}),
     ):
         if field in values:

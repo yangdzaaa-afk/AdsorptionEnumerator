@@ -267,6 +267,12 @@ def generate_periodic(poscar, adsorbate, output, *, sampling, site_types, repeat
         prune_energy=sampling.energy_prune, reference_policy=sampling.conformer_policy)
     molecule = conformers[0]
     symbols = [site.specie.symbol for site in molecule]
+    allocation = conformer_info.get("budget_allocation")
+    if allocation:
+        say(f"内部构象预算：上限 {allocation['cap']}，按柔性分配 {allocation['allocated']}；"
+            f"可旋转键 {allocation['rotatable_bonds']}，柔性环 {allocation['flexible_rings']}。")
+    elif len(conformers) == 1 and sampling.conformers > 1 and conformer_info.get("reference_geometry_preserved"):
+        say("本次参考策略只保留输入结构 1 个；若需扩展，请选择参考结构＋构象集合或按柔性分配。")
     say(f"保留 {len(conformers)} 个内部构象；开始识别周期位点及局部接近方向。")
     report_stage("识别位点")
     try:

@@ -241,6 +241,19 @@ def _reference_ensemble(reference, metadata, count, *, seed, optimize, rmsd_thre
     return output, metadata
 
 
+def conformer_allocation(graph, cap):
+    """A bounded sampling heuristic, not a claim of conformational coverage."""
+    from rdkit.Chem import rdMolDescriptors
+    heavy = Chem.RemoveHs(graph)
+    rotors = rdMolDescriptors.CalcNumRotatableBonds(heavy)
+    flexible_rings = sum(len(ring) >= 5 and not all(heavy.GetAtomWithIdx(i).GetIsAromatic() for i in ring)
+                         for ring in heavy.GetRingInfo().AtomRings())
+    target = 1 if not rotors and not flexible_rings else min(64, max(12, rotors * 8 + flexible_rings * 12))
+    return {"version": "flexibility-budget-1", "cap": cap, "allocated": min(cap, target),
+            "rotatable_bonds": rotors, "flexible_rings": flexible_rings,
+            "coverage_claim": "unmeasured", "reason": "bounded graph-flexibility heuristic"}
+
+
 def build_conformers(
     molecule: Molecule,
     smiles: str | None,
@@ -273,7 +286,7 @@ def build_conformers(
     """
     if not isinstance(count, int) or isinstance(count, bool) or count < 1:
         raise ValueError("count must be a positive integer")
-    if not isinstance(reference_policy, str) or reference_policy not in {"legacy", "reference_only", "reference_ensemble", "resample"}:
+    if not isinstance(reference_policy, str) or reference_policy not in {"legacy", "auto_ensemble", "reference_only", "reference_ensemble", "resample"}:
         raise ValueError("unknown conformer reference policy")
     if reference_policy != "legacy":
         preserve_reference = reference_policy != "resample"
@@ -353,6 +366,20 @@ def build_conformers(
                 molecule, metadata, f"bond inference failed: {type(error).__name__}: {error}"
             )
 
+    if reference_policy == "auto_ensemble":
+        allocation = conformer_allocation(graph, count)
+        count = allocation["allocated"]
+        metadata["budget_allocation"] = allocation
+        # Preserve chemistry-specific intermediates without forcing an
+        # unqualified isolated-molecule force field onto them.
+        state = molecule.properties.get("electronic_state", {})
+        unsafe = (any(atom.GetNumRadicalElectrons() or atom.GetFormalCharge() for atom in graph.GetAtoms())
+                  or state.get("spin_multiplicity") not in (None, 1)
+                  or state.get("molecular_charge") not in (None, 0))
+        if unsafe and optimize:
+            optimize = False
+            metadata["optimization_skip_reason"] = "charged_or_open_shell_force_field_unqualified"
+        reference_policy = "reference_ensemble"
     recognized_reference = None
     if preserve_reference and smiles and not reference_marker:
         recognized_reference = _recognized_reference(molecule, graph)

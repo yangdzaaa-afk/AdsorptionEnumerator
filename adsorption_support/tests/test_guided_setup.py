@@ -80,6 +80,8 @@ def app(monkeypatch):
                             input_identity=Variable(value="CO₂ · 3 atoms"),
                             surface_check_text=Variable(value="Pending surface check"),
                             file_drop_text=Variable(value="Drop a file"),
+                            effective_settings=Variable(value="Actual settings"),
+                            effective_settings_short=Variable(value="Actual settings"),
                             _component_options=[], _component_path="")
     for name in ("open_existing", "run_example", "new_task", "reuse_task", "open_queue",
                  "save_settings", "load_settings", "_browse_poscar", "_browse_molecule",
@@ -87,7 +89,8 @@ def app(monkeypatch):
                  "_input_atom_picked", "_preview_error", "undo_input_pick", "clear_input_pick",
                  "return_to_generation_setting", "_browse_output", "open_recent",
                  "show_setting_changes", "copy_cli", "show_generation_summary",
-                 "start_small_trial", "restore_full_settings", "show_surface_diagnostics"):
+                 "start_small_trial", "restore_full_settings", "show_surface_diagnostics",
+                 "use_recommended_settings", "draw_molecule"):
         setattr(value, name, Mock())
 
     def entry(parent, _row, field, _label, _hint="", **_kwargs):

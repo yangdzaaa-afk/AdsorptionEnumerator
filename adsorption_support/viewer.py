@@ -15,19 +15,11 @@ import sys
 import numpy as np
 
 from vtkmodules.vtkCommonColor import vtkNamedColors
-from vtkmodules.vtkCommonCore import vtkPoints
-from vtkmodules.vtkCommonDataModel import vtkPolyData
-from vtkmodules.vtkFiltersCore import vtkTubeFilter
-from vtkmodules.vtkFiltersSources import vtkLineSource, vtkSphereSource
+from vtkmodules.vtkFiltersSources import vtkSphereSource
 from vtkmodules.vtkIOImage import vtkPNGWriter
 from vtkmodules.util.numpy_support import numpy_to_vtk, vtk_to_numpy
 from vtkmodules.vtkRenderingCore import (
-    vtkActor,
     vtkBillboardTextActor3D,
-    vtkGlyph3DMapper,
-    vtkLight,
-    vtkPolyDataMapper,
-    vtkRenderer,
     vtkRenderWindow,
     vtkWindowToImageFilter,
 )
@@ -125,29 +117,14 @@ class MolecularRenderer:
         self.window = render_window if render_window is not None else vtkRenderWindow()
         self.window.SetMultiSamples(0 if profile == "remote" else 8)
         self.window.SetAlphaBitPlanes(1)
-        self.renderer = vtkRenderer()
-        self.renderer.SetBackground(0.965, 0.975, 0.985)
-        self.renderer.SetBackground2(1.0, 1.0, 1.0)
-        self.renderer.GradientBackgroundOn()
-        self.renderer.SetUseSSAO(profile != "remote")
-        self.renderer.SetSSAORadius(0.3)
-        self.renderer.SetSSAOBias(0.02)
-        self.renderer.SetSSAOBlur(True)
-        self.renderer.SetUseDepthPeeling(profile != "remote")
-        self.window.AddRenderer(self.renderer)
-        self.renderer.AutomaticLightCreationOff()
-        for position, intensity in (((1, -1, 2), 0.9), ((-1, -0.4, 0.8), 0.5)):
-            light = vtkLight()
-            light.SetLightTypeToCameraLight()
-            light.SetPosition(*position)
-            light.SetFocalPoint(0, 0, 0)
-            light.SetIntensity(intensity)
-            self.renderer.AddLight(light)
+        from .workbench_primitives import Scene
+        self.workbench = Scene(self.window)
+        self.renderer = self.workbench.renderer
         self.mode = "ball_stick"
-        self.all_substrate = False
-        self.show_cell = False
+        self.all_substrate = True
+        self.show_cell = True
         self.show_contacts = False
-        self.show_labels = True
+        self.show_labels = False
         self.max_labels = 80
         self.label_indices = []
         self.atom_actor = None
@@ -169,34 +146,21 @@ class MolecularRenderer:
         self.focus("whole")
 
     def _tube(self, start, end, radius, color, opacity=1.0):
-        source = vtkLineSource()
-        source.SetPoint1(*start)
-        source.SetPoint2(*end)
-        tube = vtkTubeFilter()
-        tube.SetInputConnection(source.GetOutputPort())
-        tube.SetRadius(radius)
-        tube.SetNumberOfSides(12 if self.profile == "remote" else 24)
-        tube.CappingOn()
-        mapper = vtkPolyDataMapper()
-        mapper.SetInputConnection(tube.GetOutputPort())
-        actor = vtkActor()
-        actor.SetMapper(mapper)
-        prop = actor.GetProperty()
-        prop.SetColor(*color)
-        prop.SetOpacity(opacity)
-        prop.SetAmbient(0.22)
-        prop.SetDiffuse(0.72)
-        prop.SetSpecular(0.28)
-        prop.SetSpecularPower(35)
-        self.renderer.AddActor(actor)
-        return actor
+        # Batch equal materials through the exact Workbench tube pipeline.
+        key = (radius, tuple(color), opacity)
+        self._line_batches.setdefault(key, []).extend((start, end))
+
+    def _flush_lines(self):
+        for (radius, color, opacity), points in self._line_batches.items():
+            actor = self.workbench.lines(np.asarray(points),
+                np.arange(len(points)).reshape(-1, 2), color, radius)
+            actor.GetProperty().SetOpacity(opacity)
+        self._line_batches.clear()
 
     def _atom_radius(self, index):
         if self.mode == "space_filling":
             return float(self.radii[index]) * 1.55
-        return max(0.17, float(self.radii[index]) * (
-            0.48 if index in self.adsorbate else 0.40
-        ))
+        return max(0.25, float(self.radii[index]) * 0.45)
 
     def _spheres(self):
         indices = self.visible_indices
@@ -204,18 +168,15 @@ class MolecularRenderer:
                              "coordinate": self.coords[index].tolist()} for index in indices]
         self.glyph_atoms.extend(self.image_spheres)
         glyph_indices = [item["index"] for item in self.glyph_atoms]
-        points = vtkPoints()
-        points.SetData(numpy_to_vtk(np.array([item["coordinate"] for item in self.glyph_atoms]), deep=True))
-        data = vtkPolyData()
-        data.SetPoints(points)
-        radii = numpy_to_vtk(np.array([self._atom_radius(i) for i in glyph_indices]), deep=True)
-        radii.SetName("atom_radius")
-        colors = numpy_to_vtk(
-            np.array([np.array(self.colors[i]) * 255 for i in glyph_indices], dtype=np.uint8),
-            deep=True,
-        )
+        actor = self.workbench.glyph(
+            np.array([item["coordinate"] for item in self.glyph_atoms]),
+            np.array([self._atom_radius(i) for i in glyph_indices]),
+            np.array([np.array(self.colors[i]) * 255 for i in glyph_indices], dtype=np.uint8))
+        mapper = actor.GetMapper()
+        data = mapper.GetInput()
+        colors = data.GetPointData().GetArray("colors").NewInstance()
+        colors.DeepCopy(data.GetPointData().GetArray("colors"))
         colors.SetName("atom_color")
-        data.GetPointData().AddArray(radii)
         data.GetPointData().AddArray(colors)
         identities = numpy_to_vtk(np.array(glyph_indices, dtype=np.int64), deep=True)
         identities.SetName("poscar_atom_index_zero_based")
@@ -223,25 +184,8 @@ class MolecularRenderer:
         images = numpy_to_vtk(np.array([item["image"] for item in self.glyph_atoms], dtype=np.int32), deep=True)
         images.SetName("periodic_image")
         data.GetPointData().AddArray(images)
-        mapper = vtkGlyph3DMapper()
-        mapper.SetInputData(data)
-        mapper.SetSourceConnection(self.sphere_source.GetOutputPort())
-        mapper.SetScaleArray("atom_radius")
-        mapper.SetScaleFactor(1.0)
-        mapper.SetScaleModeToScaleByMagnitude()
-        mapper.SetScalarModeToUsePointFieldData()
-        mapper.SelectColorArray("atom_color")
-        mapper.SetColorModeToDirectScalars()
-        mapper.OrientOff()
-        actor = vtkActor()
-        actor.SetMapper(mapper)
-        prop = actor.GetProperty()
-        prop.SetAmbient(0.20)
-        prop.SetDiffuse(0.72)
-        prop.SetSpecular(0.45)
-        prop.SetSpecularPower(45)
-        prop.SetInterpolationToPhong()
-        self.renderer.AddActor(actor)
+        # Retain the source sphere so interactive quality changes are cheap.
+        self.sphere_source = mapper.GetInputConnection(1, 0).GetProducer()
         self.atom_actor = actor
         self.draw_radii = {index: self._atom_radius(index) for index in indices}
         anchor_order = sorted(self.anchors & self.adsorbate)
@@ -299,6 +243,7 @@ class MolecularRenderer:
 
     def rebuild(self):
         self.renderer.RemoveAllViewProps()
+        self._line_batches = {}
         images = {}
         for contact_index, contact in enumerate(self.scene.get("contacts", [])):
             image = tuple(int(value) for value in contact.get("image", (0, 0, 0)))
@@ -350,8 +295,9 @@ class MolecularRenderer:
                 for dimension in range(3):
                     second = first ^ (1 << dimension)
                     if second > first:
-                        self._tube(vertices[first], vertices[second], 0.045,
-                                   (0.34, 0.42, 0.50), 1.0)
+                        self._tube(vertices[first], vertices[second], None,
+                                   (0.52, 0.56, 0.63), 1.0)
+        self._flush_lines()
         self.renderer.ResetCameraClippingRange()
 
     def set_interaction_quality(self, enabled):
@@ -365,7 +311,6 @@ class MolecularRenderer:
         else:
             self.sphere_source.SetThetaResolution(16 if enabled else 32)
             self.sphere_source.SetPhiResolution(12 if enabled else 24)
-        self.renderer.SetUseSSAO(not enabled and self.profile != "remote")
 
     def focus(self, target="adsorbate", view="isometric"):
         indices = sorted(self.adsorbate) if target == "adsorbate" and self.adsorbate else self.visible_indices

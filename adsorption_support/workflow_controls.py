@@ -17,6 +17,9 @@ def fields(backend=None, *, enabled=False):
             "model_evaluation_budget": backend["model_evaluation_budget"],
             "selection_budget": backend["selection_budget"], "relaxation_budget": backend["relaxation_budget"],
             "model_max_steps": backend["relaxation"].get("max_steps", 50),
+            "model_fmax": backend["relaxation"].get("fmax", .1),
+            "model_maxstep": backend["relaxation"].get("maxstep", .1),
+            "model_energy_window": backend["grouping"]["energy_window_eV"],
             "model_identity_guard": backend["relaxation"].get("identity_guard", False),
             "adaptive_rounds": backend["adaptive_rounds"], "workflow_preset": PRESET_VERSION if enabled else None,
             "joint_torsions": False, "experimental_multidentate": False, "torsion_max_evaluations": 80,
@@ -50,6 +53,11 @@ def from_values(values):
     for key in ("selection_budget", "relaxation_budget", "adaptive_rounds"):
         backend[key] = int(values.get(key, backend[key]))
     backend["relaxation"]["max_steps"] = int(values.get("model_max_steps", 50))
+    for field, key in (("model_fmax", "fmax"), ("model_maxstep", "maxstep")):
+        if field in values:
+            backend["relaxation"][key] = float(values[field])
+    if "model_energy_window" in values:
+        backend["grouping"]["energy_window_eV"] = float(values["model_energy_window"])
     if "model_identity_guard" in values:
         backend["relaxation"]["identity_guard"] = values["model_identity_guard"]
     options = BackendOptions.from_dict(backend)
@@ -178,5 +186,11 @@ def build(app, parent, row):
     app._entry(box, 20, "fit_evaluation_budget", "内部拟合残差调用上限（空白不限）", width=10)
     ttk.Label(box, text="全部有效构型：核验来源后全部输出，跳过模型及 SOAP；自定义数量使用上方推荐上限。",
               wraplength=650).grid(row=21, column=0, columnspan=2, sticky="w", pady=3)
+    for row, key, title, note in (
+        (23, "model_fmax", "预优化力阈值 / eV·Å⁻¹", "仅判定模型数值收敛，分子身份与几何审核单独记录。"),
+        (24, "model_maxstep", "预优化最大单步 / Å", "有限预优化的步长上限，不是合理键长。"),
+        (25, "model_energy_window", "搜索推荐相对低能窗 / eV", "仅用于搜索选样；不删除原始库，训练用途不按此窗口淘汰。")):
+        app._entry(box, row, key, title, note, width=10)
+        app._search_workflow_widgets.append(app._entries[key])
     app.values["research_goal"].trace_add("write", lambda *_args: app._update_controls())
     return box

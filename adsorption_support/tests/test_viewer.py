@@ -112,13 +112,13 @@ def test_cell_has_twelve_opaque_continuous_edges_and_fits_whole_view():
         drawing.show_cell = True
         drawing.rebuild()
         edges = [actor for actor in drawing.renderer.GetActors()
-                 if np.allclose(actor.GetProperty().GetColor(), (.34, .42, .50))]
-        assert len(edges) == 12
+                 if np.allclose(actor.GetProperty().GetColor(), (.52, .56, .63))]
+        assert len(edges) == 1  # Workbench batches all 12 solid cell edges.
         assert all(actor.GetProperty().GetOpacity() == 1 for actor in edges)
         for actor in edges:
-            tube = actor.GetMapper().GetInputConnection(0, 0).GetProducer()
-            assert tube.GetRadius() >= .04
-            assert tube.GetInputConnection(0, 0).GetProducer().IsA("vtkLineSource")
+            data = actor.GetMapper().GetInput()
+            assert data.GetNumberOfLines() == 12
+            assert actor.GetProperty().GetLineWidth() >= 1
         drawing.focus("whole")
         # The atom coordinates stop at z=6, but the complete cell reaches 16.
         assert drawing.renderer.GetActiveCamera().GetFocalPoint()[2] == 8
@@ -140,7 +140,8 @@ def test_cell_has_twelve_opaque_continuous_edges_and_fits_whole_view():
 
 def test_renderer_defaults_separate_molecular_bonds_and_surface_contacts():
     drawing = MolecularRenderer(simple_scene())
-    assert len(drawing.visible_indices) == 5
+    assert len(drawing.visible_indices) == 6
+    assert drawing.show_cell and not drawing.show_labels
     assert drawing.atom_actor.GetMapper().GetClassName() == "vtkOpenGLGlyph3DMapper"
     assert drawing.bond_actor_count == 8  # two doubles, each split by element colour
     assert drawing.contact_actor_count == 0
@@ -151,7 +152,7 @@ def test_renderer_defaults_separate_molecular_bonds_and_surface_contacts():
     drawing.mode = "space_filling"
     drawing.rebuild()
     assert drawing.bond_actor_count == 0
-    assert len(drawing.visible_indices) == 5
+    assert len(drawing.visible_indices) == 6
     drawing.window.Finalize()
 
 
@@ -162,6 +163,8 @@ def test_periodic_endpoint_has_real_sphere_glyph_identity_and_pick():
                           "j_coords": [6, 0, 4], "distance": 2.0}]
     drawing = MolecularRenderer(scene)
     try:
+        drawing.show_labels = True
+        drawing.rebuild()
         drawing.window.SetOffScreenRendering(True)
         drawing.window.SetSize(800, 600)
         drawing.focus("whole", "side")
@@ -309,7 +312,7 @@ def exercise():
     window.vtk_widget.interacting = False
     window.vtk_widget.refresh()
     assert window.drawing.sphere_source.GetThetaResolution() == 32
-    assert window.drawing.renderer.GetUseSSAO()
+    assert not window.drawing.renderer.GetUseSSAO()  # Workbench's white native style.
     assert window.grab().save(sys.argv[1])
     window.close()
     assert not window.vtk_widget.render_timer.isActive()

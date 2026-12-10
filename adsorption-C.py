@@ -650,7 +650,7 @@ def parser() -> argparse.ArgumentParser:
     p.add_argument("--joint-torsions", action="store_true", help="联合拟合可转单键与多锚点接触距离")
     p.add_argument("--experimental-multidentate", action="store_true", help="显式启用三锚点实验通道，含2+1分配")
     p.add_argument("--torsion-max-evaluations", type=int, default=80)
-    p.add_argument("--conformer-policy", choices=("legacy", "reference_only", "reference_ensemble", "resample"), default="legacy")
+    p.add_argument("--conformer-policy", choices=("legacy", "auto_ensemble", "reference_only", "reference_ensemble", "resample"), default="legacy")
     p.add_argument("--terminal-hydrogen-rotations", type=int, choices=(0, 2, 3, 4, 6), default=0,
                    help="表面放置后采样末端显式氢朝向；与全局姿态共用起点预算")
     p.add_argument("--chemical-exploration-fraction", type=float, default=0., help="adaptive 中弱接触软规则探索的起点份额上限（0–0.25）")

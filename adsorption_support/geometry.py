@@ -12,7 +12,7 @@ from pymatgen.symmetry.analyzer import SpacegroupAnalyzer
 from scipy.optimize import linear_sum_assignment
 from .contact_distances import resolve_distance_policy
 
-CONFORMER_POLICIES = {"legacy": "兼容原参考策略", "reference_only": "仅参考结构",
+CONFORMER_POLICIES = {"legacy": "兼容原参考策略", "auto_ensemble": "按柔性分配（保留参考）", "reference_only": "仅参考结构",
                       "reference_ensemble": "参考结构＋构象集合", "resample": "重新生成构象集合"}
 
 SEARCH_STRATEGIES = {"stratified": "稳定分层采样", "adaptive": "渐进自适应采样（实验）"}
@@ -128,8 +128,8 @@ class SamplingOptions:
             raise ValueError("chemical_exploration_fraction 必须为 0–0.25 的比例。")
         if fraction and result.search_strategy != "adaptive":
             raise ValueError("有限化学规则探索需要 search_strategy=adaptive。")
-        if result.conformer_policy not in {"legacy", "reference_only", "reference_ensemble", "resample"}:
-            raise ValueError("conformer_policy 必须为 legacy / reference_only / reference_ensemble / resample。")
+        if result.conformer_policy not in CONFORMER_POLICIES:
+            raise ValueError("conformer_policy 必须为有效的参考构象策略。")
         if (isinstance(result.terminal_hydrogen_rotations, bool) or not isinstance(result.terminal_hydrogen_rotations, int)
                 or result.terminal_hydrogen_rotations not in {0, 2, 3, 4, 6}):
             raise ValueError("terminal_hydrogen_rotations 必须为 0、2、3、4 或 6。")
