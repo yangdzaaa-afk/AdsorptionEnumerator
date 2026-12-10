@@ -266,8 +266,8 @@ def analyze_substrate(path, *, directory, parameters=None, repeat=(1, 1, 1), mod
             validate_catalog(payload, slab)
             if payload["parameters"] != json_value(parameters):
                 raise ValueError("缓存参数已变化。")
-            if any(faces.get("status") == "failed" or any(
-                isinstance(entry, dict) and entry.get("status") == "failed" for entry in faces.values())
+            if any(faces.get("status") in {"failed", "dependency_missing"} or any(
+                isinstance(entry, dict) and entry.get("status") in {"failed", "dependency_missing"} for entry in faces.values())
                    for faces in payload["diagnostics"].get("backends", {}).values()):
                 raise ValueError("上次部分来源失败，重新检查当前可用来源。")
             cached = True

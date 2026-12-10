@@ -291,8 +291,8 @@ class SitePanel:
                                 f"严格组 {payload['summary']['symmetry_groups']}；近似组 {payload['summary'].get('approximate_groups', len(self.rows))}。"
                                 "完整空间覆盖率未测量；三维最多显示 2000 点，列表保留全部。")
                 failures = [name for name, faces in payload["diagnostics"].get("backends", {}).items()
-                            if faces.get("status") == "failed" or any(
-                                isinstance(entry, dict) and entry.get("status") == "failed" for entry in faces.values())]
+                            if faces.get("status") in {"failed", "dependency_missing"} or any(
+                                isinstance(entry, dict) and entry.get("status") in {"failed", "dependency_missing"} for entry in faces.values())]
                 if failures:
                     self.status.set(self.status.get() + " 未完成来源：" + "、".join(failures))
                 self.library.set("位点库：" + result["path"])

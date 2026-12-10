@@ -238,3 +238,22 @@ def test_disallowed_symmetric_seed_cannot_suppress_the_selected_combination(monk
     assert len(poses) == 1
     assert all(c["surface_index"] == 1 for c in poses[0]["contacts"])
     assert options._prefit_registry["work"]["proposed"] == 1
+
+
+def test_dependency_missing_catalog_retries_when_native_dependency_recovers(tmp_path, monkeypatch):
+    from ase.build import fcc111
+    from ase.io import write
+    from adsorption_support import site_catalog
+    path = tmp_path/"POSCAR"
+    write(path, fcc111("Cu", size=(2, 2, 3), vacuum=10.), format="vasp")
+    parameters = site_catalog.site_parameters(backends=("pymatgen", "voronoi"))
+    native = site_backends.enumerate_periodic_sites
+    def fail(*args, **kwargs):
+        raise RuntimeError("temporary native dependency failure")
+    monkeypatch.setattr(site_backends, "enumerate_periodic_sites", fail)
+    first = site_catalog.analyze_substrate(path, directory=tmp_path/"cache", parameters=parameters)
+    assert first["catalog"]["diagnostics"]["backends"]["voronoi"]["top"]["status"] == "dependency_missing"
+    monkeypatch.setattr(site_backends, "enumerate_periodic_sites", native)
+    second = site_catalog.analyze_substrate(path, directory=tmp_path/"cache", parameters=parameters)
+    assert not second["cache_hit"]
+    assert second["catalog"]["diagnostics"]["backends"]["voronoi"]["top"]["status"] == "completed"
