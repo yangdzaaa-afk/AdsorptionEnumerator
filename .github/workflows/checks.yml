@@ -36,7 +36,7 @@ jobs:
       - run: python tools/verify.py headless
 
   linux-desktop:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 15
     env:
       LIBGL_ALWAYS_SOFTWARE: '1'
