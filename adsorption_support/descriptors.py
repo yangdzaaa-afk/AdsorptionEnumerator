@@ -127,7 +127,7 @@ def interface_features(slab, molecule_symbols, candidates, *, r_cut=5., n_max=6,
         features.append({"vectors": vectors, "labels": labels})
     return features, {"version": DESCRIPTOR_VERSION, "implementation": "DScribe.SOAP",
                       "r_cut": r_cut, "n_max": n_max, "l_max": l_max, "sigma": sigma,
-                      "species": elements, "periodic_axes": [True, True, False],
+                      "species": elements, "periodic_axes": list(boundary_conditions(slab)["geometry_search_pbc"]),
                       "centers": "all_adsorbate_atoms;actual_substrate_neighbours;independent_of_contact_labels",
                       "comparison": "species_and_role_constrained_assignment",
                       "strict_equivalence": False}

@@ -21,7 +21,7 @@ from .descriptors import FeatureStore, contact_class, interface_features, select
 from .energy import compare_model_rankings, pre_relax, constraint_text
 from .endpoint_review import review_endpoint, qualify_endpoint, classify_endpoint
 from .equivalence import ContactEquivalence
-from .geometry import SamplingOptions, _radii
+from .geometry import SamplingOptions, _radii, GeometryLattice
 from .models import LocalModelCalculator
 from .poscar_writer import CandidatePoscarWriter
 from .result_labels import label as status_text
@@ -38,9 +38,10 @@ def _actual_contacts(slab, coords, symbols):
     radii = _radii(symbols)
     surface_radii = _radii([s.specie.symbol for s in slab])
     contacts = []
+    lattice = GeometryLattice(slab.lattice.matrix, pbc=slab.lattice.pbc)
     for i, point in enumerate(coords):
         limit = float(1.25 * (radii[i] + surface_radii.max()))
-        for _, distance, j, image in slab.lattice.get_points_in_sphere(slab.frac_coords, point, limit):
+        for _, distance, j, image in lattice.get_points_in_sphere(slab.frac_coords, point, limit):
             if distance < 1.25 * (radii[i] + surface_radii[j]):
                 contacts.append({"molecule_index": i, "surface_index": int(j),
                                  "image": [int(x) for x in image], "distance": float(distance),
@@ -48,7 +49,7 @@ def _actual_contacts(slab, coords, symbols):
     return sorted(contacts, key=lambda edge: (edge["molecule_index"], edge["surface_index"], edge["image"]))
 
 
-def _endpoint(row, slab, symbols, positions):
+def _endpoint(row, slab, symbols, positions, sampling):
     result = deepcopy(row)
     result["coords"] = np.asarray(positions[len(slab):]).tolist()
     result["slab_coords"] = np.asarray(positions[:len(slab)]).tolist()
@@ -63,14 +64,22 @@ def _endpoint(row, slab, symbols, positions):
     centers = {(edge["surface_index"], tuple(edge["image"])) for edge in contacts}
     result["initial_binding_mode"] = result.get("initial_binding_mode", result.get("binding_mode"))
     result["binding_mode"] = f"actual_{len(anchors)}_anchors_{len(centers)}_centers"
-    # Re-use geometric guards, but do not turn the inferred actual contacts
-    # into claims about chemical bonds or preserve old target intervals.
-    screening_contacts = [{**edge, "interval": [0., 100.]} for edge in contacts]
-    reason, flags, metrics = ContactScreen(surface, SamplingOptions()).evaluate(result["coords"], symbols, screening_contacts)
+    # Only original targets receive the same exemption as at generation.
+    # New neighbors remain observations, never automatic collision exemptions.
+    reason, flags, metrics = ContactScreen(surface, sampling).evaluate(
+        result["coords"], symbols, result["initial_expected_contacts"])
     result.update(endpoint_geometry_reason=reason, endpoint_flags=flags,
                   endpoint_metrics=metrics, actual_contact_basis="1.25_covalent_radius_sum; geometric_only")
-    from .contact_quality import target_metrics
-    metrics.update(target_metrics(surface, result["coords"], result["initial_expected_contacts"]))
+    if sampling.geometry_mode == "particle":
+        from pymatgen.core import Lattice
+        periodic = Structure(Lattice(surface.lattice.matrix), surface.species, surface.cart_coords,
+                             coords_are_cartesian=True, site_properties=surface.site_properties)
+        export_reason, export_flags, _ = ContactScreen(periodic, sampling).evaluate(
+            result["coords"], symbols, result["initial_expected_contacts"])
+        result["endpoint_export_reason"] = export_reason
+        if export_reason is not None:
+            result["endpoint_geometry_reason"] = reason or "particle_export_periodic_overlap"
+            result["endpoint_flags"] = sorted(set(flags+export_flags+["particle_export_periodic_overlap"]))
     return result
 
 
@@ -145,6 +154,7 @@ def _refine_result(run, options=None, *, cancel_event=None, log=None, calculator
     run = Path(run).expanduser().resolve()
     metadata_path = run / "metadata.json"
     metadata = json.loads(metadata_path.read_text(encoding="utf-8"))
+    sampling = SamplingOptions.from_dict(metadata["sampling"])
     stamp = datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S_%f")
     directory = run / f"refinement_{stamp}"
     directory.mkdir(exist_ok=False)
@@ -226,6 +236,8 @@ def _refine_result(run, options=None, *, cancel_event=None, log=None, calculator
         substrate_ids = [i - 1 for i in metadata["substrate_poscar_indices"]]
         adsorbate_ids = [i - 1 for i in metadata["adsorbate_poscar_indices"]]
         slab = Structure.from_sites([structure[i] for i in substrate_ids], to_unit_cell=False)
+        from .surface_input import apply_geometry_mode
+        slab = apply_geometry_mode(slab, sampling.geometry_mode)
         symbols = [str(structure[i].specie) for i in adsorbate_ids]
         molecule = Molecule(symbols, candidates[0]["coords"])
         if metadata.get("molecular_graph_molblock"):
@@ -323,7 +335,7 @@ def _refine_result(run, options=None, *, cancel_event=None, log=None, calculator
                         f"最大力={item['final_max_force_eV_per_angstrom']} eV/Å；累计力计算 {getattr(calculator, 'calls', '未记录')} 次。")
                     record["candidates"].append(item)
                     if relaxed["trajectory"] and relaxed["status"] not in {"failed", "cancelled"}:
-                        endpoint = _endpoint(initial, slab, symbols, relaxed["positions"])
+                        endpoint = _endpoint(initial, slab, symbols, relaxed["positions"], sampling)
                         endpoint.update(state="pre_relaxed", numerical_converged=relaxed["numerical_converged"])
                         item["geometry_reason"] = endpoint["endpoint_geometry_reason"]
                         item["actual_contacts"] = endpoint["expected_contacts"]
@@ -362,7 +374,7 @@ def _refine_result(run, options=None, *, cancel_event=None, log=None, calculator
                             child = mutate_candidate(parent, _graph(molecule), random, next_id, round_index)
                             next_id += 1
                             positions = np.vstack((child.get("slab_coords", slab.cart_coords), child["coords"]))
-                            validated = _endpoint(child, slab, symbols, positions)
+                            validated = _endpoint(child, slab, symbols, positions, sampling)
                             if validated["endpoint_geometry_reason"] is not None:
                                 rejected += 1
                                 continue

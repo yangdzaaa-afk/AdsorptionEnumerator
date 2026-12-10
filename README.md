@@ -157,4 +157,6 @@ start_windows.bat            Windows 启动入口
 - [多源位点、模型预弛豫与 SOAP 联合方案调研](docs/INTEGRATED_DESIGN_RESEARCH.zh-CN.md)
 - [联合科学后端安装、API 与验证范围](docs/BACKEND.zh-CN.md)
 
-本仓库只维护当前版本。兼容几何参数 `periodic-contact-3.4.0`、显式联合后端 `periodic-contact-joint-3.6.0`、化学规则 `chon-intact-1.1`、吸附物—表面匹配规则 `chon-surface-match-1.0` 与向后兼容的输出 schema `adsorption-enumerator-3.2` 保持显式记录，后续修改通过 Git 历史追踪。
+本仓库只维护当前版本。当前计算规范为 `unified-science-4.0`，输出 schema `adsorption-enumerator-3.2`、化学规则与来源标识显式记录，不实现旧版本迁移；后续修改通过 Git 历史追踪。
+
+可选三维探针、ACAT/AutoAdsorbate 来源及 `--geometry-mode particle` 独立颗粒模式已经接入同一构型引擎。桌面“表面模式”选择“独立颗粒（三维非周期）”；位点面板可选择额外来源。使用、依赖安装和实际验收范围见[统一规范增量报告](docs/SCIENCE4_INCREMENTAL_REVIEW.zh-CN.md)。

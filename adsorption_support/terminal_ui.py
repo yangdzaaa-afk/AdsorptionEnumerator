@@ -246,7 +246,8 @@ class TerminalApp:
         for name, labels in (
             ("pipeline", {"周期接触与分层采样 v3": "periodic_contact_v3"}),
             ("surface_side", {"上表面": "top", "下表面": "bottom", "双面": "both"}),
-            ("geometry_mode", {"自动检查真空表面": "slab", "手动指定表面模式（记录判断依据）": "manual"}),
+            ("geometry_mode", {"自动检查真空表面": "slab", "手动指定表面模式（记录判断依据）": "manual",
+                               "独立颗粒（三维非周期）": "particle"}),
             ("chemistry_policy", {"CHON 完整分子化学分析": "chon", "保留全部几何假设": "geometry"}),
             ("surface_region_rule", {"至少一个中心在选区内": "any", "全部中心都在选区内": "all"}),
         ):
@@ -282,12 +283,12 @@ class TerminalApp:
     def surface_step(self, raw=None, *, edit=True):
         raw = (self.ask("1/5 基底 POSCAR 路径", self.config["poscar"]) if raw is None else raw).strip("\"'")
         path = str(Path(raw).expanduser().resolve())
-        slab = read_surface_structure(path)
         if path != self.config["poscar"]:
             self.config = reuse_settings(self.config, change="surface", value=path)
         options = self.config["options"]
+        slab = read_surface_structure(path, mode=options["geometry_mode"])
         try:
-            diagnostic = inspect_surface(slab)
+            diagnostic = inspect_surface(slab, mode=options["geometry_mode"])
         except ValueError as error:
             self.write(str(error))
             self.write(preflight_text(inspect_surface(slab, mode="manual")))

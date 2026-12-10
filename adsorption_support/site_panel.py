@@ -68,7 +68,7 @@ class SitePanel:
         self.detail = tk.StringVar(self.window, value="选择列表中的位点，查看组成原子、周期镜像和局部方向。")
         self.library = tk.StringVar(self.window, value="尚未分析")
         self.backends = {name: tk.BooleanVar(self.window, value=name in {"native", "pymatgen"})
-                         for name in ("native", "pymatgen", "voronoi", "catkit")}
+                         for name in ("native", "pymatgen", "voronoi", "catkit", "spatial", "acat", "autoadsorbate")}
         box = ttk.Frame(self.window, padding=10)
         box.pack(fill="both", expand=True)
         toolbar = ttk.Frame(box)
@@ -85,8 +85,9 @@ class SitePanel:
         engines.pack(fill="x", pady=7)
         ttk.Label(engines, text="位点来源：").pack(side="left")
         self.engine_widgets = []
-        for name, label in (("native", "自有周期几何"), ("pymatgen", "pymatgen ASF（独立表面筛选）"),
-                            ("voronoi", "Voronoi"), ("catkit", "CatKit")):
+        for name, label in (("native", "自有几何"), ("pymatgen", "pymatgen ASF"),
+                            ("voronoi", "Voronoi"), ("catkit", "CatKit"), ("spatial", "三维探针"),
+                            ("acat", "ACAT"), ("autoadsorbate", "AutoAdsorbate")):
             button = ttk.Checkbutton(engines, text=label, variable=self.backends[name])
             button.pack(side="left", padx=4)
             self.engine_widgets.append(button)

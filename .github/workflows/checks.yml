@@ -74,6 +74,9 @@ jobs:
           cache: pip
       - run: python -m pip install -r requirements.txt -r requirements-backend.txt -r requirements-dev.txt
       - run: python -m pip install --no-deps --target .backends/catkit CatKit==0.5.4
+      - name: Install optional site algorithms in isolation
+        if: matrix.os == 'ubuntu-latest'
+        run: python -m pip install --no-deps --target .backends/site-tools -r requirements-sites.txt
       - name: Require the real scientific descriptor backend
         run: python -c "from dscribe.descriptors import SOAP; print(SOAP.__name__)"
       - run: python tools/verify.py core

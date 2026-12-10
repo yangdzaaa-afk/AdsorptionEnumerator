@@ -18,7 +18,6 @@ import math
 
 from ase.data import atomic_numbers, covalent_radii
 import numpy as np
-from pymatgen.core import Lattice
 from rdkit import Chem
 from scipy.optimize import least_squares, minimize_scalar
 from scipy.spatial import cKDTree
@@ -239,7 +238,8 @@ class _PeriodicSurfaceSearch:
 
     def __init__(self, slab, sites):
         self.slab = slab
-        self.lattice = Lattice(slab.lattice.matrix, pbc=tuple(boundary_conditions(slab)["geometry_search_pbc"]))
+        from .geometry import GeometryLattice
+        self.lattice = GeometryLattice(slab.lattice.matrix, pbc=tuple(boundary_conditions(slab)["geometry_search_pbc"]))
         self.exposed_by_side = defaultdict(set)
         for site in sites:
             exposed = site.get("exposed_surface_indices")
@@ -465,6 +465,8 @@ def _single_poses(conformer, site, mode, options, normal):
     # The anchor target depends on the site and distance scale, not the
     # orientation. Resolve it once per opened site generator.
     targets = []
+    orbits = []
+    symmetry = _option(options, "_substrate_symmetry", None)
     for scale in _option(options, "distance_scales", (0.85, 1.0, 1.15)):
         priors = [_prior(conformer, anchor, atom, site, mode, options, scale) for atom in atoms]
         distances = [prior["target_distance"] for prior in priors]
@@ -483,8 +485,17 @@ def _single_poses(conformer, site, mode, options, normal):
             for contact in contacts:
                 contact["donor_index"] = int(mode["donor_index"])
         targets.append((scale, target, residual, kind, contacts))
+        orbit = None
+        if (symmetry is not None and symmetry.slab_tolerance <= 1e-5
+                and _option(options, "site_sampling_policy", "all") == "representative_first_v1"):
+            from .equivalence import OrientationOrbit
+            orbit = OrientationOrbit(conformer, symmetry, target, contacts, anchor, normal,
+                                     _option(options, "_orientation_reduction_work", {}))
+        orbits.append(orbit)
     for relative, angles, orientation_metadata in orientations:
-        for scale, target, residual, kind, contacts in targets:
+        for (scale, target, residual, kind, contacts), orbit in zip(targets, orbits, strict=True):
+            if orbit is not None and orbit.redundant(relative):
+                continue
             pose = _result(relative + target, site, {**mode, "contact_pattern": kind}, deepcopy(contacts),
                            normal, scale, angles,
                            ["contact_prior_residual"] if residual > 0.05 else [], residual)
@@ -619,11 +630,15 @@ def _pair_pattern(conformer, site, mode, centers, options, normal):
     azimuths = _spread_values(_option(options, "azimuths", (0, 90, 180, 270)), circular=True) if same else [0.0]
     offset = int(_option(options, "orientation_phase", 0)) % len(azimuths)
     azimuths = azimuths[offset:] + azimuths[:offset]
+    targets_cache = {}
     for roll, azimuth, scale in product(rolls, azimuths, _option(options, "distance_scales", (0.85, 1, 1.15))):
         priors = [_prior(conformer, index, atom, site, mode, options, scale)
                   for index, atom in zip(anchors, centers, strict=True)]
         distances = np.array([prior["target_distance"] for prior in priors])
-        targets = _pair_targets(conformer.cart_coords, anchors, centers, distances, normal, azimuth, options=options)
+        key = (float(azimuth), float(scale))
+        if key not in targets_cache:
+            targets_cache[key] = _pair_targets(conformer.cart_coords, anchors, centers, distances, normal, azimuth, options=options)
+        targets = targets_cache[key]
         placed = _rigid_pair(conformer.cart_coords, anchors, targets, roll)
         actual = [np.linalg.norm(placed[index] - atom["coordinate"])
                   for index, atom in zip(anchors, centers, strict=True)]

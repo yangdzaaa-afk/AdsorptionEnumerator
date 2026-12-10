@@ -417,7 +417,7 @@ def parser() -> argparse.ArgumentParser:
     p.add_argument("--training-output", choices=("all", "representative", "custom"))
     p.add_argument("--budget-per-stratum", type=int,  help="每环境×结合模式×内部构象的有限起点预算")
     p.add_argument("--surface-side", choices=("top", "bottom", "both"))
-    p.add_argument("--geometry-mode", choices=("slab", "manual"),
+    p.add_argument("--geometry-mode", choices=("slab", "manual", "particle"),
                    help="slab 要求法向外部平面真空；manual 显式接收特殊几何并记录预检依据")
     p.add_argument("--energy-prune", action="store_true", help="显式启用孤立分子力场能量窗筛除，默认仅标记")
     p.add_argument("--molecular-charge", type=int, help="独立指定分子电荷；未给出时采用明确来源或标记未知")

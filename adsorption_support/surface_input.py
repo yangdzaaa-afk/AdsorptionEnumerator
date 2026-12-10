@@ -23,17 +23,27 @@ _REQUIRED_GAP_RATIO = 2.5
 _MINIMUM_EXTERNAL_GAP_ANGSTROM = 4.0
 
 
-def read_surface_structure(path):
+def apply_geometry_mode(slab, mode):
+    """POSCAR has no nonperiodic flag; a particle choice is explicit and recorded."""
+    if mode != "particle":
+        return slab
+    from .geometry import GeometryLattice
+    return Structure(GeometryLattice(slab.lattice.matrix, pbc=(False, False, False)), slab.species,
+        slab.cart_coords, coords_are_cartesian=True, site_properties=slab.site_properties,
+        labels=slab.labels, properties=slab.properties)
+
+
+def read_surface_structure(path, *, mode=None):
     """Accept POSCAR content independently of its filename or extension."""
     path = Path(path).expanduser().resolve()
     try:
         # The file picker represents a POSCAR choice. Let its contents, not
         # names such as POSCAR/CONTCAR/表面结构, determine whether it is valid.
-        return Poscar.from_file(path, check_for_potcar=False).structure
+        return apply_geometry_mode(Poscar.from_file(path, check_for_potcar=False).structure, mode)
     except (ValueError, IndexError, KeyError, TypeError) as poscar_error:
         try:
             # Retain the existing ability to load another recognized format.
-            return Structure.from_file(path)
+            return apply_geometry_mode(Structure.from_file(path), mode)
         except (ValueError, IndexError, KeyError, TypeError) as error:
             raise ValueError(f"无法读取基底结构；请提供有效 POSCAR 内容：{path}；{poscar_error}") from error
 
@@ -83,15 +93,20 @@ def inspect_surface(slab, *, mode="slab"):
     The unwrapped atom-centre span and covalent-envelope clearance are both
     reported, so an interlayer separation is not mislabeled as vacuum.
     """
-    if mode not in {"slab", "manual"}:
-        raise ValueError("geometry_mode 必须为 slab 或 manual。")
+    if mode not in {"slab", "manual", "particle"}:
+        raise ValueError("geometry_mode 必须为 slab / manual / particle。")
     boundaries = boundary_conditions(slab)
-    if not boundaries["periodic_generation_supported"]:
-        raise ValueError("当前构型生成需要 a、b 周期基底；独立非周期颗粒和一维基底尚未接通，不能按 slab 假设生成。")
+    if mode != "particle" and not boundaries["periodic_generation_supported"]:
+        raise ValueError("slab 模式需要 a、b 周期基底；独立非周期颗粒请显式选择 geometry_mode=particle，一维基底尚未支持。")
     matrix = np.asarray(slab.lattice.matrix, dtype=float)
     if (not len(slab) or not slab.is_ordered or not np.isfinite(matrix).all()
             or abs(np.linalg.det(matrix)) < 1e-10 or not np.isfinite(slab.cart_coords).all()):
         raise ValueError("基底预检需要非空、有序、有限坐标与有效晶胞。")
+    if mode == "particle":
+        return {"version": "finite-particle-preflight-1", "mode": mode, "status": "nonperiodic_particle",
+                "effective_pbc": [False, False, False], "input_pbc": list(slab.lattice.pbc),
+                "external_accessibility": "finite_straight_probe_paths;not_complete_pore_connectivity",
+                "warnings": [], "vasp_export_pbc": [True, True, True]}
     normal, _ = surface_frame(slab)
     period = abs(float(matrix[2] @ normal))
     heights = np.mod(slab.cart_coords @ normal, period)
@@ -157,6 +172,8 @@ def inspect_surface(slab, *, mode="slab"):
 
 
 def preflight_text(report):
+    if report["mode"] == "particle":
+        return "基底预检：独立颗粒；三维非周期搜索，候选导出时另行检查周期副本碰撞。"
     return (f"基底预检：{report['status']}；法向周期高度="
             f"{report['projected_cell_height_angstrom']:.4f} Å；最大中心空隙="
             f"{report['largest_periodic_center_gap_angstrom']:.4f} Å；原子中心厚度="

@@ -48,7 +48,7 @@ def implementation_signature():
     files = ("sites.py", "site_backends.py", "site_worker.py", "pymatgen_sites.py", "site_symmetry.py", "equivalence.py", "geometry.py",
              "surface_input.py", "site_catalog.py", "site_identity.py", "site_constraints.py")
     packages = {}
-    for name in ("numpy", "scipy", "ase", "pymatgen", "pymatgen-core", "spglib"):
+    for name in ("numpy", "scipy", "ase", "pymatgen", "pymatgen-core", "spglib", "acat", "autoadsorbate"):
         try:
             packages[name] = importlib.metadata.version(name)
         except importlib.metadata.PackageNotFoundError:
@@ -56,8 +56,14 @@ def implementation_signature():
     catkit_root = root.parent / ".backends" / "catkit" / "catkit"
     optional = {str(path.relative_to(catkit_root)): sha256(path.read_bytes()).hexdigest()
                 for path in sorted(catkit_root.rglob("*.py"))} if catkit_root.exists() else {}
+    extra_root = root.parent / ".backends" / "site-tools"
+    extra = {str(path.relative_to(extra_root)): sha256(path.read_bytes()).hexdigest()
+             for name in ("acat", "autoadsorbate", "asap3") for path in sorted((extra_root/name).rglob("*"))
+             if path.is_file() and path.suffix in {".py", ".so", ".pyd"}}
+    extra_versions = {dist.metadata["Name"]: dist.version
+                      for dist in importlib.metadata.distributions(path=[str(extra_root)])}
     return digest({"files": {name: sha256((root / name).read_bytes()).hexdigest() for name in files}, "catkit": optional,
-                   "packages": packages})
+                   "packages": packages, "site_tools": extra, "site_tool_versions": extra_versions})
 
 
 def structure_signature(slab):
@@ -69,7 +75,9 @@ def structure_signature(slab):
 def prepare_substrate(path, *, repeat=(1, 1, 1), mode="slab"):
     if len(repeat) != 3 or any(isinstance(v, bool) or int(v) != v or v < 1 for v in repeat) or repeat[2] != 1:
         raise ValueError("位点分析扩胞需要三个正整数，第三个必须为 1。")
-    slab = read_surface_structure(path)
+    if mode == "particle" and tuple(repeat) != (1, 1, 1):
+        raise ValueError("独立颗粒不进行周期扩胞，请使用 repeat=1,1,1。")
+    slab = read_surface_structure(path, mode=mode)
     mapping = list(range(1, len(slab) + 1))
     slab.add_site_property("adsorption_input_index", mapping)
     if np.linalg.det(slab.lattice.matrix) < 0:
@@ -109,7 +117,7 @@ def build_catalog(slab, parameters, *, cancel_event=None):
         site["site_id"] = _site_id(site)
         site["environment_group"] = "env-" + digest(site["budget_features"])[:12]
         site["validation_status"] = "endpoint_and_direction_checked"
-        site["accessibility"] = "finite_backend_geometric_proposal;probe_connectivity_unmeasured"
+        site.setdefault("accessibility", "finite_backend_geometric_proposal;probe_connectivity_unmeasured")
     from .site_symmetry import classify_sites
     symmetry_cache = {}
     symmetry = classify_sites(slab, sites, cancel_event=cancel_event, symmetry_cache=symmetry_cache)
@@ -142,7 +150,8 @@ def add_manual_site(payload, atom_images, *, displacement=(0., 0., 0.), normal=N
     endpoints = []
     for record in atom_images:
         index, image = int(record["index"]), np.asarray(record["image"], dtype=int)
-        if not 0 <= index < len(slab) or image.shape != (3,) or image[2] != 0:
+        if (not 0 <= index < len(slab) or image.shape != (3,) or image[2] != 0
+                or np.any(image[np.logical_not(slab.lattice.pbc)])):
             raise ValueError("所选基底原子或周期镜像无效。")
         endpoints.append({"index": index, "image": image.tolist(), "element": slab[index].specie.symbol,
                           "coordinate": slab[index].coords + image @ slab.lattice.matrix})
@@ -152,7 +161,8 @@ def add_manual_site(payload, atom_images, *, displacement=(0., 0., 0.), normal=N
     outward = context.normal * (1 if side == "top" else -1)
     direction = outward if normal is None else np.asarray(normal, dtype=float)
     if (offset.shape != (3,) or not np.isfinite(offset).all() or direction.shape != (3,)
-        or not np.isfinite(direction).all() or np.linalg.norm(direction) < 1e-8 or direction @ outward <= 0):
+        or not np.isfinite(direction).all() or np.linalg.norm(direction) < 1e-8
+        or (not context.particle and direction @ outward <= 0)):
         raise ValueError("位移需要三个有限数；接近方向必须非零并朝向所选表面外侧。")
     center = np.mean([a["coordinate"] for a in endpoints], axis=0) + offset
     site = context.record(center, endpoints, side, "manual", direction=direction)
@@ -216,7 +226,8 @@ def validate_catalog(payload, slab, *, site_types=None, side=None, off_symmetry=
             index, image = atom["index"], np.asarray(atom["image"])
             if (isinstance(index, bool) or not isinstance(index, int) or not 0 <= index < len(slab)
                 or image.shape != (3,) or not np.isfinite(image).all()
-                or not np.array_equal(image, np.rint(image)) or image[2] != 0):
+                or not np.array_equal(image, np.rint(image))
+                or np.any(image[np.logical_not(slab.lattice.pbc)]) or image[2] != 0):
                 raise ValueError("位点库原子编号或周期镜像无效。")
             atom["coordinate"] = np.asarray(atom["coordinate"], dtype=float)
             if (atom["element"] != slab[index].specie.symbol

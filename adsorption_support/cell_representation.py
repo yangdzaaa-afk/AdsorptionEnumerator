@@ -113,6 +113,10 @@ def centered_structure(structure, metadata, candidate=None):
     No c translation or atom reordering is performed.
     """
     record = deepcopy(candidate or {})
+    if (metadata or {}).get("sampling", {}).get("geometry_mode") == "particle":
+        # A finite particle is a connected object: never wrap its substrate
+        # atoms individually through a periodic box for display or delivery.
+        return structure, record, None
     values = (metadata or {}).get("adsorbate_poscar_indices")
     if not values:
         return structure, record, None

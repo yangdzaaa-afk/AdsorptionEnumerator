@@ -1,0 +1,4 @@
+# Optional site algorithms, isolated from shared scientific/model environments.
+acat==2.0.3
+autoadsorbate==0.2.5
+asap3==3.13.11

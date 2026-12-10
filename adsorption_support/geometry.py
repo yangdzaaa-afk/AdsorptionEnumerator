@@ -14,6 +14,43 @@ from .contact_distances import resolve_distance_policy
 EXACT_SUBSTRATE_TOLERANCE = 1e-5
 APPROXIMATE_SUBSTRATE_TOLERANCE = .06
 
+
+class GeometryLattice(Lattice):
+    """Distance/image kernels honoring the declared axes on every pymatgen build.
+
+    Some installed pymatgen shortest-vector kernels assume three periodic axes
+    despite Lattice.pbc. Use ASE's reduced-cell MIC for partial/no periodicity;
+    sphere queries pass the mask explicitly to the compiled neighbor kernel.
+    """
+    def get_all_distances(self, frac_coords1, frac_coords2):
+        if all(self.pbc):
+            return super().get_all_distances(frac_coords1, frac_coords2)
+        from ase.geometry import find_mic
+        first, second = np.atleast_2d(frac_coords1), np.atleast_2d(frac_coords2)
+        delta = (second[None, :, :]-first[:, None, :]) @ self.matrix
+        _, lengths = find_mic(delta.reshape(-1, 3), self.matrix, pbc=self.pbc)
+        return lengths.reshape(len(first), len(second))
+
+    def get_distance_and_image(self, frac_coords1, frac_coords2, jimage=None):
+        if all(self.pbc) or jimage is not None:
+            return super().get_distance_and_image(frac_coords1, frac_coords2, jimage)
+        from ase.geometry import find_mic
+        delta = np.asarray(frac_coords2)-frac_coords1
+        vector, length = find_mic(delta @ self.matrix, self.matrix, pbc=self.pbc)
+        image = np.rint(self.get_fractional_coords(vector)-delta).astype(int)
+        return float(length), image
+
+    def get_points_in_sphere(self, frac_points, center, r, zip_results=True):
+        from pymatgen.optimization.neighbors import find_points_in_spheres
+        fractions = np.asarray(frac_points, dtype=float)
+        _, indices, images, distances = find_points_in_spheres(
+            all_coords=np.ascontiguousarray(fractions @ self.matrix),
+            center_coords=np.ascontiguousarray(np.asarray(center, dtype=float).reshape(1, 3)),
+            r=float(r), pbc=np.ascontiguousarray(self.pbc, dtype=np.int64),
+            lattice=np.ascontiguousarray(self.matrix), tol=1e-8)
+        values = (fractions[indices]+images, distances, indices, images.astype(int))
+        return list(zip(*values, strict=True)) if zip_results else values
+
 CONFORMER_POLICIES = {"auto_ensemble": "按柔性分配（保留参考）", "reference_only": "仅参考结构",
                       "reference_ensemble": "参考结构＋构象集合", "resample": "重新生成构象集合"}
 
@@ -266,8 +303,8 @@ class SamplingOptions:
             raise ValueError("未知候选生成算法。")
         if result.surface_side not in ("top", "bottom", "both"):
             raise ValueError("吸附面必须为 top / bottom / both。")
-        if result.geometry_mode not in ("slab", "manual"):
-            raise ValueError("基底适用模式必须为 slab / manual。")
+        if result.geometry_mode not in ("slab", "manual", "particle"):
+            raise ValueError("基底适用模式必须为 slab / manual / particle。")
         for name in ("conformer_rmsd", "dedup_tol", "collision_scale", "energy_window", "similarity_tol"):
             value = float(getattr(result, name))
             if not np.isfinite(value) or value < 0:
@@ -289,7 +326,8 @@ def boundary_conditions(slab):
             "collision_pbc": list(actual), "calculator_pbc": list(actual),
             "vasp_export_pbc": [True, True, True],
             "periodic_generation_supported": actual[0] and actual[1],
-            "scope": "a_b_periodic_slab;nonperiodic_particle_generation_not_implemented"}
+            "particle_generation_supported": not any(actual),
+            "scope": "a_b_periodic_slab" if any(actual) else "finite_nonperiodic_particle"}
 
 
 def surface_frame(slab):
@@ -429,7 +467,7 @@ class SubstrateSymmetry:
             raise ValueError("表面近似对称容差必须大于0且有限。")
         self.normal, _ = surface_frame(slab)
         self.boundaries = boundary_conditions(slab)
-        self.lattice = Lattice(slab.lattice.matrix, pbc=tuple(self.boundaries["equivalence_pbc"]))
+        self.lattice = GeometryLattice(slab.lattice.matrix, pbc=tuple(self.boundaries["equivalence_pbc"]))
         constraint_projectors = _constraint_projectors(slab)
         labels = []
         for site in slab:
@@ -438,10 +476,20 @@ class SubstrateSymmetry:
         slab_groups = [[i for i, label in enumerate(labels) if label == value]
                        for value in sorted(set(labels))]
         try:
-            operations = SpacegroupAnalyzer(
-                slab, symprec=proposal_tolerance if proposal_tolerance is not None else
-                self.slab_tolerance
-            ).get_symmetry_operations(cartesian=True)
+            if not any(self.lattice.pbc):
+                from pymatgen.core import Molecule
+                from pymatgen.symmetry.analyzer import PointGroupAnalyzer
+                from pymatgen.core.operations import SymmOp
+                center = slab.cart_coords.mean(axis=0)
+                molecule = Molecule(slab.species, slab.cart_coords-center)
+                point_operations = PointGroupAnalyzer(molecule, tolerance=self.slab_tolerance).get_symmetry_operations()
+                operations = [SymmOp.from_rotation_and_translation(op.rotation_matrix, center-center @ op.rotation_matrix.T)
+                              for op in point_operations]
+            else:
+                operations = SpacegroupAnalyzer(
+                    slab, symprec=proposal_tolerance if proposal_tolerance is not None else
+                    self.slab_tolerance
+                ).get_symmetry_operations(cartesian=True)
         except (ValueError, TypeError, RuntimeError):
             operations = []
         self.operations = [(np.eye(3), np.zeros(3))]
@@ -449,7 +497,7 @@ class SubstrateSymmetry:
         self.atom_mappings = [{"indices": list(range(len(slab))), "images": [[0, 0, 0] for _ in slab]}]
         for operation in operations:
             rotation, translation = operation.rotation_matrix, operation.translation_vector
-            if not np.allclose(rotation @ self.normal, self.normal, atol=1e-5):
+            if any(self.lattice.pbc) and not np.allclose(rotation @ self.normal, self.normal, atol=1e-5):
                 continue
             if any(not np.allclose(rotation @ projector @ rotation.T, projector, atol=1e-5)
                    for projector in constraint_projectors):
@@ -493,7 +541,7 @@ class SubstrateSymmetry:
             raise ValueError("基底对称操作容差无效。")
         obj.normal, _ = surface_frame(slab)
         obj.boundaries = boundary_conditions(slab)
-        obj.lattice = Lattice(slab.lattice.matrix, pbc=tuple(obj.boundaries["equivalence_pbc"]))
+        obj.lattice = GeometryLattice(slab.lattice.matrix, pbc=tuple(obj.boundaries["equivalence_pbc"]))
         projectors = _constraint_projectors(slab)
         labels = [(str(site.specie), repr(sorted((k, v) for k, v in site.properties.items()
                                                if k != "surface_properties"))) for site in slab]
@@ -505,14 +553,14 @@ class SubstrateSymmetry:
             indices, images = np.asarray(mapping["indices"]), np.asarray(mapping["images"])
             if (rotation.shape != (3, 3) or translation.shape != (3,) or not np.isfinite(rotation).all()
                     or not np.isfinite(translation).all() or not np.allclose(rotation @ rotation.T, np.eye(3), atol=1e-6)
-                    or not np.allclose(rotation @ obj.normal, obj.normal, atol=1e-5)
+                    or (any(obj.lattice.pbc) and not np.allclose(rotation @ obj.normal, obj.normal, atol=1e-5))
                     or indices.shape != (len(slab),) or indices.dtype.kind not in "iu"
                     or sorted(indices.tolist()) != list(range(len(slab)))
                     or images.shape != (len(slab), 3) or images.dtype.kind not in "iu"
-                    or np.any(images[:, 2])):
+                    or np.any(images[:, np.logical_not(obj.lattice.pbc)])):
                 raise ValueError("基底对称操作或周期映射无效。")
             lattice_rotation = slab.lattice.matrix @ rotation.T @ np.linalg.inv(slab.lattice.matrix)
-            if (not np.allclose(lattice_rotation, np.rint(lattice_rotation), atol=1e-5)
+            if ((any(obj.lattice.pbc) and not np.allclose(lattice_rotation, np.rint(lattice_rotation), atol=1e-5))
                     or any(labels[i] != labels[j] for i, j in enumerate(indices))
                     or any(not np.allclose(rotation @ p @ rotation.T, p, atol=1e-5) for p in projectors)):
                 raise ValueError("基底对称操作不保持晶格、元素、属性或固定约束。")
@@ -548,7 +596,8 @@ class SurfaceDeduplicator:
             self.lattice.get_fractional_coords(coords), self.slab.frac_coords)
         parts = []
         for indices in self.groups:
-            parts.append(np.sort(coords[indices] @ self.normal))
+            parts.append(np.sort(coords[indices] @ self.normal) if any(self.lattice.pbc) else
+                         np.sort(np.linalg.norm(coords[indices]-self.slab.cart_coords.mean(axis=0), axis=1)))
             parts.append(np.sort(distances[indices].ravel()))
         return np.concatenate(parts)
 

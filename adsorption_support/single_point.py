@@ -46,6 +46,8 @@ def safe_source(run, name):
 def scoring_atoms(structure, metadata, calculator):
     """Preserve substrate/adsorbate roles for model adapters using atom tags."""
     from .geometry import boundary_conditions
+    from .surface_input import apply_geometry_mode
+    structure = apply_geometry_mode(structure, metadata.get("sampling", {}).get("geometry_mode"))
     boundaries = boundary_conditions(structure)
     atoms = Atoms([str(site.specie) for site in structure], positions=structure.cart_coords,
                   cell=structure.lattice.matrix, pbc=boundaries["calculator_pbc"], calculator=calculator)
@@ -233,6 +235,8 @@ def screen_single_points(run, settings, *, cancel_event=None, log=None, calculat
             first_row = next(accepted_rows(ledger))
             first_geometry = Poscar.from_file(safe_source(run, first_row["file"]), check_for_potcar=False).structure
             first_slab = Structure.from_sites([first_geometry[i-1] for i in metadata["substrate_poscar_indices"]], to_unit_cell=False)
+            from .surface_input import apply_geometry_mode
+            first_slab = apply_geometry_mode(first_slab, metadata.get("sampling", {}).get("geometry_mode"))
             first_symbols = [str(first_geometry[i-1].specie) for i in metadata["adsorbate_poscar_indices"]]
             for row in accepted_rows(ledger):
                 check_cancel()
@@ -304,6 +308,8 @@ def screen_single_points(run, settings, *, cancel_event=None, log=None, calculat
                     if row.get("source_file_sha256") and digest != row["source_file_sha256"]:
                         raise ValueError("源 POSCAR 与生成时散列不符；候选可能已被修改。")
                     structure = Poscar.from_file(source, check_for_potcar=False).structure
+                    from .surface_input import apply_geometry_mode
+                    structure = apply_geometry_mode(structure, metadata.get("sampling", {}).get("geometry_mode"))
                     species = [str(site.specie) for site in structure]
                     if reference_species is None:
                         reference_species, reference_cell = species, structure.lattice.matrix
@@ -419,6 +425,8 @@ def screen_single_points(run, settings, *, cancel_event=None, log=None, calculat
         substrate = [value - 1 for value in metadata["substrate_poscar_indices"]]
         adsorbate = [value - 1 for value in metadata["adsorbate_poscar_indices"]]
         slab = Structure.from_sites([first[i] for i in substrate], to_unit_cell=False)
+        from .surface_input import apply_geometry_mode
+        slab = apply_geometry_mode(slab, metadata.get("sampling", {}).get("geometry_mode"))
         symbols = [str(first[i].specie) for i in adsorbate]
         record.update(phase="training_coverage_selection" if training else "SOAP_energy_selection", descriptor_count=len(candidates),
                       descriptor_candidate_ids=[row["candidate_id"] for row in candidates],

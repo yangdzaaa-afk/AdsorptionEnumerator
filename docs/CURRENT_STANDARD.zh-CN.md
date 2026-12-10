@@ -2,6 +2,8 @@
 
 科学默认版本：`unified-science-4.0`。项目只维护当前格式与正式计算引擎，不迁移旧任务、旧配置或旧导出。
 
+当前增量能力与实测见 [统一规范增量复审落实](SCIENCE4_INCREMENTAL_REVIEW.zh-CN.md)：共享氢键/目标接触审核、任务参数传递、可选严格方向约简、三维探针、ACAT/AutoAdsorbate 适配，以及显式独立颗粒的完整构型生成。稳定全池采样与默认 native+pymatgen 后端保持不变。
+
 ## 同一引擎与默认值
 
 Windows、macOS、Linux 桌面、参数 CLI 和 TUI 的科学默认值来自 `SamplingOptions`、`BackendOptions`。默认按完整位点池稳定轮转，联合 native 与 pymatgen ASF；构象采用 `auto_ensemble`，上限 64，按图柔性分配并保留参考。默认不按孤立分子能量窗淘汰构象。模型与 SOAP 由明确后端配置启用；`ADSORPTION_BACKEND_CONFIG` 在各入口采用相同解释。
@@ -38,4 +40,4 @@ Windows、macOS、Linux 桌面、参数 CLI 和 TUI 的科学默认值来自 `Sa
 
 以 `810f3f5` 的单齿摆放函数作局部对照，共用当前距离先验、同一分子/位点/168 个角度与距离提案，五轮交错、每轮重复 50 次：目标位置求解从 168 次降至 3 次，全部坐标逐项相同；耗时中位数 0.7134 s → 0.1849 s，约 3.86 倍。该数据仅表示单齿摆放片段，不外推为整流程加速或 DFT 成本节约。证据保存在不提交的 `evidence/unification-20261210/`。
 
-现有科学合格 DFT 盆地样本不足，DFT 盆地召回率、VASP 成本降低和训练标注价值保持未测量。非周期颗粒的完整构型生产及 ACAT/AutoAdsorbate 的新增覆盖不在本次统一规范中宣称完成。
+现有科学合格 DFT 盆地样本不足，DFT 盆地召回率、VASP 成本降低和训练标注价值保持未测量。独立颗粒已接通有限三维构型生产，ACAT/AutoAdsorbate 的实测贡献与限制见上述增量报告；不宣称任意复杂表面或弯曲孔道的完整覆盖。

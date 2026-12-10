@@ -189,7 +189,9 @@ def generate_periodic(poscar, adsorbate, output, *, sampling, site_types, repeat
         raise ValueError("表面仅沿 a、b 扩胞，Repeat 第三个数必须为 1。")
     poscar, output = Path(poscar).resolve(), Path(output).resolve()
     report_stage("读取结构")
-    slab = read_surface_structure(poscar)
+    if sampling.geometry_mode == "particle" and repeat != (1, 1, 1):
+        raise ValueError("独立颗粒不进行周期扩胞，请使用 repeat=1,1,1。")
+    slab = read_surface_structure(poscar, mode=sampling.geometry_mode)
     input_slab_atom_count = len(slab)
     if sampling.surface_region_indices and max(sampling.surface_region_indices) > input_slab_atom_count:
         raise ValueError(f"表面选区编号必须介于 1 和输入基底原子数 {input_slab_atom_count}。")
@@ -215,6 +217,11 @@ def generate_periodic(poscar, adsorbate, output, *, sampling, site_types, repeat
     sampling._surface_input_indices = expanded_input_indices
     normal, _ = surface_frame(slab)
     screen = ContactScreen(slab, sampling)
+    export_screen = None
+    if sampling.geometry_mode == "particle":
+        export_slab = Structure(Lattice(slab.lattice.matrix), slab.species, slab.cart_coords,
+                                coords_are_cartesian=True, site_properties=slab.site_properties)
+        export_screen = ContactScreen(export_slab, sampling)
     output.mkdir(parents=True, exist_ok=True)
     molecule, source = resolver(adsorbate, output / "molecule_cache.json", offline, seed, False)
     molecule, source = with_identity(molecule, source, charge=sampling.molecular_charge,
@@ -276,7 +283,7 @@ def generate_periodic(poscar, adsorbate, output, *, sampling, site_types, repeat
                 slab, selected, off_symmetry=sampling.off_symmetry, seed=seed,
                 side=sampling.surface_side, cancel_event=cancel_event,
                 backends=site_options.site_backends, catkit_python=site_options.catkit_python,
-                catkit_path=site_options.catkit_path, max_image_extent=site_options.max_image_extent)
+                catkit_path=site_options.catkit_path, max_image_extent=site_options.max_image_extent, allow_partial=True)
     except InterruptedError:
         return _cancelled_preparation(output, source, sampling)
     if not sites:
@@ -302,6 +309,9 @@ def generate_periodic(poscar, adsorbate, output, *, sampling, site_types, repeat
         sampling._site_representative_approximate = not (backend is not None and backend.research_goal == "training_data")
         sampling._substrate_symmetry = symmetry_cache.get(1e-5)
         sampling._combination_registry = {}
+        sampling._orientation_reduction_work = {"version": "strict-target-stabilizer-1", "proposed": 0, "omitted": 0,
+            "scope": "single_anchor;strict_substrate_and_contact_stabilizer;graph_automorphisms;1e-7_A",
+            "approximate_symmetry_deletes_poses": False}
     if sampling.selected_site_ids:
         from .site_constraints import restrict_sites
         complete_count = len(sites)
@@ -518,6 +528,11 @@ def generate_periodic(poscar, adsorbate, output, *, sampling, site_types, repeat
             raw_accepted_before, raw_duplicate_before = stats["accepted"], stats["duplicate"]
             raw_novelty_credit = 0.
             for variant in screen.variants(pose, symbols, molecule=conformer):
+                if export_screen is not None and variant["reason"] is None:
+                    export_reason, export_flags, _ = export_screen.evaluate(variant["coords"], symbols, variant["contacts"])
+                    if export_reason is not None:
+                        variant["reason"] = "periodic_collision"
+                        variant["flags"] = sorted(set(variant["flags"]+export_flags+["particle_export_periodic_overlap"]))
                 stats["attempted"] += 1
                 stats["repair_attempted"] += bool(variant.get("repair"))
                 stats["repair_failed"] += bool(variant.get("repair") and not variant["repair"].get("success", False))
@@ -732,6 +747,7 @@ def generate_periodic(poscar, adsorbate, output, *, sampling, site_types, repeat
         "distance_search_diagnostics": distance_search_diagnostics,
         "generation_work": work,
         "screening_work": screen.diagnostics,
+        "export_screening_work": export_screen.diagnostics if export_screen is not None else None,
         "surface_internal_sampling": {"version": "surface-internal-search-2" if sampling.constrained_internal_samples else "surface-hydrogen-rotations-1", "rotations": sampling.terminal_hydrogen_rotations,
             "constrained_internal_version": "anchor-constrained-internal-1" if sampling.constrained_internal_samples else None,
             "constrained_internal_samples_per_parent": sampling.constrained_internal_samples,
@@ -769,6 +785,7 @@ def generate_periodic(poscar, adsorbate, output, *, sampling, site_types, repeat
         "molecular_spin_multiplicity": source["identity"]["spin_multiplicity"],
         "molecular_input_provenance": molecule.properties.get("molecular_cif"),
         "sampling": asdict(sampling), "conformers": conformer_info, "stats": stats,
+        "orientation_reduction": getattr(sampling, "_orientation_reduction_work", None),
         "surface_normal": normal.tolist(), "repeat": repeat, "site_types": selected,
         "input_slab_atom_count": input_slab_atom_count,
         "input_surface_index_by_slab_index": expanded_input_indices,

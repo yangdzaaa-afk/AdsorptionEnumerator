@@ -27,7 +27,7 @@ def fields(backend=None, *, enabled=False):
             **{name: value for name, value in asdict(SamplingOptions()).items() if name in
                {"joint_torsions", "experimental_multidentate", "torsion_max_evaluations", "training_perturbations",
                 "fit_evaluation_budget", "perturbation_scales"}},
-            **{"site_" + name: name in backend["site_backends"] for name in ("native", "voronoi", "catkit", "pymatgen")}}
+            **{"site_" + name: name in backend["site_backends"] for name in ("native", "voronoi", "catkit", "pymatgen", "spatial", "acat", "autoadsorbate")}}
 
 
 def from_values(values):
@@ -35,7 +35,7 @@ def from_values(values):
         return None
     backend = json.loads(values.get("backend_json") or json.dumps(recommended_backend()))
     if "site_native" in values:
-        backend["site_backends"] = [name for name in ("native", "voronoi", "catkit", "pymatgen") if values.get("site_" + name)]
+        backend["site_backends"] = [name for name in ("native", "voronoi", "catkit", "pymatgen", "spatial", "acat", "autoadsorbate") if values.get("site_" + name)]
     backend["postprocess"] = bool(values.get("soap_enabled", True))
     backend["model_mode"] = values.get("model_mode", backend.get("model_mode", BackendOptions().model_mode))
     backend["research_goal"] = values.get("research_goal", backend.get("research_goal", "structure_search"))

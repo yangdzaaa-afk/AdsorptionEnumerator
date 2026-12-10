@@ -10,10 +10,10 @@ from __future__ import annotations
 import numpy as np
 from scipy.spatial.transform import Rotation
 
-from adsorption_support.geometry import _radii
+from adsorption_support.geometry import _radii, GeometryLattice
 from adsorption_support.chemistry import chemical_anchor_rejection
 from adsorption_support.orientation import repaired_orientation
-from .contact_quality import distance_status, VERSION as CONTACT_QUALITY_VERSION
+from .contact_quality import target_metrics, VERSION as CONTACT_QUALITY_VERSION
 
 
 # Conservative geometry guard, versioned in pipeline metadata. This is not a
@@ -25,6 +25,7 @@ class ContactScreen:
     def __init__(self, slab, options):
         self.slab = slab
         self.options = options
+        self.distance_lattice = GeometryLattice(slab.lattice.matrix, pbc=slab.lattice.pbc)
         self.molecular_analysis = None
         self.surface_analysis = None
         if (not np.all(np.isfinite(slab.lattice.matrix))
@@ -43,6 +44,12 @@ class ContactScreen:
         distinct = (centers != neighbors) | np.any(images != 0, axis=1)
         if np.any(distinct & (distances < 1e-4)):
             raise ValueError("基底中不同原子核（含周期镜像）数值重合。")
+        if getattr(options, "geometry_mode", "slab") == "particle" and all(slab.lattice.pbc):
+            centers, neighbors, images, distances = slab.get_neighbor_list(2*self.radii.max()*options.collision_scale)
+            translated = np.any(images != 0, axis=1)
+            limits = options.collision_scale*(self.radii[centers]+self.radii[neighbors])
+            if np.any(translated & (distances < limits-1e-8)):
+                raise ValueError("颗粒基底在导出晶胞中与周期副本重叠；请增加晶胞真空。")
 
     def _neighbors(self, points, centers, radius):
         """Same periodic kernel as pymatgen, queried once for all centers."""
@@ -77,10 +84,10 @@ class ContactScreen:
             return "invalid", flags, metrics
         radii = _radii(symbols)
         frac = self.slab.lattice.get_fractional_coords(coords)
-        distances = self.slab.lattice.get_all_distances(frac, self.surface_frac)
+        distances = self.distance_lattice.get_all_distances(frac, self.surface_frac)
         metrics["min_surface_distance"] = float(distances.min())
         nearest_i, nearest_j = np.unravel_index(np.argmin(distances), distances.shape)
-        distance, image = self.slab.lattice.get_distance_and_image(frac[nearest_i], self.surface_frac[nearest_j])
+        distance, image = self.distance_lattice.get_distance_and_image(frac[nearest_i], self.surface_frac[nearest_j])
 
         def pair_record(i, j, image, distance):
             return {"molecule_index": int(i), "surface_index": int(j),
@@ -100,52 +107,10 @@ class ContactScreen:
         if getattr(self.options, "training_perturbations", False) and np.any(internal / (radii[:, None] + radii[None, :]) < EXTREME_OVERLAP_RADIUS_FRACTION - 1e-8):
             return "collision", flags, metrics
         expected = set()
-        short_expected = False
-        for edge in contacts:
-            i, j = int(edge["molecule_index"]), int(edge["surface_index"])
-            image = tuple(int(v) for v in edge.get("image", (0, 0, 0)))
-            target = self.surface_coords[j] + np.array(image) @ self.slab.lattice.matrix
-            actual = float(np.linalg.norm(coords[i] - target))
-            expected.add((i, j, image))
-            lo, hi = edge["interval"]
-            metrics["contact_distances"].append(actual)
-            metrics["contact_deviation"] += max(lo - actual, actual - hi, 0.0) ** 2
-            state = distance_status(actual, lo, hi)
-            metrics["contact_assessments"].append({"molecule_index": i, "surface_index": j,
-                "image": list(image), "distance": actual, "interval": [lo, hi], "status": state})
-            if actual < lo:
-                short_expected = True
-            if actual > hi:
-                flags.append("expected_contact_long")
-            if edge.get("contact_class") == "hydrogen_bond":
-                donor = edge.get("donor_index")
-                surface_donor = edge.get("surface_donor_index")
-                if surface_donor is not None:
-                    donor_position = (self.slab[int(surface_donor)].coords
-                                      + np.asarray(edge.get("surface_donor_image", image)) @ self.slab.lattice.matrix)
-                    dh, ah = donor_position - target, coords[i] - target
-                elif donor is not None:
-                    dh, ah = coords[int(donor)] - coords[i], target - coords[i]
-                else:
-                    flags.append("hydrogen_bond_direction_unknown")
-                if donor is not None or surface_donor is not None:
-                    norm = np.linalg.norm(dh) * np.linalg.norm(ah)
-                    angle = float(np.rad2deg(np.arccos(np.clip(np.dot(dh, ah) / norm, -1, 1)))) if norm > 1e-12 else 0.
-                    metrics["hydrogen_bond_angles"].append(angle)
-                    if angle < 140.:
-                        flags.append("hydrogen_bond_direction_deviation")
-                        if state == "contact_preserved":
-                            metrics["contact_assessments"][-1]["status"] = "contact_distorted"
-        if short_expected:
-            flags.append("expected_contact_short")
-        states = {entry["status"] for entry in metrics["contact_assessments"]}
-        metrics["contact_status"] = ("no_target_contacts" if not contacts else "contact_lost" if "contact_lost" in states
-            else "contact_distorted" if "contact_distorted" in states else "contact_preserved")
-        metrics["target_anchor_count"] = len({int(edge["molecule_index"]) for edge in contacts})
-        metrics["preserved_anchor_count"] = sum(all(a["status"] == "contact_preserved" for a in metrics["contact_assessments"]
-            if a["molecule_index"] == index) for index in {int(edge["molecule_index"]) for edge in contacts})
-        if contacts and metrics["contact_status"] != "contact_preserved":
-            flags.append("target_" + metrics["contact_status"])
+        metrics.update(target_metrics(self.slab, coords, contacts))
+        flags.extend(metrics["contact_flags"])
+        expected = {(int(edge["molecule_index"]), int(edge["surface_index"]),
+                     tuple(int(v) for v in edge.get("image", (0, 0, 0)))) for edge in contacts}
         nearest = metrics["nearest_pair"]
         nearest["is_expected"] = (nearest["molecule_index"], nearest["surface_index"], tuple(nearest["image"])) in expected
         overlap = False

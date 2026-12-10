@@ -8,7 +8,7 @@ directions remain separate; subsurface information distinguishes stackings.
 from __future__ import annotations
 
 from collections import Counter, defaultdict
-from itertools import product
+from itertools import product, combinations
 import json
 
 import numpy as np
@@ -256,6 +256,102 @@ def _hollow_kind(count):
     return {3: "threefold", 4: "fourfold", 6: "sixfold"}.get(count, f"{count}fold")
 
 
+def enumerate_spatial_sites(slab, site_types=("ontop", "bridge", "hollow"), *, side="top", cancel_event=None):
+    """Finite local 3D patches with an explicit straight rolling-probe path.
+
+    Uses original atom/image endpoints, not a convex envelope or highest layer.
+    A clear straight path is sufficient access evidence, never proof of complete
+    pore connectivity. Periodic a/b clouds and nonperiodic particles share this
+    proposal algorithm and the downstream contact engine.
+    """
+    from .site_backends import _Context, merge_sites
+    from .geometry import _radii
+    context = _Context(slab, [], sides=("top", "bottom") if side == "both" else (side,))
+    cloud, atoms = context.cloud, context.cloud_atoms
+    radii = _radii([a["element"] for a in atoms])
+    probe = 1.2
+    candidates = {(i,) for i, a in enumerate(atoms) if context.central(a["coordinate"])}
+    try:
+        centered = cloud-cloud.mean(axis=0)
+        _, singular, basis = np.linalg.svd(centered, full_matrices=False)
+        rank = int(np.count_nonzero(singular > 1e-6))
+        if rank >= 2 and len(cloud) > rank:
+            mesh = Delaunay(centered @ basis[:rank].T)
+            for simplex in mesh.simplices:
+                for count in (2, 3):
+                    for patch in combinations(sorted(simplex), count):
+                        if context.central(cloud[list(patch)].mean(axis=0)):
+                            candidates.add(patch)
+    except QhullError:
+        pass
+    # Edges also cover isolated dimers and patches absent from Delaunay.
+    for first, second in context.tree.query_pairs(1.4 * 2 * radii.max()):
+        if context.central((cloud[first]+cloud[second])/2):
+            candidates.add((first, second))
+    _, frame = surface_frame(slab)
+    grid = [np.array(v, dtype=float) @ frame.T for v in product((-1, 0, 1), repeat=3) if any(v)]
+    result = []
+    for number, patch in enumerate(sorted(candidates, key=lambda p: (len(p), p))):
+        if number % 32 == 0 and cancel_event is not None and cancel_event.is_set():
+            raise InterruptedError("三维位点枚举已取消。")
+        kind = "ontop" if len(patch) == 1 else "bridge" if len(patch) == 2 else "hollow"
+        if kind not in site_types:
+            continue
+        ids = list(patch)
+        positions = cloud[ids]
+        if any(np.linalg.norm(cloud[i]-cloud[j]) > 1.45 * (radii[i]+radii[j]) for i, j in combinations(ids, 2)):
+            continue
+        center = positions.mean(axis=0)
+        nearby = cloud[context.tree.query_ball_point(center, 3 * context.scale)]-center
+        nearby = nearby[np.linalg.norm(nearby, axis=1) > 1e-6]
+        directions = list(grid) if len(patch) < 3 else []
+        if len(nearby):
+            directions.append(-np.sum(nearby/np.linalg.norm(nearby, axis=1)[:, None], axis=0))
+        if len(patch) == 3:
+            normal = np.cross(positions[1]-positions[0], positions[2]-positions[0])
+            directions.extend((normal, -normal))
+        unique = []
+        for direction in directions:
+            if np.linalg.norm(direction) < 1e-8:
+                continue
+            direction = _unit(direction)
+            if any(np.dot(direction, prior) > .999 for prior in unique):
+                continue
+            if not context.particle:
+                if side == "top" and direction @ context.normal < -1e-8:
+                    continue
+                if side == "bottom" and direction @ context.normal > 1e-8:
+                    continue
+            relative = positions-center
+            along = relative @ direction
+            lateral2 = np.sum(relative**2, axis=1)-along**2
+            shell2 = (radii[ids]+probe)**2-lateral2
+            if np.any(shell2 < 0):
+                continue
+            height = float(np.max(along+np.sqrt(shell2)))
+            start = center+height*direction
+            vectors = cloud-start
+            # Continuous ray clearance: its closest point is at max(0, projection).
+            projection = np.maximum(0., vectors @ direction)
+            clearance = np.linalg.norm(vectors-projection[:, None]*direction, axis=1)-(radii+probe)
+            if np.min(clearance) < -.03:
+                continue
+            unique.append(direction)
+        if not unique:
+            continue
+        face = "bottom" if not context.particle and np.mean(unique, axis=0) @ context.normal < 0 else "top"
+        record = context.record(center, [atoms[i] for i in ids], face, "spatial", direction=unique[0])
+        record.update(normals=unique, normal_labels=["spatial_probe"]*len(unique),
+            accessibility={"method": "straight_rolling_probe-1", "probe_radius_A": probe,
+                           "path": "continuous_outward_ray", "complete_pore_connectivity": False},
+            coverage="finite_local_3D_patches;not_exhaustive", flags=["spatial_probe_accessible"])
+        result.append(record)
+    exposed = sorted({a["index"] for s in result for a in s["surface_atoms"]})
+    for site in result:
+        site["exposed_surface_indices"] = exposed
+    return merge_sites(slab, result)
+
+
 def enumerate_periodic_sites(
     slab, site_types=("ontop", "bridge", "hollow"), *,
     off_symmetry=2, seed=61453, side="top", cancel_event=None,
@@ -279,6 +375,8 @@ def enumerate_periodic_sites(
             raise InterruptedError("表面位点枚举已取消。")
 
     check_cancel()
+    if not any(slab.lattice.pbc):
+        return enumerate_spatial_sites(slab, site_types, side=side, cancel_event=cancel_event)
     original = slab
     slab = unwrap_slab(slab)
     global_normal, frame = surface_frame(slab)

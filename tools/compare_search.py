@@ -62,6 +62,9 @@ def case_configuration(case, strategy, budget):
         raise ValueError("基准 repeat 需要正整数面内扩胞，第三维为 1。")
     frozen = {"sampling": {key: value for key, value in options.items() if key not in reserved},
               "site_types": site_types, "repeat": repeat, "optimize": bool(case.get("optimize", False))}
+    if "site_backends" in case:
+        from adsorption_support.backend_config import BackendOptions
+        frozen["backend"] = BackendOptions.from_dict({"site_backends": case["site_backends"], "postprocess": False}).as_dict()
     digest = hashlib.sha256(json.dumps(frozen, sort_keys=True, separators=(",", ":"), allow_nan=False).encode()).hexdigest()
     return options, frozen, digest
 
@@ -143,13 +146,15 @@ def run_case(program, poscar, root, case_id, smiles, seed, strategy, budget, *, 
     try:
         result = program.generate(poscar, "smiles:" + smiles, root / f"{strategy}-{seed}-{budget}",
             offline=True, optimize=frozen["optimize"], make_plot=False, seed=seed,
-            site_types=frozen["site_types"], repeat=frozen["repeat"], backend=None,
+            site_types=frozen["site_types"], repeat=frozen["repeat"], backend=frozen.get("backend"),
             options=options,
             log=lambda _: None)
         metadata = json.loads(Path(result["metadata"]).read_text(encoding="utf-8"))
         records = [json.loads(line) for line in Path(metadata["candidate_ledger"]).read_text(encoding="utf-8").splitlines()]
         retained = [record for record in records if record.get("file")]
         slab = Poscar.from_file(poscar, check_for_potcar=False).structure
+        from adsorption_support.surface_input import apply_geometry_mode
+        slab = apply_geometry_mode(slab, options["geometry_mode"])
         if result["files"]:
             first = Poscar.from_file(result["files"][0], check_for_potcar=False).structure
             symbols = [first[index - 1].specie.symbol for index in metadata["adsorbate_poscar_indices"]]
@@ -174,6 +179,7 @@ def run_case(program, poscar, root, case_id, smiles, seed, strategy, budget, *, 
                    local_refinement=metadata.get("local_refinement"),
                    search_preparation=metadata.get("search_preparation"),
                    generation_work=metadata.get("generation_work"), conformers=metadata.get("conformers"),
+                   orientation_reduction=metadata.get("orientation_reduction"),
                    site_backends=metadata.get("site_backends"),
                    coverage_assessment=metadata.get("coverage_assessment"),
                    surface_internal_sampling=metadata.get("surface_internal_sampling"),
@@ -225,7 +231,7 @@ def main(argv=None):
     parser.add_argument("--preparation-worker", type=int, help=argparse.SUPPRESS)
     parser.add_argument("--isolated", action="store_true", help="各次运行使用独立进程，记录独立 RSS 高水位")
     parser.add_argument("--case-worker", type=Path, help=argparse.SUPPRESS)
-    parser.add_argument("--suite", choices=("representative12", "internal6"))
+    parser.add_argument("--suite", choices=("representative12", "internal6", "spatial6"))
     args = parser.parse_args(argv)
     if args.case_worker:
         if hasattr(os, "nice"):
@@ -278,8 +284,9 @@ def main(argv=None):
     cases = [{"case_id": name, "metal": metal, "smiles": smiles, "split": "demonstration"}
              for name, metal, smiles in CASES]
     if args.suite:
-        from adsorption_support.search_benchmark import materialize_suite
-        args.case_manifest = materialize_suite(output / "frozen_inputs", suite=args.suite)
+        from adsorption_support.search_benchmark import materialize_suite, materialize_spatial_suite
+        args.case_manifest = (materialize_spatial_suite(output / "frozen_inputs") if args.suite == "spatial6" else
+                             materialize_suite(output / "frozen_inputs", suite=args.suite))
     if args.case_manifest:
         cases = json.loads(args.case_manifest.read_text(encoding="utf-8"))["cases"]
         report["case_manifest_sha256"] = hashlib.sha256(args.case_manifest.read_bytes()).hexdigest()

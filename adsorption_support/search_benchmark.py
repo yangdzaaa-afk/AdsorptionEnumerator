@@ -82,3 +82,50 @@ def materialize_suite(directory, suite="representative12"):
         "holdout_use": "preserved_split;do_not_tune_parameters_from_holdout_results"},
         ensure_ascii=False, indent=2, allow_nan=False), encoding="utf-8")
     return manifest
+
+
+def materialize_spatial_suite(directory):
+    """Unrelaxed synthetic 3D/defect inputs with a frozen development/holdout split."""
+    import numpy as np
+    from ase.cluster import Icosahedron
+    from ase.spacegroup import crystal
+    directory = Path(directory).expanduser().resolve()
+    directory.mkdir(parents=True, exist_ok=False)
+    rutile = crystal(["Ti", "O"], basis=[(0, 0, 0), (.305, .305, 0)], spacegroup=136,
+                     cellpar=[4.584, 4.584, 2.953, 90, 90, 90])
+    oxide = build.surface(rutile, (1, 1, 0), 3, vacuum=10.).repeat((2, 2, 1))
+    vacancy = oxide.copy()
+    del vacancy[max((i for i, a in enumerate(vacancy) if a.symbol == "O"), key=lambda i: vacancy.positions[i, 2])]
+    alloy = build.fcc111("Cu", size=(3, 3, 3), vacuum=10.)
+    alloy[-1].symbol = "Ag"
+    support = build.surface(build.bulk("MgO", "rocksalt", a=4.21), (1, 0, 0), 3, vacuum=10.).repeat((3, 3, 1))
+    cluster = Icosahedron("Ag", 2)
+    cluster.positions += np.array([.5, .5, 0.]) @ support.cell - cluster.positions.mean(axis=0)
+    cluster.positions[:, 2] += support.positions[:, 2].max()+2.5-cluster.positions[:, 2].min()
+    supported = support+cluster
+    supported.center(vacuum=10., axis=2)
+    particle = Icosahedron("Ag", 2)
+    particle.center(vacuum=10.)
+    recipes = [
+        ("Pt211-step", build.fcc211("Pt", size=(3, 2, 3), vacuum=10.), "development", "slab"),
+        ("CuAg111-alloy", alloy, "holdout", "slab"),
+        ("rutile110", oxide, "development", "slab"),
+        ("rutile110-O-vacancy", vacancy, "holdout", "slab"),
+        ("Ag13-MgO-interface", supported, "holdout", "slab"),
+        ("Ag13-isolated", particle, "development", "particle")]
+    cases = []
+    for name, atoms, split, mode in recipes:
+        path = directory/f"POSCAR_{name}"
+        Poscar(AseAtomsAdaptor.get_structure(atoms), sort_structure=False).write_file(path)
+        cases.append({"case_id": name, "poscar": path.name, "slab_sha256": file_identity(path)["sha256"],
+            "smiles": "NO", "split": split, "sampling": {"geometry_mode": mode, "max_denticity": 2,
+                "conformers": 1, "distance_scales": [1.], "off_symmetry": 0},
+            "site_types": ["ontop", "bridge", "hollow"],
+            "site_backends": ["native", "spatial", "pymatgen", "acat", "autoadsorbate"],
+            "reference_kind": "synthetic_unrelaxed_geometry;not_a_DFT_reference"})
+    path = directory/"cases.json"
+    path.write_text(json.dumps({"schema_version": "independent-spatial-suite6-1", "cases": cases,
+        "holdout_use": "preserve_split;do_not_tune_on_holdout",
+        "scope": "finite_site_coverage_and_complete_generation;not_DFT_stability_or_exhaustiveness"},
+        ensure_ascii=False, indent=2), encoding="utf-8")
+    return path

@@ -16,7 +16,7 @@ from ase.geometry import minkowski_reduce
 import numpy as np
 from scipy.spatial import ConvexHull, QhullError, Voronoi, cKDTree
 
-from .geometry import surface_frame, unwrap_slab
+from .geometry import surface_frame, unwrap_slab, boundary_conditions, GeometryLattice
 from .site_identity import topology_key
 from .sites import (_budget_features, _hollow_kind, _nearest_scale,
                     _stacking_environment, _unit, enumerate_periodic_sites)
@@ -30,7 +30,7 @@ def _worker(request, *, python=None, cancel_event=None, timeout=120):
     root = str(Path(__file__).resolve().parents[1])
     environment["PYTHONPATH"] = root + os.pathsep + environment.get("PYTHONPATH", "")
     for variable in ("OPENBLAS_NUM_THREADS", "OMP_NUM_THREADS"):
-        environment.setdefault(variable, "1")
+        environment[variable] = "1"
     process = subprocess.Popen([python or sys.executable, "-B", "-m", "adsorption_support.site_worker"],
                                stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                                text=True, encoding="utf-8", env=environment)
@@ -38,9 +38,9 @@ def _worker(request, *, python=None, cancel_event=None, timeout=120):
     try:
         while True:
             if cancel_event is not None and cancel_event.is_set():
-                raise InterruptedError("CatKit 位点识别已取消。")
+                raise InterruptedError("外部位点识别已取消。")
             if time.monotonic() - start > timeout:
-                raise ValueError("CatKit 位点识别超过时间预算。")
+                raise ValueError("外部位点识别超过时间预算。")
             try:
                 output, diagnostics = process.communicate(payload, timeout=.2)
                 break
@@ -49,9 +49,9 @@ def _worker(request, *, python=None, cancel_event=None, timeout=120):
         try:
             result = json.loads(output)
         except (ValueError, TypeError) as error:
-            raise ValueError(f"CatKit 后端未返回有效数据：{diagnostics[-2000:]}") from error
+            raise ValueError(f"外部位点后端未返回有效数据：{diagnostics[-2000:]}") from error
         if process.returncode or not result.get("ok"):
-            raise ValueError(f"CatKit 后端失败：{result.get('error', diagnostics[-2000:])}")
+            raise ValueError(f"外部位点后端失败：{result.get('error', diagnostics[-2000:])}")
         return result
     finally:
         if process.poll() is None:
@@ -65,18 +65,20 @@ class _Context:
         self.slab = unwrap_slab(slab)
         self.normal, self.frame = surface_frame(self.slab)
         self.cell = slab.lattice.matrix
-        self.reduced, self.reduction = minkowski_reduce(self.cell, pbc=(True, True, False))
+        self.pbc = np.asarray(boundary_conditions(slab)["geometry_search_pbc"])
+        self.particle = not self.pbc.any()
+        self.reduced, self.reduction = minkowski_reduce(self.cell, pbc=self.pbc)
         self.reduced = np.asarray(self.reduced)
         self.reduction = np.asarray(self.reduction, dtype=int)
         self.inverse = np.linalg.inv(self.reduced)
         unwrapped = np.rint(self.slab.frac_coords - slab.frac_coords).astype(int)
         base = np.zeros((len(slab), 3), dtype=int)
-        base[:, :2] = -np.floor(self.slab.cart_coords @ self.inverse[:, :2] + 1e-8).astype(int)
+        base[:, self.pbc] = -np.floor((self.slab.cart_coords @ self.inverse)[:, self.pbc] + 1e-8).astype(int)
         self.base_images = unwrapped + base @ self.reduction
         self.centers = slab.cart_coords + self.base_images @ self.cell
         self.exposed = {side: sorted({i for site in native if site["side"] == side
                                      for i in site["exposed_surface_indices"]})
-                        for side in (sides or {site["side"] for site in native})}
+                        for side in (("top",) if self.particle else sides or {site["side"] for site in native})}
         self.cloud_atoms = self.cloud_records(range(len(slab)), 2)
         self.cloud = np.asarray([atom["coordinate"] for atom in self.cloud_atoms])
         self.tree = cKDTree(self.cloud)
@@ -87,7 +89,8 @@ class _Context:
 
     def cloud_records(self, indices, extent):
         records = []
-        for x, y in product(range(-extent, extent + 1), repeat=2):
+        for x, y in product(range(-extent, extent + 1) if self.pbc[0] else (0,),
+                            range(-extent, extent + 1) if self.pbc[1] else (0,)):
             shift = np.array([x, y, 0]) @ self.reduction
             for index in indices:
                 image = self.base_images[index] + shift
@@ -98,14 +101,14 @@ class _Context:
 
     def central(self, coordinate):
         fractional = np.asarray(coordinate) @ self.inverse
-        return bool(np.all(fractional[:2] >= -1e-7) and np.all(fractional[:2] < 1 - 1e-7))
+        return bool(np.all(fractional[self.pbc] >= -1e-7) and np.all(fractional[self.pbc] < 1 - 1e-7))
 
     def record(self, coordinate, atoms, side, source, *, direction=None):
         coordinate = np.asarray(coordinate, dtype=float)
         outward = self.normal if side == "top" else -self.normal
         kind = "ontop" if len(atoms) == 1 else "bridge" if len(atoms) == 2 else "hollow"
         fractional = self.original.lattice.get_fractional_coords(coordinate)
-        shift = np.r_[np.floor(fractional[:2] + 1e-8).astype(int), 0]
+        shift = np.where(self.pbc, np.floor(fractional + 1e-8), 0).astype(int)
         coordinate = coordinate - shift @ self.cell
         endpoints = [{**a, "image": (np.asarray(a["image"]) - shift).tolist(),
                       "coordinate": np.asarray(a["coordinate"]) - shift @ self.cell} for a in atoms]
@@ -114,9 +117,11 @@ class _Context:
             _, _, axes = np.linalg.svd(positions - positions.mean(axis=0), full_matrices=False)
             direction = axes[-1]
         direction = _unit(outward if direction is None else direction)
-        if direction @ outward < 0:
+        if self.particle:
+            outward = direction
+        elif direction @ outward < 0:
             direction = -direction
-        descriptor = coordinate - np.r_[np.floor((coordinate @ self.inverse)[:2] + 1e-8), 0] @ self.reduced
+        descriptor = coordinate - np.where(self.pbc, np.floor(coordinate @ self.inverse + 1e-8), 0) @ self.reduced
         hollow = _hollow_kind(len(atoms)) if kind == "hollow" else None
         flags = (["nonplanar_or_step_patch"] if np.ptp([np.dot(a["coordinate"], outward) for a in endpoints]) > .25 * self.scale else [])
         features = _budget_features(descriptor, endpoints, outward, self.scale, self.cloud,
@@ -197,14 +202,55 @@ def _catkit(context, side, *, python=None, path=None, cancel_event=None):
     return result, {k: v for k, v in response.items() if k != "sites"}
 
 
+def _external(context, side, name, *, cancel_event=None):
+    frame = context.frame.copy()
+    if side == "bottom" and not context.particle:
+        frame[:, 1:] *= -1
+    path = Path(__file__).resolve().parents[1] / ".backends" / "site-tools"
+    request = {"backend": name, "symbols": [s.specie.symbol for s in context.slab],
+               "positions": (context.centers @ frame).tolist(), "cell": (context.cell @ frame).tolist(),
+               "pbc": context.pbc.tolist(), "package_path": str(path) if path.is_dir() else None}
+    reply = _worker(request, cancel_event=cancel_event)
+    records, ambiguous = [], 0
+    for raw in reply["sites"]:
+        coordinate = np.asarray(raw["coordinate"]) @ frame.T
+        if not context.central(coordinate):
+            continue
+        endpoints, used = [], set()
+        for index in raw["indices"]:
+            if not 0 <= index < len(context.slab):
+                raise ValueError("外部算法改变了基底原子身份。")
+            candidates = [(np.linalg.norm(a["coordinate"]-coordinate), a) for a in context.cloud_atoms
+                          if a["index"] == index and (a["index"], tuple(a["image"])) not in used]
+            candidates.sort(key=lambda entry: (entry[0], tuple(entry[1]["image"])))
+            if not candidates:
+                raise ValueError("外部位点缺少一致的周期端点。")
+            if (len(candidates) > 1 and abs(candidates[0][0]-candidates[1][0]) < 1e-6
+                    and raw["indices"].count(index) == 1):
+                ambiguous += 1
+                endpoints = []
+                break
+            atom = candidates[0][1]
+            endpoints.append(atom)
+            used.add((index, tuple(atom["image"])))
+        if endpoints:
+            record = context.record(coordinate, endpoints, side, name,
+                                    direction=np.asarray(raw["normal"]) @ frame.T)
+            record["external_site_label"] = raw.get("site_label")
+            records.append(record)
+    return records, {key: value for key, value in {**reply, "ambiguous_image_proposals_skipped": ambiguous}.items()
+                     if key not in {"sites", "ok"}}
+
+
 def merge_sites(slab, records, tolerance=1e-5):
     """Merge only coincident proposals with identical coherent topology."""
     result, groups = [], defaultdict(list)
+    lattice = GeometryLattice(slab.lattice.matrix, pbc=boundary_conditions(slab)["geometry_search_pbc"])
     for value in records:
         site = deepcopy(value)
         key = topology_key(site)
         for prior in groups[key]:
-            distance = slab.lattice.get_distance_and_image(
+            distance = lattice.get_distance_and_image(
                 slab.lattice.get_fractional_coords(prior["coordinate"]),
                 slab.lattice.get_fractional_coords(site["coordinate"]),
                 jimage=None)[0]
@@ -259,8 +305,8 @@ def enumerate_joint_sites(slab, site_types=("ontop", "bridge", "hollow"), *,
                           seed=61453, side="top", catkit_python=None, catkit_path=None,
                           cancel_event=None, max_image_extent=4, allow_partial=False):
     backends = tuple(dict.fromkeys(backends))
-    if not backends or set(backends) - {"native", "voronoi", "catkit", "pymatgen"}:
-        raise ValueError("位点后端必须为 native / voronoi / catkit / pymatgen。")
+    if not backends or set(backends) - {"native", "spatial", "voronoi", "catkit", "pymatgen", "acat", "autoadsorbate"}:
+        raise ValueError("位点后端必须为 native / spatial / voronoi / catkit / pymatgen / acat / autoadsorbate。")
     if isinstance(max_image_extent, bool) or int(max_image_extent) != max_image_extent or max_image_extent < 2:
         raise ValueError("周期 Voronoi 最大复制范围必须为至少 2 的整数。")
     native_issue = None
@@ -287,11 +333,25 @@ def enumerate_joint_sites(slab, site_types=("ontop", "bridge", "hollow"), *,
         for face in context.exposed:
             if cancel_event is not None and cancel_event.is_set():
                 raise InterruptedError("联合位点枚举已取消。")
-            for name in ("pymatgen", "voronoi", "catkit"):
+            for name in ("spatial", "pymatgen", "voronoi", "catkit", "acat", "autoadsorbate"):
                 if name not in backends:
                     continue
+                if context.particle and name in {"pymatgen", "voronoi", "catkit"}:
+                    diagnostics["backends"].setdefault(name, {})[face] = {
+                        "status": "unsupported", "reason": "periodic_slab_algorithm;particle_uses_3D_backends", "proposals": 0}
+                    continue
+                if name == "acat" and set(slab.symbol_set) & {"H", "C", "N", "O", "F", "S", "X"}:
+                    diagnostics["backends"].setdefault(name, {})[face] = {
+                        "status": "unsupported", "reason": "ACAT_filters_substrate_elements;use_native_spatial_or_AutoAdsorbate", "proposals": 0}
+                    continue
                 try:
-                    if name == "pymatgen":
+                    if name == "spatial":
+                        from .sites import enumerate_spatial_sites
+                        proposals = enumerate_spatial_sites(slab, side=face, cancel_event=cancel_event)
+                        info = {"accessibility": "straight_probe_paths;not_complete_pore_connectivity"}
+                    elif name in {"acat", "autoadsorbate"}:
+                        proposals, info = _external(context, face, name, cancel_event=cancel_event)
+                    elif name == "pymatgen":
                         from .pymatgen_sites import enumerate_asf
                         proposals, info = enumerate_asf(context, face, cancel_event=cancel_event)
                     elif name == "catkit":
@@ -327,6 +387,7 @@ def enumerate_joint_sites(slab, site_types=("ontop", "bridge", "hollow"), *,
     selected = set(site_types) | ({"off_symmetry"} if off_symmetry and "native" in backends else set())
     records = [s for s in records if s["site_type"] in selected]
     sites = merge_sites(slab, records)
+    diagnostics["exclusive_union_sites"] = {name: sum(s["sources"] == [name] for s in sites) for name in backends}
     diagnostics.update(proposals=len(records), union_sites=len(sites), merged=len(records) - len(sites),
         surface_selection={name: ("independent_ASF_height" if name == "pymatgen" else "native_exposure")
                            for name in backends})

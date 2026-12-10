@@ -95,14 +95,14 @@ def qualify_endpoint(relaxed, review, geometry_reason=None):
             "level": "ML_reviewed" if reviewed else "ML_converged" if converged else "geometry_valid" if geometry else "geometry_rejected"}
 
 
-def internal_geometry_change(initial, final, bonds, *, cell=None):
+def internal_geometry_change(initial, final, bonds, *, cell=None, pbc=(True, True, False)):
     """Atom-mapped geometric changes; no strain energy or universal cutoff."""
     if bonds is None:
         return {"status": "graph_unknown", "strain_energy_calculated": False}
     initial, final = np.asarray(initial, dtype=float), np.asarray(final, dtype=float)
     def vector(points, i, j):
         delta = points[i]-points[j]
-        return find_mic(delta, cell, pbc=[True, True, False])[0] if cell is not None else delta
+        return find_mic(delta, cell, pbc=pbc)[0] if cell is not None else delta
     neighbors = [set() for _ in initial]
     stretches, angles, torsions = [], [], []
     for bond in bonds:
@@ -150,10 +150,12 @@ def review_endpoint(slab, initial_coords, symbols, positions, bonds, policy, *, 
     if points.shape != (n + len(symbols), 3) or not np.isfinite(points).all():
         return {"version": VERSION, "passed": False, "findings": ["invalid_endpoint_coordinates"]}
     cell = slab.lattice.matrix
+    from .geometry import boundary_conditions
+    pbc = boundary_conditions(slab)["geometry_search_pbc"]
     radii = covalent_radii[[atomic_numbers[s] for s in symbols]]
     metal_radii = covalent_radii[[atomic_numbers[str(s.specie)] for s in slab]]
     ads = points[n:]
-    _, distances = get_distances(ads, points[:n], cell=cell, pbc=[True, True, False])
+    _, distances = get_distances(ads, points[:n], cell=cell, pbc=pbc)
     ratios = distances / (radii[:, None] + metal_radii[None, :])
     if np.min(ratios) < .55:
         findings.append("extreme_interface_overlap")
@@ -180,10 +182,10 @@ def review_endpoint(slab, initial_coords, symbols, positions, bonds, policy, *, 
         findings.append("molecular_identity_unverified")
     elif bonds is not None:
         expected = {tuple(sorted((int(b["i"]), int(b["j"])))) for b in bonds}
-        _, pairs = get_distances(ads, cell=cell, pbc=[True, True, False])
+        _, pairs = get_distances(ads, cell=cell, pbc=pbc)
         actual = {(i, j) for i in range(len(ads)) for j in range(i + 1, len(ads))
                   if pairs[i, j] <= 1.25 * (radii[i] + radii[j])}
-        _, initial_pairs = get_distances(np.asarray(initial_coords), cell=cell, pbc=[True, True, False])
+        _, initial_pairs = get_distances(np.asarray(initial_coords), cell=cell, pbc=pbc)
         identity_evidence.update(status="measured", lost_bonds=[list(pair) for pair in sorted(expected-actual)],
                                  added_bonds=[list(pair) for pair in sorted(actual-expected)])
         identity_evidence["bond_lengths"] = [
@@ -197,7 +199,7 @@ def review_endpoint(slab, initial_coords, symbols, positions, bonds, policy, *, 
             if symbol != "H":
                 continue
             owners = sorted(j if i == h else i for i, j in expected if h in (i, j) and symbols[j if i == h else i] != "H")
-            _, h_distances = get_distances(ads[h:h+1], points[heavy], cell=cell, pbc=[True, True, False]) if heavy else (None, None)
+            _, h_distances = get_distances(ads[h:h+1], points[heavy], cell=cell, pbc=pbc) if heavy else (None, None)
             nearest = int(np.argmin(h_distances)) if heavy else None
             owner = heavy[nearest] if nearest is not None else None
             identity_evidence["hydrogen_ownership"].append({"hydrogen_index": h, "expected_owners": owners,
@@ -215,7 +217,7 @@ def review_endpoint(slab, initial_coords, symbols, positions, bonds, policy, *, 
         if np.any((pairs + .1 < direct) & (pairs < .75 * (radii[:, None] + radii[None, :]))):
             findings.append("periodic_copy_contact")
     initial = np.asarray(slab.cart_coords)
-    delta, motion = find_mic(points[:n] - initial, cell, pbc=[True, True, False])
+    delta, motion = find_mic(points[:n] - initial, cell, pbc=pbc)
     flags = slab.site_properties.get("selective_dynamics")
     if flags is not None:
         fractional_motion = delta @ np.linalg.inv(cell)
@@ -230,13 +232,13 @@ def review_endpoint(slab, initial_coords, symbols, positions, bonds, policy, *, 
     mid = float((np.min(initial @ normal) + np.max(initial @ normal)) / 2)
     old_side = float(np.mean(np.asarray(initial_coords) @ normal) - mid)
     new_side = float(np.mean(ads @ normal) - mid)
-    if old_side * new_side < 0 and min(abs(old_side), abs(new_side)) > .5:
+    if any(pbc) and old_side * new_side < 0 and min(abs(old_side), abs(new_side)) > .5:
         findings.append("adsorption_side_changed")
     identity_events = {e["event"] for e in events} & {
         "internal_dissociation", "hydrogen_transfer", "desorption_trend"}
     findings.extend(sorted(identity_events))
     return {"version": VERSION, "passed": not findings, "policy": dict(policy),
-            "internal_geometry_change": internal_geometry_change(initial_coords, ads, bonds, cell=cell),
+            "internal_geometry_change": internal_geometry_change(initial_coords, ads, bonds, cell=cell, pbc=pbc),
             "identity_evidence": identity_evidence,
             "findings": sorted(set(findings)), "closest_eligible_contact": contact,
             "substrate_max_displacement_angstrom": float(motion.max(initial=0)),

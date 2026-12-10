@@ -60,7 +60,8 @@ DEFAULTS = {
 
 PIPELINES = {"periodic_contact_v3": "周期接触与分层采样 v3"}
 SURFACE_SIDES = {"top": "上表面", "bottom": "下表面", "both": "双面"}
-GEOMETRY_MODES = {"slab": "自动检查真空表面", "manual": "手动指定表面模式（记录判断依据）"}
+GEOMETRY_MODES = {"slab": "自动检查真空表面", "manual": "手动指定表面模式（记录判断依据）",
+                  "particle": "独立颗粒（三维非周期）"}
 CHEMISTRY_POLICIES = {"chon": "CHON 完整分子化学分析", "geometry": "保留全部几何假设"}
 BINDING_LABELS = {"single": "单齿", "chelate_same_center": "双齿连接同一中心", "cross_center": "双齿跨两个中心",
                   "pi": "π 接触", "ring": "环面接触", "free": "自由取向", "triple": "三齿（实验）"}
@@ -1395,7 +1396,7 @@ class AdsorptionApp:
                 from .site_backends import enumerate_joint_sites
                 from .backend_config import BackendOptions
                 from .conformers import build_conformers
-                slab = read_surface_structure(config["poscar"])
+                slab = read_surface_structure(config["poscar"], mode=config["options"]["geometry_mode"])
                 inspect_surface(slab, mode=config["options"]["geometry_mode"])
                 slab.make_supercell(config["repeat"])
                 keywords = dict(side=config["options"]["surface_side"],

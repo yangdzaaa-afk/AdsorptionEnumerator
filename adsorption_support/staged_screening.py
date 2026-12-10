@@ -213,6 +213,8 @@ def screen_relax(run, settings, *, cancel_event=None, log=None, calculator_facto
     run = Path(run).expanduser().resolve(strict=True)
     metadata_path = run / "metadata.json"
     metadata = json.loads(metadata_path.read_text(encoding="utf-8"))
+    from .geometry import SamplingOptions
+    sampling = SamplingOptions.from_dict(metadata["sampling"])
     say = log or (lambda message: None)
     identity = input_identity(run, metadata, settings, calculator_factory is not None)
     if resume:
@@ -312,6 +314,8 @@ def screen_relax(run, settings, *, cancel_event=None, log=None, calculator_facto
         substrate_ids = [i - 1 for i in metadata["substrate_poscar_indices"]]
         adsorbate_ids = [i - 1 for i in metadata["adsorbate_poscar_indices"]]
         slab = Structure.from_sites([first[i] for i in substrate_ids], to_unit_cell=False)
+        from .surface_input import apply_geometry_mode
+        slab = apply_geometry_mode(slab, sampling.geometry_mode)
         symbols = [str(first[i].specie) for i in adsorbate_ids]
         inverse = {output: i for i, output in enumerate(substrate_ids + adsorbate_ids)}
         order = [inverse[i] for i in range(len(first))]
@@ -381,7 +385,7 @@ def screen_relax(run, settings, *, cancel_event=None, log=None, calculator_facto
                         raise InterruptedError("预优化已停止；续接时从此起点重做当前尝试。")
                     review = review_endpoint(slab, row["coords"], symbols, relaxed["positions"], bonds,
                                              settings.admission, events=relaxed["events"])
-                    endpoint = _endpoint(row, slab, symbols, relaxed["positions"])
+                    endpoint = _endpoint(row, slab, symbols, relaxed["positions"], sampling)
                     energy = relaxed["trajectory"][-1]["energy_eV"] if relaxed["trajectory"] else None
                     qualification = qualify_endpoint(relaxed, review, endpoint["endpoint_geometry_reason"])
                     item = {"candidate_id": row["candidate_id"], "source_file": "../" + row["file"],

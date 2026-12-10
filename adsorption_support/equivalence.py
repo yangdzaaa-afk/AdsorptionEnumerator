@@ -181,6 +181,47 @@ class ContactEquivalence:
         self._fingerprint_buckets[self._bucket(fingerprint)].append(index)
 
 
+class OrientationOrbit:
+    """Bounded strict stabilizer of a fixed target and labeled contact graph.
+
+    Coordinates are compared before constructing/screening a pose. Molecular
+    permutations come from the existing graph engine, with the anchor fixed.
+    Missing graph evidence uses identity only; archive exhaustion keeps poses.
+    """
+    def __init__(self, molecule, symmetry, target, contacts, anchor, normal, work, limit=512):
+        self.entries, self.actions = [], []
+        self.limit, self.work, self.tolerance = limit, work, 1e-7
+        matcher = ContactEquivalence(symmetry.slab, molecule, self.tolerance,
+                                     approximate=True, substrate_symmetry=symmetry)
+        target = np.asarray(target)
+        for rotation, translation in symmetry.operations:
+            if not np.allclose(rotation @ normal, normal, atol=1e-7):
+                continue
+            distance, shift = symmetry.lattice.get_distance_and_image(
+                symmetry.lattice.get_fractional_coords(target),
+                symmetry.lattice.get_fractional_coords(target @ rotation.T + translation))
+            if distance > 1e-7:
+                continue
+            for permutation in matcher.permutations:
+                if permutation[anchor] == anchor and matcher._contact_match(
+                        contacts, contacts, permutation, rotation, translation, np.asarray(shift), tolerance=1e-7):
+                    self.actions.append((rotation, list(permutation)))
+        work["stabilizer_actions_max"] = max(work.get("stabilizer_actions_max", 0), len(self.actions))
+
+    def redundant(self, relative):
+        self.work["proposed"] = self.work.get("proposed", 0) + 1
+        for rotation, permutation in self.actions:
+            transformed = (relative @ rotation.T)[permutation]
+            if any(np.max(np.linalg.norm(old-transformed, axis=1)) <= self.tolerance for old in self.entries):
+                self.work["omitted"] = self.work.get("omitted", 0) + 1
+                return True
+        if len(self.entries) < self.limit:
+            self.entries.append(relative.copy())
+        else:
+            self.work["archive_limit_retained"] = self.work.get("archive_limit_retained", 0) + 1
+        return False
+
+
 class StructuralNovelty:
     """Bounded, geometry-only feedback; never a filter or energy surrogate.
 
