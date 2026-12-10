@@ -26,7 +26,7 @@ sys.path.insert(0, str(ROOT))
 
 CASES = (("Cu111-water", "Cu", "O"), ("Cu111-carbon-dioxide", "Cu", "O=C=O"),
          ("Ag111-pyridine", "Ag", "n1ccccc1"))
-STRATEGIES = ("stratified", "adaptive", "structural", "local", "archive", "multiscale-shallow", "multiscale", "internal", "constrained")
+STRATEGIES = ("stratified", "adaptive", "structural", "local", "archive", "multiscale-shallow", "multiscale", "internal", "constrained", "sites")
 
 
 def case_configuration(case, strategy, budget):
@@ -35,15 +35,16 @@ def case_configuration(case, strategy, budget):
     if strategy not in STRATEGIES:
         raise ValueError("不支持的基准搜索策略。")
     reserved = {"search_strategy", "novelty_policy", "novelty_archive", "local_refinement",
-                "local_search_policy", "local_max_depth", "max_candidates", "conformer_policy", "terminal_hydrogen_rotations", "chemical_exploration_fraction", "constrained_internal_samples"}
+                "local_search_policy", "local_max_depth", "max_candidates", "conformer_policy", "terminal_hydrogen_rotations", "chemical_exploration_fraction", "constrained_internal_samples", "site_sampling_policy"}
     supplied = case.get("sampling", {})
     if not isinstance(supplied, dict) or set(supplied) & reserved:
         raise ValueError("逐体系 sampling 不能覆盖搜索策略或总预算。")
     physical = {"conformers": 1, "off_symmetry": 0, "max_denticity": 1,
                 "binding_kinds": ["single", "free"], "distance_policy": "auto", "distance_scales": [1.],
                 "budget_per_stratum": max(64, budget), "free_orientations": 16, **supplied}
-    policy = {"search_strategy": "stratified" if strategy == "stratified" else "adaptive",
-              "novelty_policy": "retention" if strategy in {"stratified", "adaptive"} else "structural",
+    policy = {"search_strategy": "stratified" if strategy in {"stratified", "sites"} else "adaptive",
+              "novelty_policy": "retention" if strategy in {"stratified", "adaptive", "sites"} else "structural",
+              "site_sampling_policy": "representative_first_v1" if strategy == "sites" else "all",
               "local_refinement": strategy in {"local", "multiscale-shallow", "multiscale"},
               "novelty_archive": "stratified" if strategy in {"archive", "multiscale-shallow", "multiscale"} else "bounded",
               "local_search_policy": "multiscale" if strategy in {"multiscale-shallow", "multiscale"} else "fixed",
@@ -173,6 +174,7 @@ def run_case(program, poscar, root, case_id, smiles, seed, strategy, budget, *, 
                    local_refinement=metadata.get("local_refinement"),
                    search_preparation=metadata.get("search_preparation"),
                    generation_work=metadata.get("generation_work"), conformers=metadata.get("conformers"),
+                   site_backends=metadata.get("site_backends"),
                    coverage_assessment=metadata.get("coverage_assessment"),
                    surface_internal_sampling=metadata.get("surface_internal_sampling"),
                    selection_manifest=file_identity(selection_path),

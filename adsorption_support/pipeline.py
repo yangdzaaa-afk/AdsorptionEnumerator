@@ -277,7 +277,13 @@ def generate_periodic(poscar, adsorbate, output, *, sampling, site_types, repeat
     report_stage("识别位点")
     try:
         site_backend_info = None
-        if backend is not None:
+        if sampling.site_catalog:
+            from .site_catalog import load_catalog
+            sites, site_backend_info = load_catalog(sampling.site_catalog, slab,
+                site_types=selected, side=sampling.surface_side,
+                off_symmetry=sampling.off_symmetry, seed=seed)
+            say(f"复用已核验基底位点库：{len(sites)} 个完整位点。")
+        elif backend is not None:
             from .site_backends import enumerate_joint_sites
             sites, site_backend_info = enumerate_joint_sites(
                 slab, selected, off_symmetry=sampling.off_symmetry, seed=seed,
@@ -292,6 +298,41 @@ def generate_periodic(poscar, adsorbate, output, *, sampling, site_types, repeat
         return _cancelled_preparation(output, source, sampling)
     if not sites:
         raise ValueError("指定表面没有生成可接近的位点。")
+    symmetry_cache = {}
+    if sampling.site_catalog and sampling.site_sampling_policy == "all":
+        from .geometry import SubstrateSymmetry
+        # New catalogs have their own explicit parameter version. Historical
+        # runs without a catalog retain the earlier pose-equivalence policy.
+        symmetry_cache[1e-5] = SubstrateSymmetry(slab, slab_tolerance=1e-5)
+        if sampling.similarity_tol > 0:
+            symmetry_cache[.06] = SubstrateSymmetry(slab, slab_tolerance=.06, proposal_tolerance=.18)
+        site_backend_info["substrate_equivalence_policy"] = "catalog-independent-tolerances-1"
+    if sampling.site_sampling_policy == "representative_first_v1":
+        from .site_catalog import _site_id
+        from .site_symmetry import classify_sites
+        for site in sites:
+            site.setdefault("site_id", _site_id(site))
+        try:
+            equivalence_info = classify_sites(slab, sites, cancel_event=cancel_event, symmetry_cache=symmetry_cache)
+        except InterruptedError:
+            return _cancelled_preparation(output, source, sampling)
+        site_backend_info = {**(site_backend_info or {}), "equivalence": equivalence_info,
+            "sampling_policy": sampling.site_sampling_policy}
+        sampling._site_representative_approximate = not (backend is not None and backend.research_goal == "training_data")
+        sampling._substrate_symmetry = symmetry_cache.get(1e-5)
+        sampling._combination_registry = {}
+    if sampling.selected_site_ids:
+        from .site_constraints import restrict_sites
+        complete_count = len(sites)
+        sites, pool, combinations = restrict_sites(sites, sampling.selected_site_ids,
+            sampling.site_selection_mode, sampling.site_combinations)
+        sampling._selected_endpoint_pool = pool
+        sampling._selected_site_combinations = combinations
+        from .site_constraints import endpoint_key
+        sampling._selected_site_groups = [{endpoint_key(a) for a in s["surface_atoms"]} for s in sites]
+        site_backend_info = {**(site_backend_info or {}), "selected_site_ids": list(sampling.selected_site_ids),
+                             "complete_catalog_count": complete_count, "selected_count": len(sites),
+                             "selection_mode": sampling.site_selection_mode, "combinations": sampling.site_combinations}
     counts = dict(Counter(site["site_type"] for site in sites))
     surface_chemistry = annotate_surface_sites(slab, sites)
     screen.surface_analysis = surface_chemistry
@@ -366,7 +407,8 @@ def generate_periodic(poscar, adsorbate, output, *, sampling, site_types, repeat
     label = formula(molecule).lower()
     run = output / f"{label}_{datetime.now(timezone.utc):%Y%m%d_%H%M%S_%f}"
     run.mkdir(exist_ok=False)
-    strict = ContactEquivalence(slab, molecule, sampling.dedup_tol)
+    strict = ContactEquivalence(slab, molecule, sampling.dedup_tol,
+                               substrate_symmetry=symmetry_cache.get(1e-5))
     archive_class = StratifiedStructuralNovelty if sampling.novelty_archive == "stratified" else StructuralNovelty
     novelty = archive_class(slab, molecule) if adaptive and sampling.novelty_policy == "structural" else None
     frontier = LocalSearchFrontier(max_depth=sampling.local_max_depth) if sampling.local_refinement and sampling.local_search_policy == "multiscale" else None
@@ -376,7 +418,8 @@ def generate_periodic(poscar, adsorbate, output, *, sampling, site_types, repeat
     training_draws = 0
     internal_queues = OrderedDict()
     internal_draws = 0
-    approximate = (ContactEquivalence(slab, molecule, sampling.similarity_tol, approximate=True)
+    approximate = (ContactEquivalence(slab, molecule, sampling.similarity_tol, approximate=True,
+                   substrate_symmetry=symmetry_cache.get(.06))
                    if sampling.similarity_tol > 0 else None)
     elements = list(dict.fromkeys([site.specie.symbol for site in slab] + symbols))
     all_symbols = [site.specie.symbol for site in slab] + symbols
@@ -550,6 +593,7 @@ def generate_periodic(poscar, adsorbate, output, *, sampling, site_types, repeat
                     "local_environment": str(site.get("environment", "unknown")),
                     "budget_group": site.get("budget_group", site.get("environment", "unknown")),
                     "placement_score": variant.get("placement_score"),
+                    "combination_equivalence_id": variant["mode"].get("combination_equivalence_id"),
                     "flags": flags, "flag_count": len(flags),
                     "chemical_roles": variant["mode"].get("chemical_roles"),
                     "chemical_exploration": bool(variant["mode"].get("chemical_exploration")),

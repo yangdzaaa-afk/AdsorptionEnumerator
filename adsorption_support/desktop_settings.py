@@ -32,6 +32,7 @@ def effective_text(values, origin, *, compact=False):
     if compact:
         return f"配置：{origin}；距离：{distance}\n构象：{conformer}；SOAP {'开' if soap else '关'}；ML {'开' if model else '关'}"
     return (f"配置来源：{origin}\n实际距离：{distance}；构象：{conformer}（请求/上限 {values.get('conformers', '?')}）\n"
+            f"位点来源：{'独立位点库（生成前再校验）' if values.get('site_catalog') else '按本次位点后端重新枚举'}\n"
             f"SOAP {'开启' if soap else '关闭'}；ML {'开启' if model else '关闭'}；"
             f"原始起点上限 {values.get('max_candidates', '?')}；推荐上限 {values.get('selection_budget', '?')}。"
             "预算是计算上限，实际构象与覆盖情况在摘要中单独报告。")

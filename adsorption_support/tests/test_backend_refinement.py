@@ -75,7 +75,7 @@ def test_generation_integrates_joint_sites_and_soap_preserving_original_poscars(
     assert result["backend"]["status"] == "completed", result["backend"].get("error")
     assert len(result["backend"]["recommended"]) == 2
     meta = json.loads(Path(result["metadata"]).read_text(encoding="utf-8"))
-    assert meta["site_backends"]["version"] == "periodic-site-union-1.0"
+    assert meta["site_backends"]["version"] == "periodic-site-union-1.1"
     assert meta["backend_refinement"]["status"] == "completed"
     assert meta["energy_model"] is None
     replay = program.parser().parse_args(meta["replay_argv"][3:])

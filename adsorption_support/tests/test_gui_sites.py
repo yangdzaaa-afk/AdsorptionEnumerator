@@ -1,0 +1,151 @@
+"""One shared viewport, no molecule prerequisite, real reusable site pool."""
+from pathlib import Path
+import time
+
+import pytest
+
+from adsorption_support import gui
+from adsorption_support.tests import test_gui as base_gui
+
+
+@pytest.fixture
+def ui_root(monkeypatch):
+    yield from base_gui.tk_root.__wrapped__(monkeypatch)
+
+
+def wait(root, predicate, timeout=20):
+    deadline = time.monotonic() + timeout
+    while not predicate() and time.monotonic() < deadline:
+        root.update()
+        time.sleep(.01)
+    assert predicate()
+
+
+def test_independent_site_stage_shares_viewport_and_applies_real_selection(ui_root, tmp_path):
+    source = Path(__file__).parents[1] / "examples/POSCAR_Cu111"
+    app = gui.create_app(ui_root, lambda **kwargs: None, dict(gui.DEFAULTS,
+        poscar=str(source), adsorbate="", output=str(tmp_path / "output"), off_symmetry=0))
+    app.analyze_substrate_sites()
+    panel = app._site_panel
+    try:
+        wait(ui_root, lambda: panel.result is not None or (not panel.busy))
+        assert panel.result, panel.status.get()
+        assert len(panel.rows) == 24
+        assert panel.preview is app.input_preview
+        assert not any(w.winfo_class() == "Toplevel" for w in ui_root.winfo_children())
+        panel.clear_selection()
+        panel.filter.set("顶位")
+        panel.select_filtered()
+        assert len(panel.selected_ids) == 4
+        site_id = next(iter(panel.selected_ids))
+        panel.toggle_site(site_id)
+        assert len(panel.selected_ids) == 3
+        panel.add_sites([site_id, "unknown-site"])
+        assert len(panel.selected_ids) == 4
+        panel.select_representatives()
+        assert len(panel.selected_ids) == 4
+        panel.view_mode.set("严格代表")
+        panel.sync_sites(site_id)
+        assert len(panel.preview.site_display["visible_ids"]) == 4
+        assert panel.preview.site_display["highlighted_ids"]
+        panel.clear_selection()
+        panel.select_current_group()
+        assert panel.selected_ids
+        panel.select_representatives()
+        panel.box_mode.set(True)
+        panel.mount_preview()
+        assert panel.preview.site_box_mode
+        panel.apply()
+        ui_root.update()
+        assert app.notebook.select() == str(app.basic_tab)
+        assert not panel.preview.site_box_mode
+        assert app.values["site_catalog"].get() == panel.result["path"]
+        app.values["adsorbate"].set("name:NH3")
+        assert len(app.collect_config()["options"]["selected_site_ids"]) == 4
+        assert app.values["site_catalog"].get() == panel.result["path"]
+        app.values["repeat"].set("2,1,1")
+        panel.apply()
+        assert "变化" in panel.status.get()
+    finally:
+        panel.close()
+
+
+def test_manual_atom_selection_adds_a_preserved_user_candidate(ui_root, tmp_path):
+    source = Path(__file__).parents[1] / "examples/POSCAR_Cu111"
+    app = gui.create_app(ui_root, lambda **kwargs: None, dict(gui.DEFAULTS,
+        poscar=str(source), output=str(tmp_path / "output"), off_symmetry=0))
+    app.analyze_substrate_sites()
+    panel = app._site_panel
+    try:
+        wait(ui_root, lambda: not panel.busy)
+        assert panel.result, panel.status.get()
+        panel.manual_mode.set(True)
+        app._input_atom_picked({"poscar_index": 9, "image": [0, 0, 0]})
+        panel.manual_offset.set("0.12,0,0.2")
+        panel.add_manual()
+        wait(ui_root, lambda: not panel.busy)
+        assert len(panel.rows) == 25, panel.status.get()
+        assert any(s["sources"] == ["manual"] for s in panel.rows)
+    finally:
+        panel.close()
+
+
+def test_clearing_selection_cannot_silently_apply_all_sites(ui_root, tmp_path):
+    source = Path(__file__).parents[1] / "examples/POSCAR_Cu111"
+    app = gui.create_app(ui_root, lambda **kwargs: None, dict(gui.DEFAULTS,
+        poscar=str(source), output=str(tmp_path / "output"), off_symmetry=0))
+    app.analyze_substrate_sites()
+    panel = app._site_panel
+    try:
+        wait(ui_root, lambda: panel.result is not None or not panel.busy)
+        assert panel.result, panel.status.get()
+        panel.clear_selection()
+        panel.apply()
+        assert "至少选择" in panel.status.get()
+        assert not app.values["site_catalog"].get()
+    finally:
+        panel.close()
+
+
+def test_invalid_combination_does_not_partly_apply_catalog(ui_root, tmp_path):
+    source = Path(__file__).parents[1] / "examples/POSCAR_Cu111"
+    app = gui.create_app(ui_root, lambda **kwargs: None, dict(gui.DEFAULTS,
+        poscar=str(source), output=str(tmp_path / "output"), off_symmetry=0))
+    app.analyze_substrate_sites()
+    panel = app._site_panel
+    try:
+        wait(ui_root, lambda: not panel.busy)
+        panel.selection_mode.set("指定所选多齿组合")
+        panel.apply()
+        assert "2–3" in panel.status.get()
+        assert not app.values["site_catalog"].get()
+        assert app.values["site_sampling_policy"].get() == "all"
+    finally:
+        panel.close()
+
+
+def test_stale_background_site_result_cannot_replace_new_substrate(ui_root, tmp_path, monkeypatch):
+    import threading
+    from adsorption_support import site_panel
+    source = Path(__file__).parents[1] / "examples/POSCAR_Cu111"
+    entered, release = threading.Event(), threading.Event()
+    analyze = site_panel.analyze_request
+    def paused(*args, **kwargs):
+        entered.set()
+        assert release.wait(10)
+        return analyze(*args, **kwargs)
+    monkeypatch.setattr(site_panel, "analyze_request", paused)
+    app = gui.create_app(ui_root, lambda **kwargs: None, dict(gui.DEFAULTS,
+        poscar=str(source), output=str(tmp_path / "output"), off_symmetry=0))
+    app.analyze_substrate_sites()
+    panel = app._site_panel
+    try:
+        wait(ui_root, entered.is_set)
+        app.values["repeat"].set("2,1,1")
+        release.set()
+        wait(ui_root, lambda: not panel.busy)
+        assert panel.result is None
+        assert "忽略旧结果" in panel.status.get()
+    finally:
+        release.set()
+        panel.close()

@@ -452,7 +452,7 @@ class TerminalApp:
                     research_goal_default=backend.get("research_goal", "structure_search")).as_dict()
             backend["research_goal"] = self.choice("科研用途：structure_search 较优构型搜索；training_data 训练数据准备",
                 ("structure_search", "training_data"), backend.get("research_goal", "structure_search"))
-            backend["site_backends"] = self.ask("启用的位点来源 native voronoi catkit（空格分隔）",
+            backend["site_backends"] = self.ask("启用的位点来源 native voronoi catkit pymatgen（空格分隔）",
                                                 " ".join(backend["site_backends"])).split()
             backend["postprocess"] = self.choice("启用 SOAP 多样性选样与后处理", ("y", "n"),
                                                   "y" if backend.get("postprocess", True) else "n") == "y"

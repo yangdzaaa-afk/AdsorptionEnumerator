@@ -651,6 +651,11 @@ def parser() -> argparse.ArgumentParser:
     p.add_argument("--experimental-multidentate", action="store_true", help="显式启用三锚点实验通道，含2+1分配")
     p.add_argument("--torsion-max-evaluations", type=int, default=80)
     p.add_argument("--conformer-policy", choices=("legacy", "auto_ensemble", "reference_only", "reference_ensemble", "resample"), default="legacy")
+    p.add_argument("--site-catalog", help="复用独立基底位点库；核对结构、周期拓扑、参数和算法版本")
+    p.add_argument("--site-ids", dest="selected_site_ids", nargs="+", default=(), help="仅使用位点库中选定的位点身份")
+    p.add_argument("--site-selection-mode", choices=("reference", "pool", "combination"), default="reference")
+    p.add_argument("--site-sampling-policy", choices=("all", "representative_first_v1"), default="all")
+    p.add_argument("--site-combinations", type=json.loads, default=(), help="明确的多齿位点组合 JSON 数组")
     p.add_argument("--terminal-hydrogen-rotations", type=int, choices=(0, 2, 3, 4, 6), default=0,
                    help="表面放置后采样末端显式氢朝向；与全局姿态共用起点预算")
     p.add_argument("--chemical-exploration-fraction", type=float, default=0., help="adaptive 中弱接触软规则探索的起点份额上限（0–0.25）")
@@ -762,7 +767,7 @@ def cli_settings(args):
                             "energy_prune", "molecular_charge", "molecular_multiplicity", "surface_region_indices",
                             "surface_region_rule", "binding_kinds", "required_anchor_indices", "joint_torsions",
                             "experimental_multidentate", "torsion_max_evaluations", "workflow_preset",
-                            "training_perturbations", "fit_evaluation_budget", "conformer_policy", "terminal_hydrogen_rotations", "chemical_exploration_fraction", "constrained_internal_samples")}}}
+                            "training_perturbations", "fit_evaluation_budget", "conformer_policy", "terminal_hydrogen_rotations", "chemical_exploration_fraction", "constrained_internal_samples", "site_catalog", "selected_site_ids", "site_selection_mode", "site_combinations", "site_sampling_policy")}}}
     if args.perturbation_scales is not None:
         settings["options"]["perturbation_scales"] = args.perturbation_scales
     surface = terminal_surface_argument(args)
@@ -792,6 +797,13 @@ def gui(defaults=None) -> None:
 
 def main() -> int:
     arguments = sys.argv[1:]
+    if arguments[:1] == ["sites"]:
+        from adsorption_support.site_catalog import main as site_main
+        try:
+            return site_main(arguments[1:])
+        except (OSError, ValueError, ImportError) as error:
+            print(f"位点分析未完成：{error}", file=sys.stderr)
+            return 2
     if arguments[:1] == ["--tui"]:
         arguments = arguments[1:]
     if arguments[:1] == ["view"]:

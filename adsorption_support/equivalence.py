@@ -35,12 +35,14 @@ def graph_permutations(molecule, limit=4096):
 
 
 class ContactEquivalence:
-    def __init__(self, slab, molecule, tolerance=.002, *, approximate=False, slab_tolerance=None):
+    def __init__(self, slab, molecule, tolerance=.002, *, approximate=False, slab_tolerance=None,
+                 substrate_symmetry=None):
         species = [site.specie.symbol for site in molecule]
         self.base = SurfaceDeduplicator(
             slab, species, tolerance=tolerance,
             slab_tolerance=(tolerance if approximate else min(tolerance, 1e-5))
-                           if slab_tolerance is None else slab_tolerance)
+                           if slab_tolerance is None else slab_tolerance,
+            substrate_symmetry=substrate_symmetry)
         self.tolerance = tolerance
         self.approximate = approximate
         self.permutations, self.graph_info = graph_permutations(molecule)

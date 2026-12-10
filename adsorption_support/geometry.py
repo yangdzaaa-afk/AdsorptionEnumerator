@@ -104,6 +104,11 @@ class SamplingOptions:
     terminal_hydrogen_rotations: int = 0
     chemical_exploration_fraction: float = 0.
     constrained_internal_samples: int = 0
+    site_catalog: str | None = None
+    selected_site_ids: tuple = ()
+    site_selection_mode: str = "reference"
+    site_combinations: tuple = ()
+    site_sampling_policy: str = "all"
 
     @classmethod
     def from_dict(cls, data=None, height=2.0):
@@ -118,6 +123,28 @@ class SamplingOptions:
         if values.get("heights") is None:
             values["heights"] = (height,)
         result = cls(**values)
+        if result.site_catalog is not None and (not isinstance(result.site_catalog, str) or not result.site_catalog.strip()):
+            raise ValueError("site_catalog 必须为位点库路径或留空。")
+        if result.site_catalog and result.pipeline != "periodic_contact_v3":
+            raise ValueError("位点库复用需要 periodic_contact_v3。")
+        if isinstance(result.selected_site_ids, str) or not isinstance(result.selected_site_ids, (tuple, list)) or any(not isinstance(v, str) or not v for v in result.selected_site_ids):
+            raise ValueError("selected_site_ids 必须为位点身份列表。")
+        result.selected_site_ids = tuple(dict.fromkeys(result.selected_site_ids))
+        if result.selected_site_ids and not result.site_catalog:
+            raise ValueError("选择位点需要匹配的 site_catalog。")
+        if result.site_selection_mode not in {"reference", "pool", "combination"}:
+            raise ValueError("site_selection_mode 必须为 reference / pool / combination。")
+        if isinstance(result.site_combinations, str) or not isinstance(result.site_combinations, (tuple, list)):
+            raise ValueError("site_combinations 必须为位点组合列表。")
+        if any(not isinstance(group, (tuple, list)) or not 2 <= len(group) <= 3
+               or any(not isinstance(v, str) or not v for v in group)
+               or len(set(group)) != len(group) for group in result.site_combinations):
+            raise ValueError("site_combinations 需要 2–3 个不同位点身份组成的列表。")
+        result.site_combinations = tuple(tuple(group) for group in result.site_combinations)
+        if result.site_selection_mode == "combination" and (not result.selected_site_ids or not result.site_combinations):
+            raise ValueError("指定组合需要位点库、已选位点和明确的多齿组合。")
+        if result.site_sampling_policy not in {"all", "representative_first_v1"}:
+            raise ValueError("site_sampling_policy 必须为 all 或 representative_first_v1。")
         if result.pipeline == "legacy_grid_v2" and (result.conformer_policy != "legacy" or result.terminal_hydrogen_rotations or result.chemical_exploration_fraction or result.constrained_internal_samples):
             raise ValueError("通用内部搜索需要 periodic_contact_v3；legacy_grid_v2 保留原有策略。")
         if (isinstance(result.constrained_internal_samples, bool) or not isinstance(result.constrained_internal_samples, int)
@@ -455,23 +482,15 @@ def _constraint_projectors(slab):
     return projectors
 
 
-class SurfaceDeduplicator:
-    """Match adsorbates only under verified, top-preserving slab symmetries.
-
-    No independent alignment/Kabsch is allowed: distinct adsorption tilts and
-    orientations survive unless an actual symmetry of the fixed slab maps them.
-    """
-    def __init__(self, slab, species, tolerance=.15, *, slab_tolerance=None):
-        self.slab, self.tolerance = slab, float(tolerance)
+class SubstrateSymmetry:
+    """Verified fixed-substrate operations with explicit atom/image mappings."""
+    def __init__(self, slab, *, slab_tolerance=None, proposal_tolerance=None):
+        self.slab = slab
         self.slab_tolerance = 2e-3 if slab_tolerance is None else float(slab_tolerance)
         if not np.isfinite(self.slab_tolerance) or self.slab_tolerance <= 0:
             raise ValueError("表面近似对称容差必须大于0且有限。")
-        self.last_match = None
         self.normal, _ = surface_frame(slab)
         self.lattice = Lattice(slab.lattice.matrix, pbc=(True, True, False))
-        self.groups = [np.flatnonzero(np.array(species) == symbol) for symbol in sorted(set(species))]
-        self.coords = []
-        self.fingerprints = []
         constraint_projectors = _constraint_projectors(slab)
         labels = []
         for site in slab:
@@ -481,12 +500,14 @@ class SurfaceDeduplicator:
                        for value in sorted(set(labels))]
         try:
             operations = SpacegroupAnalyzer(
-                slab, symprec=1e-3 if slab_tolerance is None else self.slab_tolerance
+                slab, symprec=proposal_tolerance if proposal_tolerance is not None else
+                (1e-3 if slab_tolerance is None else self.slab_tolerance)
             ).get_symmetry_operations(cartesian=True)
         except (ValueError, TypeError, RuntimeError):
             operations = []
         self.operations = [(np.eye(3), np.zeros(3))]
         self.operation_residuals = [0.0]
+        self.atom_mappings = [{"indices": list(range(len(slab))), "images": [[0, 0, 0] for _ in slab]}]
         for operation in operations:
             rotation, translation = operation.rotation_matrix, operation.translation_vector
             if not np.allclose(rotation @ self.normal, self.normal, atol=1e-5):
@@ -503,6 +524,32 @@ class SurfaceDeduplicator:
                            for r, t in self.operations):
                     self.operations.append((rotation, translation))
                     self.operation_residuals.append(displacement)
+                    indices, images = np.empty(len(slab), dtype=int), np.zeros((len(slab), 3), dtype=int)
+                    for group in slab_groups:
+                        costs = self.lattice.get_all_distances(
+                            self.lattice.get_fractional_coords(transformed[group]), slab.frac_coords[group])
+                        penalty = (costs > self.slab_tolerance + 1e-8).astype(float) * (len(group) + 1)
+                        rows, columns = linear_sum_assignment(penalty + costs / (costs.max() + 1))
+                        for row, column in zip(rows, columns, strict=True):
+                            source, target = group[row], group[column]
+                            indices[source] = target
+                            _, images[source] = self.lattice.get_distance_and_image(
+                                slab.frac_coords[target], self.lattice.get_fractional_coords(transformed[source]))
+                    self.atom_mappings.append({"indices": indices.tolist(), "images": images.tolist()})
+
+
+class SurfaceDeduplicator:
+    """Match adsorbates only under verified, top-preserving slab symmetries."""
+    def __init__(self, slab, species, tolerance=.15, *, slab_tolerance=None, substrate_symmetry=None):
+        symmetry = substrate_symmetry or SubstrateSymmetry(slab, slab_tolerance=slab_tolerance)
+        self.slab, self.tolerance = slab, float(tolerance)
+        self.substrate_symmetry = symmetry
+        self.slab_tolerance = symmetry.slab_tolerance
+        self.normal, self.lattice = symmetry.normal, symmetry.lattice
+        self.operations, self.operation_residuals = symmetry.operations, symmetry.operation_residuals
+        self.groups = [np.flatnonzero(np.array(species) == symbol) for symbol in sorted(set(species))]
+        self.last_match = None
+        self.coords, self.fingerprints = [], []
 
     def _fingerprint(self, coords):
         # Distances are invariant for exact slab symmetries; permitted slab

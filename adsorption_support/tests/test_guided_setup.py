@@ -90,7 +90,7 @@ def app(monkeypatch):
                  "return_to_generation_setting", "_browse_output", "open_recent",
                  "show_setting_changes", "copy_cli", "show_generation_summary",
                  "start_small_trial", "restore_full_settings", "show_surface_diagnostics",
-                 "use_recommended_settings", "draw_molecule"):
+                 "use_recommended_settings", "draw_molecule", "analyze_substrate_sites"):
         setattr(value, name, Mock())
 
     def entry(parent, _row, field, _label, _hint="", **_kwargs):

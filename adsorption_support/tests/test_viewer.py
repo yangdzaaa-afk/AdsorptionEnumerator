@@ -39,6 +39,37 @@ def simple_scene():
     }
 
 
+def test_site_markers_support_direct_pick_and_projected_box_without_changing_coordinates():
+    scene = simple_scene()
+    scene["site_markers"] = [{"site_id": "s1", "site_type": "ontop", "coordinate": [0, 0, 7],
+                               "normals": [[0, 0, 1]]},
+                              {"site_id": "s2", "site_type": "bridge", "coordinate": [2, 0, 7],
+                               "normals": [[0, 0, 1]]}]
+    original = np.asarray(scene["coords"]).copy()
+    drawing = MolecularRenderer(scene)
+    try:
+        drawing.window.SetOffScreenRendering(True)
+        drawing.window.SetSize(600, 600)
+        drawing.selected_sites = {"s1"}
+        drawing.selected_site = "s1"
+        drawing.rebuild()
+        drawing.focus("whole", "top")
+        drawing.window.Render()
+        drawing.renderer.SetWorldPoint(0, 0, 7.85, 1.)
+        drawing.renderer.WorldToDisplay()
+        x, y, _ = drawing.renderer.GetDisplayPoint()
+        assert drawing.pick_site(x, y) == "s1"
+        assert "s1" in drawing.sites_in_box(x - 2, y - 2, x + 2, y + 2)
+        assert set(drawing.sites_in_box(0, 0, 600, 600)) == {"s1", "s2"}
+        drawing.visible_site_ids = {"s1"}
+        drawing.highlighted_site_ids = {"s1"}
+        drawing.rebuild()
+        assert set(drawing.sites_in_box(0, 0, 600, 600)) == {"s1"}
+        np.testing.assert_array_equal(drawing.coords, original)
+    finally:
+        drawing.window.Finalize()
+
+
 def test_two_top_layers_retain_adsorbate_but_hide_deeper_substrate():
     scene = simple_scene()
     assert visible_atom_indices(scene) == [1, 2, 3, 4, 5]

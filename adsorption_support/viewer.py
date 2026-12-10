@@ -141,6 +141,10 @@ class MolecularRenderer:
         self.last_pick_atom = None
         self.bond_actor_count = 0
         self.contact_actor_count = 0
+        self.selected_site = None
+        self.selected_sites = set()
+        self.visible_site_ids = None
+        self.highlighted_site_ids = set()
         self.rebuild()
         self.renderer.GetActiveCamera().ParallelProjectionOn()
         self.focus("whole")
@@ -264,6 +268,7 @@ class MolecularRenderer:
         self.substrate_glyph_count = (len(self.visible_indices) - len(self.adsorbate)
                                       + len(self.image_spheres))
         self._spheres()
+        self._draw_sites()
         self.bond_actor_count = 0
         self.contact_actor_count = 0
         if self.mode == "ball_stick":
@@ -300,6 +305,31 @@ class MolecularRenderer:
         self._flush_lines()
         self.renderer.ResetCameraClippingRange()
 
+    def _draw_sites(self):
+        palette = {"ontop": (37, 99, 235), "bridge": (217, 119, 6),
+                   "hollow": (147, 51, 234), "off_symmetry": (5, 150, 105)}
+        markers = self._visible_sites()
+        self.site_marker_count = min(len(markers), 2000)
+        shown = markers[:2000]
+        selected = next((s for s in markers if s["site_id"] == self.selected_site), None)
+        if selected is not None and not any(s["site_id"] == selected["site_id"] for s in shown):
+            shown = [*shown[:1999], selected]
+        if shown:
+            # Lift display markers slightly off the coordinating ensemble;
+            # the persisted site positions and underlying geometry stay exact.
+            points = [np.asarray(s["coordinate"]) + .85 * np.asarray(s["normals"][0]) for s in shown]
+            radii = [.25 if s is selected else .18 if s["site_id"] in self.selected_sites else .12 for s in shown]
+            colors = [(234, 179, 8) if s["site_id"] in self.highlighted_site_ids else
+                      palette.get(s["site_type"], (100, 116, 139)) if s["site_id"] in self.selected_sites
+                      else (145, 153, 166) for s in shown]
+            actor = self.workbench.glyph(points, radii, colors)
+            actor.PickableOff()
+        if selected is not None:
+            start = np.asarray(selected["coordinate"])
+            for normal in selected["normals"]:
+                end = start + np.asarray(normal) * 1.25
+                self._tube(start, end, .025, (.15, .4, .85))
+
     def set_interaction_quality(self, enabled):
         enabled = bool(enabled)
         if enabled == self.interacting:
@@ -317,7 +347,7 @@ class MolecularRenderer:
         points = self.coords[indices]
         if target != "adsorbate" and self.image_spheres:
             points = np.vstack((points, [item["coordinate"] for item in self.image_spheres]))
-        if target != "adsorbate" and self.show_cell:
+        if target == "whole" and self.show_cell:
             cell = np.asarray(self.scene["cell"], dtype=float)
             vertices = [np.array([a, b, c]) @ cell
                         for a in (0, 1) for b in (0, 1) for c in (0, 1)]
@@ -372,6 +402,39 @@ class MolecularRenderer:
                 candidates.append((depth, glyph_index))
         self.last_pick_atom = self.glyph_atoms[min(candidates)[1]] if candidates else None
         return self.last_pick_atom["index"] if self.last_pick_atom is not None else None
+
+    def _visible_sites(self):
+        sites = [s for s in self.scene.get("site_markers", [])
+                 if self.visible_site_ids is None or s["site_id"] in self.visible_site_ids]
+        if self.selected_site and not any(s["site_id"] == self.selected_site for s in sites[:2000]):
+            selected = next((s for s in sites if s["site_id"] == self.selected_site), None)
+            if selected is not None:
+                sites = [selected, *(s for s in sites if s["site_id"] != self.selected_site)]
+        return sites
+
+    def pick_site(self, x, y):
+        candidates = []
+        for site in self._visible_sites()[:2000]:
+            point = np.asarray(site["coordinate"]) + .85 * np.asarray(site["normals"][0])
+            self.renderer.SetWorldPoint(*point, 1.)
+            self.renderer.WorldToDisplay()
+            px, py, depth = self.renderer.GetDisplayPoint()
+            if 0 <= depth <= 1 and np.hypot(x - px, y - py) <= 9:
+                candidates.append((depth, site["site_id"]))
+        return min(candidates)[1] if candidates else None
+
+    def sites_in_box(self, x0, y0, x1, y1):
+        xmin, xmax = sorted((x0, x1))
+        ymin, ymax = sorted((y0, y1))
+        result = []
+        for site in self._visible_sites()[:2000]:
+            point = np.asarray(site["coordinate"]) + .85 * np.asarray(site["normals"][0])
+            self.renderer.SetWorldPoint(*point, 1.)
+            self.renderer.WorldToDisplay()
+            x, y, z = self.renderer.GetDisplayPoint()
+            if xmin <= x <= xmax and ymin <= y <= ymax and 0 <= z <= 1:
+                result.append(site["site_id"])
+        return result
 
     def export_png(self, destination, scale=1):
         path = Path(destination).expanduser().resolve()

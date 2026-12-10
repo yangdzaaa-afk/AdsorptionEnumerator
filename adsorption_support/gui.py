@@ -98,6 +98,11 @@ DEFAULTS = {
     "constrained_internal_samples": 0, "joint_torsions": False, "experimental_multidentate": False,
     "torsion_max_evaluations": 80,
     "task_name": "",
+    "site_catalog": None,
+    "selected_site_ids": (),
+    "site_selection_mode": "reference",
+    "site_combinations": "[]",
+    "site_sampling_policy": "all",
 }
 
 PIPELINES = {"periodic_contact_v3": "周期接触与分层采样 v3", "legacy_grid_v2": "固定高度与角度网格 v2"}
@@ -357,6 +362,13 @@ def parse_settings(values: dict) -> dict:
     options["heights"] = _numbers(heights, "heights", "高度列表", positive=True) if heights else None
     config["options"] = options
     options["workflow_preset"] = values.get("workflow_preset") or None
+    options["site_catalog"] = str(values.get("site_catalog") or "").strip() or None
+    raw_sites = values.get("selected_site_ids") or ()
+    options["selected_site_ids"] = tuple(v for v in re.split(r"[,，\s]+", raw_sites.strip()) if v) if isinstance(raw_sites, str) else tuple(raw_sites)
+    options["site_selection_mode"] = values.get("site_selection_mode", "reference")
+    options["site_sampling_policy"] = values.get("site_sampling_policy", "all")
+    raw_combinations = values.get("site_combinations") or []
+    options["site_combinations"] = json.loads(raw_combinations) if isinstance(raw_combinations, str) else raw_combinations
     options["joint_torsions"] = bool(values.get("joint_torsions", False))
     options["experimental_multidentate"] = experimental
     options["torsion_max_evaluations"] = int(values.get("torsion_max_evaluations", 80))
@@ -543,6 +555,8 @@ class AdsorptionApp:
                 continue
             if field in CHOICE_FIELDS:
                 value = CHOICE_FIELDS[field].get(value, value)
+            if field == "site_combinations" and not isinstance(value, str):
+                value = json.dumps(value)
             self.values[field] = tk.BooleanVar(root, value=value) if isinstance(value, bool) else tk.StringVar(root, value=_display(value))
         self.site_values = {kind: tk.BooleanVar(root, value=kind in settings["site_types"]) for kind in ("ontop", "bridge", "hollow")}
         self.events = queue.Queue()
@@ -718,6 +732,14 @@ class AdsorptionApp:
         ttk.Label(outer, text="输出是用于后续计算的几何初始构型，尚未做表面与吸附物联合弛豫。", wraplength=940).grid(row=4, column=0, sticky="w", pady=(8, 0))
 
     def _workflow_page_changed(self, _event=None):
+        panel = getattr(self, "_site_panel", None)
+        if panel is not None and not panel.closed:
+            if self.notebook.select() == str(panel.window):
+                panel.mount_preview()
+            else:
+                self.input_preview.set_site_box_mode(False)
+                self.input_preview.grid_forget()
+                self.input_preview.grid(in_=self.preparation_preview, row=2, column=0, sticky="nsew")
         if not hasattr(self, "back_to_setup_button"):
             return
         if self.running:
@@ -1724,6 +1746,9 @@ class AdsorptionApp:
             return
         if field == "poscar":
             self.values["surface_region_indices"].set("")
+            for name in ("site_catalog", "selected_site_ids", "site_combinations"):
+                if name in self.values:
+                    self.values[name].set("[]" if name == "site_combinations" else "")
             output_variable = self.values.get("output")
             output = output_variable.get() if output_variable is not None else None
             if output_variable is not None and output in {"adsorption_results", "adsorption_output", getattr(self, "_auto_output_path", None)} and Path(value).expanduser().is_file():
@@ -1759,7 +1784,7 @@ class AdsorptionApp:
             return
         existing = getattr(self, "_molecule_editor", None)
         if existing is not None and not existing.closed:
-            existing.window.lift()
+            self.notebook.select(existing.window)
             return
         from .molecule_editor import MoleculeEditor
         from .task_store import default_store_path
@@ -1773,9 +1798,22 @@ class AdsorptionApp:
             self.values["molecular_charge"].set(str(value["charge"]))
             self.values["anchors"].set(",".join(map(str, value["anchors"])) or "heavy")
             self.status.set(f"已导入绘制分子 {value['formula']}；请核对三维结构和自旋多重度。")
+            self.notebook.select(self.basic_tab)
             self.preview_molecule_input()
         self._molecule_editor = MoleculeEditor(self.root, directory, accepted,
-            source=self.values["adsorbate"].get(), seed=seed)
+            source=self.values["adsorbate"].get(), seed=seed, notebook=self.notebook)
+
+    def analyze_substrate_sites(self):
+        if not self._can_accept_drop():
+            return
+        panel = getattr(self, "_site_panel", None)
+        if panel is None or panel.closed:
+            from .site_panel import SitePanel
+            self._site_panel = panel = SitePanel(self)
+        self.notebook.select(panel.window)
+        panel.mount_preview()
+        if not panel.result and not panel.busy and self.values["poscar"].get().strip():
+            panel.analyze()
 
     def new_task(self, recommended=True):
         self._save_browser_state()
@@ -1788,6 +1826,8 @@ class AdsorptionApp:
         self._reference_index = None
         self._run_metadata = {}
         self._apply_settings({**self._settings_snapshot(), "poscar": "", "adsorbate": "", "task_name": "",
+                              "site_catalog": None, "selected_site_ids": (), "site_combinations": (),
+                              "site_sampling_policy": "all",
                               "anchors": "heavy", "required_anchor_indices": (), "surface_region_indices": (),
                               "molecular_charge": None, "molecular_multiplicity": None})
         if recommended:
@@ -1830,6 +1870,8 @@ class AdsorptionApp:
             if key in self.values:
                 if key in CHOICE_FIELDS:
                     value = CHOICE_FIELDS[key].get(value, value)
+                if key == "site_combinations" and not isinstance(value, str):
+                    value = json.dumps(value)
                 self.values[key].set(value if isinstance(value, bool) else _display(value))
         for key, variable in self.site_values.items():
             variable.set(key in values.get("site_types", DEFAULTS["site_types"]))
@@ -1896,6 +1938,11 @@ class AdsorptionApp:
                 self.values["adsorbate"].set(f"{self._component_path}::component={component['component']}")
 
     def _input_atom_picked(self, atom):
+        panel = getattr(self, "_site_panel", None)
+        if (panel is not None and not panel.closed and self.notebook.select() == str(panel.window)
+                and panel.manual_mode.get()):
+            panel.collect_atom(atom)
+            return
         from .input_selection import explicit_indices, mapped_input_index
 
         if not isinstance(atom, dict):
@@ -1990,6 +2037,28 @@ class AdsorptionApp:
             **check, "key": key, "status": "ready" if check.get("ok") else "error",
         }
         self._refresh_start_state()
+        if check.get("ok") and getattr(self, "resolver_callback", None) is not None and not self.result:
+            self.root.after_idle(self._automatic_site_analysis)
+
+    def _automatic_site_analysis(self):
+        if self._closing or self.running or self.result:
+            return
+        if self._surface_generation_state()[0] != "ready":
+            return
+        key = (self._surface_input_key(), self.values["surface_side"].get(),
+               self.values["seed"].get(), self.values["off_symmetry"].get(),
+               tuple(name for name, variable in self.site_values.items() if variable.get()))
+        if key == getattr(self, "_site_auto_key", None):
+            return
+        panel = getattr(self, "_site_panel", None)
+        if panel is not None and panel.busy:
+            self.root.after(200, self._automatic_site_analysis)
+            return
+        if panel is None or panel.closed:
+            from .site_panel import SitePanel
+            self._site_panel = panel = SitePanel(self)
+        self._site_auto_key = key
+        panel.analyze()
 
     def show_surface_diagnostics(self):
         details = self._surface_validation.get("details") or self._surface_generation_state()[1]
@@ -3595,6 +3664,9 @@ class AdsorptionApp:
         editor = getattr(self, "_molecule_editor", None)
         if editor is not None:
             editor.close()
+        panel = getattr(self, "_site_panel", None)
+        if panel is not None:
+            panel.close()
         self._close_reference_window(preserve_camera=False)
         self._identity_revision += 1
         if self._surface_after_id is not None:

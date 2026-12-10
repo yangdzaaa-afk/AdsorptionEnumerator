@@ -25,7 +25,7 @@ def fields(backend=None, *, enabled=False):
             "joint_torsions": False, "experimental_multidentate": False, "torsion_max_evaluations": 80,
             "training_perturbations": False, "fit_evaluation_budget": None,
             "perturbation_scales": {"contact": .08, "position": .06, "rotation": .10, "internal": .025},
-            **{"site_" + name: name in backend["site_backends"] for name in ("native", "voronoi", "catkit")}}
+            **{"site_" + name: name in backend["site_backends"] for name in ("native", "voronoi", "catkit", "pymatgen")}}
 
 
 def from_values(values):
@@ -33,7 +33,7 @@ def from_values(values):
         return None
     backend = json.loads(values.get("backend_json") or json.dumps(recommended_backend()))
     if "site_native" in values:
-        backend["site_backends"] = [name for name in ("native", "voronoi", "catkit") if values.get("site_" + name)]
+        backend["site_backends"] = [name for name in ("native", "voronoi", "catkit", "pymatgen") if values.get("site_" + name)]
     backend["postprocess"] = bool(values.get("soap_enabled", True))
     backend["model_mode"] = values.get("model_mode", backend.get("model_mode", "relax"))
     backend["research_goal"] = values.get("research_goal", backend.get("research_goal", "structure_search"))
@@ -81,7 +81,7 @@ def restored_production(values):
     defaults = SamplingOptions()
     result = {key: options.get(key, getattr(defaults, key)) for key in
               ("training_perturbations", "perturbation_scales", "fit_evaluation_budget", "conformer_policy", "terminal_hydrogen_rotations", "chemical_exploration_fraction",
-               "constrained_internal_samples", "joint_torsions", "experimental_multidentate", "torsion_max_evaluations")}
+               "constrained_internal_samples", "joint_torsions", "experimental_multidentate", "torsion_max_evaluations", "site_catalog", "selected_site_ids", "site_selection_mode", "site_combinations", "site_sampling_policy")}
     backend = values.get("backend") or json.loads(values.get("backend_json") or "{}")
     for key in ("screening_strategy", "model_evaluation_budget", "training_output"):
         result[key] = backend.get(key, values.get(key, getattr(BackendOptions(), key)))
@@ -118,7 +118,7 @@ def build(app, parent, row):
     sources = ttk.Frame(box)
     sources.grid(row=11, column=0, columnspan=2, sticky="w", pady=(6, 0))
     ttk.Label(sources, text="位点来源：").pack(side="left")
-    for key, text in (("native", "原生周期几何"), ("voronoi", "Voronoi"), ("catkit", "CatKit")):
+    for key, text in (("native", "原生周期几何"), ("voronoi", "Voronoi"), ("catkit", "CatKit"), ("pymatgen", "pymatgen ASF")):
         widget = ttk.Checkbutton(sources, text=text, variable=app.values["site_" + key])
         widget.pack(side="left", padx=4)
         app._editable.append(widget)
@@ -193,4 +193,5 @@ def build(app, parent, row):
         app._entry(box, row, key, title, note, width=10)
         app._search_workflow_widgets.append(app._entries[key])
     app.values["research_goal"].trace_add("write", lambda *_args: app._update_controls())
+    app._entry(box, 26, "site_catalog", "本次使用的基底位点库", "留空时重新枚举；复用前核对基底、原子顺序、约束和采样参数。", width=45)
     return box

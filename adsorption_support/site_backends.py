@@ -17,20 +17,12 @@ import numpy as np
 from scipy.spatial import ConvexHull, QhullError, Voronoi, cKDTree
 
 from .geometry import surface_frame, unwrap_slab
+from .site_identity import topology_key  # noqa: F401 -- public compatibility export
 from .sites import (_budget_features, _hollow_kind, _nearest_scale,
                     _stacking_environment, _unit, enumerate_periodic_sites)
 
 
-SITE_BACKENDS_VERSION = "periodic-site-union-1.0"
-
-
-def topology_key(site):
-    """One common image shift for the entire endpoint set, never per edge."""
-    atoms = sorted((int(a["index"]), tuple(int(x) for x in a["image"]))
-                   for a in site["surface_atoms"])
-    reference = np.asarray(atoms[0][1])
-    return (site["side"], site["site_type"], tuple(
-        (i, tuple((np.asarray(image) - reference).tolist())) for i, image in atoms))
+SITE_BACKENDS_VERSION = "periodic-site-union-1.1"
 
 
 def _worker(request, *, python=None, cancel_event=None, timeout=120):
@@ -68,7 +60,7 @@ def _worker(request, *, python=None, cancel_event=None, timeout=120):
 
 
 class _Context:
-    def __init__(self, slab, native):
+    def __init__(self, slab, native, sides=None):
         self.original = slab
         self.slab = unwrap_slab(slab)
         self.normal, self.frame = surface_frame(self.slab)
@@ -84,7 +76,7 @@ class _Context:
         self.centers = slab.cart_coords + self.base_images @ self.cell
         self.exposed = {side: sorted({i for site in native if site["side"] == side
                                      for i in site["exposed_surface_indices"]})
-                        for side in {site["side"] for site in native}}
+                        for side in (sides or {site["side"] for site in native})}
         self.cloud_atoms = self.cloud_records(range(len(slab)), 2)
         self.cloud = np.asarray([atom["coordinate"] for atom in self.cloud_atoms])
         self.tree = cKDTree(self.cloud)
@@ -265,49 +257,69 @@ def _tessellation_artifact(proposal, polygons):
 def enumerate_joint_sites(slab, site_types=("ontop", "bridge", "hollow"), *,
                           backends=("native", "voronoi", "catkit"), off_symmetry=2,
                           seed=61453, side="top", catkit_python=None, catkit_path=None,
-                          cancel_event=None, max_image_extent=4):
+                          cancel_event=None, max_image_extent=4, allow_partial=False):
     backends = tuple(dict.fromkeys(backends))
-    if not backends or set(backends) - {"native", "voronoi", "catkit"}:
-        raise ValueError("位点后端必须为 native / voronoi / catkit。")
+    if not backends or set(backends) - {"native", "voronoi", "catkit", "pymatgen"}:
+        raise ValueError("位点后端必须为 native / voronoi / catkit / pymatgen。")
     if isinstance(max_image_extent, bool) or int(max_image_extent) != max_image_extent or max_image_extent < 2:
         raise ValueError("周期 Voronoi 最大复制范围必须为至少 2 的整数。")
-    native = enumerate_periodic_sites(slab, ("ontop", "bridge", "hollow"),
-                                      off_symmetry=off_symmetry if "native" in backends else 0,
-                                      seed=seed, side=side, cancel_event=cancel_event)
+    native_issue = None
+    try:
+        native = enumerate_periodic_sites(slab, ("ontop", "bridge", "hollow"),
+                                          off_symmetry=off_symmetry if "native" in backends else 0,
+                                          seed=seed, side=side, cancel_event=cancel_event)
+    except InterruptedError:
+        raise
+    except (ValueError, RuntimeError) as error:
+        if not allow_partial or "pymatgen" not in backends:
+            raise
+        native, native_issue = [], str(error)
     records = [{**s, "sources": ["native"]} for s in native] if "native" in backends else []
     diagnostics = {"version": SITE_BACKENDS_VERSION, "requested": list(backends), "backends": {}}
     if "native" in backends:
-        diagnostics["backends"]["native"] = {"status": "completed", "proposals": len(records)}
+        diagnostics["backends"]["native"] = ({"status": "failed", "reason": native_issue, "proposals": 0}
+                                              if native_issue else {"status": "completed", "proposals": len(records)})
     if set(backends) - {"native"}:
-        context = _Context(slab, native)
+        context = _Context(slab, native, sides=("top", "bottom") if side == "both" else (side,))
         default_path = Path(__file__).resolve().parents[1] / ".backends" / "catkit"
         path = str(Path(catkit_path).expanduser().resolve()) if catkit_path else (
             str(default_path) if default_path.is_dir() else None)
         for face in context.exposed:
             if cancel_event is not None and cancel_event.is_set():
                 raise InterruptedError("联合位点枚举已取消。")
-            if "voronoi" in backends:
-                previous = None
-                for extent in range(1, int(max_image_extent) + 1):
-                    if cancel_event is not None and cancel_event.is_set():
-                        raise InterruptedError("周期 Voronoi 已取消。")
-                    proposals = _voronoi(context, face, extent)
-                    signature = _signature(proposals)
-                    if signature == previous:
-                        break
-                    previous = signature
-                else:
-                    raise ValueError("周期 Voronoi 在复制预算内未稳定，请增大 max_image_extent。")
-                records.extend(proposals)
-                diagnostics["backends"].setdefault("voronoi", {})[face] = {
-                    "status": "completed", "proposals": len(proposals), "image_extent": extent,
-                    "stability": "coherent_topology_and_coordinates"}
-            if "catkit" in backends:
-                proposals, info = _catkit(context, face, python=catkit_python, path=path,
-                                          cancel_event=cancel_event)
-                records.extend(proposals)
-                diagnostics["backends"].setdefault("catkit", {})[face] = {
-                    **info, "status": "completed", "proposals": len(proposals)}
+            for name in ("pymatgen", "voronoi", "catkit"):
+                if name not in backends:
+                    continue
+                try:
+                    if name == "pymatgen":
+                        from .pymatgen_sites import enumerate_asf
+                        proposals, info = enumerate_asf(context, face, cancel_event=cancel_event)
+                    elif name == "catkit":
+                        proposals, info = _catkit(context, face, python=catkit_python, path=path,
+                                                 cancel_event=cancel_event)
+                    else:
+                        previous = None
+                        for extent in range(1, int(max_image_extent) + 1):
+                            if cancel_event is not None and cancel_event.is_set():
+                                raise InterruptedError("周期 Voronoi 已取消。")
+                            proposals = _voronoi(context, face, extent)
+                            signature = _signature(proposals)
+                            if signature == previous:
+                                break
+                            previous = signature
+                        else:
+                            raise ValueError("周期 Voronoi 在复制预算内未稳定，请增大 max_image_extent。")
+                        info = {"image_extent": extent, "stability": "coherent_topology_and_coordinates"}
+                    records.extend(proposals)
+                    diagnostics["backends"].setdefault(name, {})[face] = {
+                        **info, "status": "completed", "proposals": len(proposals)}
+                except InterruptedError:
+                    raise
+                except (ValueError, RuntimeError, ImportError, OSError) as error:
+                    if not allow_partial:
+                        raise
+                    diagnostics["backends"].setdefault(name, {})[face] = {
+                        "status": "failed", "reason": f"{type(error).__name__}: {error}", "proposals": 0}
     polygons = [s for s in native if s["site_type"] == "hollow" and len(s["surface_atoms"]) >= 4]
     filtered = [s for s in records if s.get("sources") == ["native"] or not _tessellation_artifact(s, polygons)]
     diagnostics["tessellation_artifacts_removed"] = len(records) - len(filtered)
@@ -315,5 +327,7 @@ def enumerate_joint_sites(slab, site_types=("ontop", "bridge", "hollow"), *,
     selected = set(site_types) | ({"off_symmetry"} if off_symmetry and "native" in backends else set())
     records = [s for s in records if s["site_type"] in selected]
     sites = merge_sites(slab, records)
-    diagnostics.update(proposals=len(records), union_sites=len(sites), merged=len(records) - len(sites))
+    diagnostics.update(proposals=len(records), union_sites=len(sites), merged=len(records) - len(sites),
+        surface_selection={name: ("independent_ASF_height" if name == "pymatgen" else "native_exposure")
+                           for name in backends})
     return sites, diagnostics

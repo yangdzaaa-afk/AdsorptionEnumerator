@@ -232,11 +232,16 @@ def build_preparation(app):
     surface_view.pack(side="left")
     molecule_view = ttk.Button(preview_actions, text="查看分子", command=app.preview_molecule_input)
     molecule_view.pack(side="left", padx=5)
-    app._editable.extend((surface_view, molecule_view))
+    site_view = ttk.Button(preview_actions, text="基底位点…", command=app.analyze_substrate_sites)
+    site_view.pack(side="left", padx=5)
+    app._editable.extend((surface_view, molecule_view, site_view))
     app.input_status = tk.StringVar(app.root, value="选择表面文件后，在这里检查结构；也可以切换查看分子。")
     _wrap(ttk.Label(preview, textvariable=app.input_status, wraplength=380, justify="left")).grid(row=1, column=0, sticky="ew", pady=6)
-    app.input_preview = make_embedded_preview(preview, on_atom=app._input_atom_picked, on_error=app._preview_error)
-    app.input_preview.grid(row=2, column=0, sticky="nsew")
+    app.input_preview = make_embedded_preview(app.root, on_atom=app._input_atom_picked,
+        on_site=lambda site_id: app._site_panel.toggle_site(site_id) if getattr(app, "_site_panel", None) else None,
+        on_sites=lambda site_ids: app._site_panel.add_sites(site_ids) if getattr(app, "_site_panel", None) else None,
+        on_error=app._preview_error)
+    app.input_preview.grid(in_=preview, row=2, column=0, sticky="nsew")
     if hasattr(app.input_preview, "canvas"):
         app.input_preview.canvas.configure(width=320, height=300)
     preview_info = getattr(app.input_preview, "info", None)

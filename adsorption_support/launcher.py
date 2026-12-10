@@ -78,7 +78,7 @@ def linux_arguments(arguments):
     modes = {"gui": "--gui", "tui": "--tui", "cli": "--cli"}
     if arguments and arguments[0] in modes:
         return [modes[arguments[0]], *arguments[1:]]
-    if arguments[:1] == ["view"] or any(flag in arguments for flag in ("--cli", "--tui", "--gui", "--help", "-h")):
+    if arguments[:1] in (["view"], ["sites"]) or any(flag in arguments for flag in ("--cli", "--tui", "--gui", "--help", "-h")):
         return arguments
     if arguments and not arguments[0].startswith("-"):
         return ["--gui", "--poscar", arguments[0], *arguments[1:]]

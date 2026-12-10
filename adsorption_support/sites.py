@@ -16,6 +16,7 @@ from ase.geometry import minkowski_reduce
 from scipy.spatial import ConvexHull, Delaunay, QhullError, cKDTree
 
 from adsorption_support.geometry import surface_frame, unwrap_slab
+from adsorption_support.site_identity import physical_site_key, VERSION as IDENTITY_VERSION
 
 
 def _unit(vector):
@@ -336,7 +337,8 @@ def enumerate_periodic_sites(
                 "coordinate": original[atom["index"]].coords + image @ slab.lattice.matrix,
                 "element": atom["element"],
             })
-        identity = (face, kind, *np.round(coordinate, 6))
+        identity = physical_site_key({"side": face, "site_type": kind,
+                                      "surface_atoms": actual_atoms, "coordinate": coordinate})
         pairs = []
         for vector, label in zip(normals, labels, strict=True):
             vector = _unit(vector)
@@ -377,7 +379,7 @@ def enumerate_periodic_sites(
                                        separators=(",", ":")),
             "budget_features": budget_features,
             "area": float(area), "coverage": "finite_periodic_geometric_heuristic",
-            "flags": list(flags or []),
+            "flags": list(flags or []), "identity_version": IDENTITY_VERSION,
         }
         if hollow_kind is not None:
             record["hollow_kind"] = hollow_kind

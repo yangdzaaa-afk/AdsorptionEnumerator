@@ -409,9 +409,18 @@ def build_scene(poscar_path: Path, metadata_path: Path | None = None, *, candida
         contacts = _surface_contacts(structure, adsorbate_indices, radii, frame)
         contact_source = "geometric_inferred"
     display_coords = coords @ frame
+    markers = []
+    for marker in (metadata or {}).get("site_markers", []):
+        point = np.asarray(marker["coordinate"], dtype=float)
+        directions = np.asarray(marker["normals"], dtype=float)
+        if point.shape != (3,) or not np.isfinite(point).all() or directions.ndim != 2 or directions.shape[1] != 3 or not np.isfinite(directions).all():
+            raise ValueError("位点标记坐标或方向无效。")
+        markers.append({"site_id": marker["site_id"], "site_type": marker["site_type"],
+                        "coordinate": (point @ frame).tolist(), "normals": (directions @ frame).tolist()})
     surface_side, side_source = _surface_context(candidate, metadata, display_coords, adsorbate_indices)
     return {
         "coords": display_coords.tolist(),
+        "site_markers": markers,
         "cell_representation": representation,
         "surface_side": surface_side,
         "surface_side_source": side_source,

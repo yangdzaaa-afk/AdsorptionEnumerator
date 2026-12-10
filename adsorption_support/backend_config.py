@@ -84,8 +84,8 @@ class BackendOptions:
         if isinstance(result.site_backends, str):
             result.site_backends = result.site_backends.split(",")
         result.site_backends = tuple(dict.fromkeys(result.site_backends))
-        if not result.site_backends or set(result.site_backends) - {"native", "voronoi", "catkit"}:
-            raise ValueError("site_backends 必须包含 native / voronoi / catkit。")
+        if not result.site_backends or set(result.site_backends) - {"native", "voronoi", "catkit", "pymatgen"}:
+            raise ValueError("site_backends 必须包含 native / voronoi / catkit / pymatgen。")
         for name in ("selection_budget", "relaxation_budget", "descriptor_budget", "max_image_extent"):
             number = getattr(result, name)
             if isinstance(number, bool) or int(number) != number or number < 1:

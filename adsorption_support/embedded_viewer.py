@@ -159,10 +159,13 @@ class EmbeddedPreview(ttk.Frame):
     """
 
     def __init__(self, parent, *, on_expand=None, on_key=None, on_error=None,
-                 on_state=None, on_atom=None):
+                 on_state=None, on_atom=None, on_site=None, on_sites=None):
         super().__init__(parent)
         self.on_expand, self.on_key, self.on_error = on_expand, on_key, on_error
         self.on_state, self.on_atom = on_state, on_atom
+        self.on_site = on_site
+        self.on_sites = on_sites
+        self.site_box_mode = False
         self._camera_key = None
         self._cameras = {}
         self._restore_next = {}
@@ -307,6 +310,14 @@ class EmbeddedPreview(ttk.Frame):
     def highlight_contact(self, contact):
         self._send("highlight_contact", contact=contact)
 
+    def select_site(self, site_id, selected_ids=None, *, visible_ids=None, highlighted_ids=()):
+        return self._send("select_site", site_id=site_id, selected_ids=selected_ids,
+                          visible_ids=visible_ids, highlighted_ids=list(highlighted_ids))
+
+    def set_site_box_mode(self, enabled):
+        self.site_box_mode = bool(enabled)
+        self.canvas.configure(cursor="crosshair" if enabled else "")
+
     def highlight_atom(self, poscar_index, image=(0, 0, 0)):
         """Highlight one 1-based POSCAR atom and its periodic image, or clear."""
         atom = None if poscar_index is None else {
@@ -437,6 +448,10 @@ class EmbeddedPreview(ttk.Frame):
                     self._error(event.get("message", "三维预览失败。"))
                 elif event.get("event") == "atom" and self.on_atom is not None:
                     self.on_atom(event.get("atom"))
+                elif event.get("event") == "site" and self.on_site is not None:
+                    self.on_site(event.get("site_id"))
+                elif event.get("event") == "sites" and self.on_sites is not None:
+                    self.on_sites(event.get("site_ids", []))
                 elif event.get("event") == "exported":
                     self.info_text.set(f"图像已保存：{event['path']}")
                     self._last_preview_info = None
@@ -469,6 +484,10 @@ class EmbeddedPreview(ttk.Frame):
                         + (f"\n已选 {info['selection_count']} 个，当前可见 {info.get('selection_visible_count', 0)} 个"
                            if info.get("selection_count") else "")
                         + "\n左键旋转 · 右键/Shift+拖动平移 · 滚轮缩放 · 双击放大")
+                    if info.get("site_count"):
+                        preview_info = (f"基底位点 {info['site_count']} · 已选 {info.get('site_selected_count', 0)}"
+                            f" · 显示 {info.get('site_visible_count', 0)}"
+                            "\n点击位点切换选择 · 左键拖动旋转 · 右键平移 · 滚轮缩放")
                     if preview_info != self._last_preview_info:
                         self.info_text.set(preview_info)
                         self._last_preview_info = preview_info
@@ -527,6 +546,11 @@ class EmbeddedPreview(ttk.Frame):
             self._quality_job = None
 
     def _drag(self, event):
+        if getattr(self, "site_box_mode", False) and self._start_position is not None:
+            self.canvas.delete("site_box")
+            self.canvas.create_rectangle(*self._start_position, event.x, event.y,
+                outline="#2563EB", width=2, dash=(4, 3), tags="site_box")
+            return
         if self._last_position is None:
             return
         x, y = self._last_position
@@ -547,6 +571,16 @@ class EmbeddedPreview(ttk.Frame):
             self._send(self._drag_op, dx=dx, dy=dy, interacting=True)
 
     def _release(self, event):
+        if getattr(self, "site_box_mode", False) and self._start_position is not None and self._image is not None:
+            width, height = self._image.width(), self._image.height()
+            left = max(0, (self.canvas.winfo_width() - width) / 2)
+            top = max(0, (self.canvas.winfo_height() - height) / 2)
+            self._send("box_sites", x0=(self._start_position[0] - left) / width,
+                y0=(self._start_position[1] - top) / height,
+                x1=(event.x - left) / width, y1=(event.y - top) / height)
+            self._start_position = self._last_position = None
+            self.canvas.delete("site_box")
+            return
         if (self._start_position is not None and event.num == 1 and self._image is not None
                 and abs(event.x - self._start_position[0]) + abs(event.y - self._start_position[1]) < 4):
             width, height = self._image.width(), self._image.height()
@@ -614,6 +648,6 @@ class EmbeddedPreview(ttk.Frame):
 
 
 def create_embedded_preview(parent, on_expand=None, on_key=None, on_error=None,
-                            on_state=None, on_atom=None):
+                            on_state=None, on_atom=None, on_site=None, on_sites=None):
     return EmbeddedPreview(parent, on_expand=on_expand, on_key=on_key, on_error=on_error,
-                           on_state=on_state, on_atom=on_atom)
+                           on_state=on_state, on_atom=on_atom, on_site=on_site, on_sites=on_sites)

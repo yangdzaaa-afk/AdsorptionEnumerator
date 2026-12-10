@@ -584,8 +584,29 @@ def _pair_targets(coords, anchors, centers, distances, normal, azimuth, *, optio
     return transformed(fit.x)
 
 
+def _combination_class(site, mode, centers, options, normal):
+    symmetry = _option(options, "_substrate_symmetry", None)
+    if symmetry is None:
+        return None
+    from .site_symmetry import combination_id
+    label = combination_id(centers, mode["anchors"], normal, symmetry, side=site.get("side", "top"))
+    registry = _option(options, "_combination_registry", {})
+    registry[label] = registry.get(label, 0) + 1
+    work = _option(options, "_generation_work", {})
+    work["contact_combination_classes"] = len(registry)
+    work["contact_combination_proposals"] = sum(registry.values())
+    work["combination_policy"] = "exact_labeled_contacts_before_fit;orientation_samples_retained"
+    return label
+
+
 def _pair_pattern(conformer, site, mode, centers, options, normal):
+    pool = _option(options, "_selected_endpoint_pool", None)
+    if pool is not None and _option(options, "site_selection_mode", "reference") != "reference":
+        from .site_constraints import atoms_in_pool, endpoint_key
+        if not atoms_in_pool([endpoint_key(a) for a in centers], pool):
+            return
     anchors = mode["anchors"]
+    label = _combination_class(site, mode, centers, options, normal)
     same = _atom_key(centers[0]) == _atom_key(centers[1])
     pattern = "chelate_same_center" if same else "cross_center"
     linear = _is_linear(conformer.cart_coords)
@@ -603,7 +624,7 @@ def _pair_pattern(conformer, site, mode, centers, options, normal):
                   for index, atom in zip(anchors, centers, strict=True)]
         residual = float(np.max(np.abs(np.array(actual) - distances)))
         yield _result(
-            placed, site, {**mode, "contact_pattern": pattern},
+            placed, site, {**mode, "contact_pattern": pattern, "combination_equivalence_id": label},
             [_contact(index, atom, distance, pattern, interval=prior["interval"], prior=prior)
              for index, atom, distance, prior in zip(anchors, centers, distances, priors, strict=True)], normal, scale,
             (azimuth, 0, roll), ["contact_prior_residual"] if residual > 0.05 else [], residual,
@@ -942,7 +963,13 @@ def _triple_poses(conformer, site, mode, options, normal, periodic=None):
                         yield first, second, third
     for centers, scale in ((centers, scale) for centers in assignments()
                            for scale in _option(options, "distance_scales", (0.85, 1, 1.15))):
+        pool = _option(options, "_selected_endpoint_pool", None)
+        if pool is not None and _option(options, "site_selection_mode", "reference") != "reference":
+            from .site_constraints import atoms_in_pool, endpoint_key
+            if not atoms_in_pool([endpoint_key(a) for a in centers], pool):
+                continue
         _generation_work(options, "triple_mapping_attempts")
+        label = _combination_class(site, mode, centers, options, normal)
         priors = [_prior(conformer, i, atom, site, mode, options, scale)
                   for i, atom in zip(anchors, centers, strict=True)]
         distances = np.array([prior["target_distance"] for prior in priors])
@@ -975,7 +1002,7 @@ def _triple_poses(conformer, site, mode, options, normal, periodic=None):
         residual = float(np.max(np.abs(errors(fit.x)[:3])))
         contacts = [_contact(i, atom, distance, "three_anchor", interval=prior["interval"], prior=prior)
                     for i, atom, distance, prior in zip(anchors, centers, distances, priors, strict=True)]
-        yield _result(placed, site, mode, contacts, normal, scale,
+        yield _result(placed, site, {**mode, "combination_equivalence_id": label}, contacts, normal, scale,
                       flags=["contact_prior_residual"] if residual > 0.05 else [], score=residual)
 
 
@@ -1043,6 +1070,13 @@ def _region_poses(poses, selected, rule):
             yield pose
 
 
+def _constrained_site_poses(poses, options):
+    from .site_constraints import pose_allowed
+    for pose in poses:
+        if pose_allowed(pose, options):
+            yield pose
+
+
 def _site_orientation_key(site):
     # Slab atom identities and relative endpoint geometry survive a uniform
     # translation and its coordinate wrapping. Absolute positions, ordering
@@ -1084,6 +1118,8 @@ def _lazy_site_poses(conformer, sites, mode, options, rng, atoms, tree, periodic
                 for key, value in values.items():
                     setattr(site_options, key, value)
             generator = _site_poses(conformer, site, mode, site_options, rng, atoms, tree, periodic)
+            if _option(site_options, "site_selection_mode", "reference") != "reference":
+                generator = _constrained_site_poses(generator, site_options)
             if region:
                 generator = _region_poses(generator, selected_surface,
                                           _option(options, "surface_region_rule", "any"))
@@ -1110,6 +1146,39 @@ def _lazy_site_poses(conformer, sites, mode, options, rng, atoms, tree, periodic
             yield pose
     finally:
         for generator in active:
+            generator.close()
+        diagnostics["active"] = 0
+
+
+def _representative_site_poses(conformer, sites, mode, options, rng, atoms, tree, periodic,
+                               selected_surface, region, seed_identity, diagnostics):
+    """Three representative draws per one supplement; never discard members."""
+    field = "approximate_equivalence_id" if _option(options, "_site_representative_approximate", True) else "exact_equivalence_id"
+    seen, first, rest = set(), [], []
+    for site in sites:
+        group = site.get(field, site.get("site_id", id(site)))
+        (rest if group in seen else first).append(site)
+        seen.add(group)
+    diagnostics.update(representative_sites=len(first), supplemental_sites=len(rest), representative_draw_weight=3,
+                       supplement_draw_weight=1, complete_sites_retained=True)
+    counters = [{"constructed": 0, "active": 0, "peak_active": 0} for _ in range(2)]
+    generators = [_lazy_site_poses(conformer, pool, mode, options, rng, atoms, tree, periodic,
+        selected_surface, region, seed_identity, counter) for pool, counter in zip((first, rest), counters, strict=True)]
+    live = [True, bool(rest)]
+    try:
+        while any(live):
+            for index in (0, 0, 0, 1):
+                if live[index]:
+                    try:
+                        pose = next(generators[index])
+                        diagnostics["constructed"] = sum(c["constructed"] for c in counters)
+                        diagnostics["active"] = sum(c["active"] for c in counters)
+                        diagnostics["peak_active"] = max(diagnostics["peak_active"], diagnostics["active"])
+                        yield pose
+                    except StopIteration:
+                        live[index] = False
+    finally:
+        for generator in generators:
             generator.close()
         diagnostics["active"] = 0
 
@@ -1479,6 +1548,10 @@ def pose_streams(conformer, sites, modes, options, seed=61453, *, max_streams=No
             matches = {id(site): match_site(mode, site, molecular_analysis, surface_analysis) for site in local_sites}
             ordered_sites = sorted(local_sites, key=lambda site: (
                 -matches[id(site)]["factor"] if joint_enabled else 0, _site_orientation_key(site)))
+            if _option(options, "site_sampling_policy", "all") == "representative_first_v1" and mode["kind"] not in {"pair", "triple"}:
+                from .site_symmetry import representative_order
+                ordered_sites = representative_order(ordered_sites,
+                    approximate=_option(options, "_site_representative_approximate", True))
             joint_factors = [matches[id(site)]["factor"] for site in local_sites]
             joint_factor = sum(joint_factors) / len(joint_factors) if joint_enabled else 1.
             joint = {
@@ -1516,7 +1589,10 @@ def pose_streams(conformer, sites, modes, options, seed=61453, *, max_streams=No
                 rng = np.random.default_rng(child_seed)
                 diagnostics = {"version": "lazy-site-generators-1", "constructed": 0,
                                "active": 0, "peak_active": 0, "available_sites": len(ordered_sites)}
-                generator = _lazy_site_poses(
+                factory = (_representative_site_poses
+                    if _option(options, "site_sampling_policy", "all") == "representative_first_v1"
+                    and mode["kind"] not in {"pair", "triple"} else _lazy_site_poses)
+                generator = factory(
                     conformer, ordered_sites, local_mode, local_options, rng, atoms, tree, periodic,
                     selected_surface, region, {"root_seed": int(seed),
                         "stream_spawn_key": list(child_seed.spawn_key), "identity_version": "stream-key-sha256-1"},

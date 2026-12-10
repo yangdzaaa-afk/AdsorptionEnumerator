@@ -21,11 +21,16 @@ def _chemistry(name, *args, **kwargs):
 
 
 class MoleculeEditor:
-    def __init__(self, parent, directory, on_accept, source="", seed=61453):
-        self.window = tk.Toplevel(parent)
-        self.window.title("绘制吸附分子或中间体")
-        self.window.geometry("940x710")
-        self.window.minsize(760, 610)
+    def __init__(self, parent, directory, on_accept, source="", seed=61453, notebook=None):
+        self.notebook = notebook
+        self.window = ttk.Frame(notebook) if notebook is not None else tk.Toplevel(parent)
+        if notebook is not None:
+            notebook.add(self.window, text="分子绘图")
+            notebook.select(self.window)
+        else:
+            self.window.title("绘制吸附分子或中间体")
+            self.window.geometry("940x710")
+            self.window.minsize(760, 610)
         self.directory, self.on_accept, self.seed = directory, on_accept, seed
         self.drawing = {"atoms": [], "bonds": [], "anchors": []}
         self.history, self.future = [], []
@@ -79,8 +84,8 @@ class MoleculeEditor:
         self.canvas.bind("<ButtonRelease-1>", self.release)
         self.canvas.bind("<Delete>", lambda _: self.delete_selected())
         self.canvas.bind("<BackSpace>", lambda _: self.delete_selected())
-        self.window.bind("<Control-z>", lambda _: self.undo())
-        self.window.bind("<Command-z>", lambda _: self.undo())
+        self.canvas.bind("<Control-z>", lambda _: self.undo())
+        self.canvas.bind("<Command-z>", lambda _: self.undo())
         imports = ttk.Frame(box)
         imports.pack(fill="x", pady=7)
         ttk.Label(imports, text="SMILES / MOL：").pack(side="left")
@@ -97,7 +102,8 @@ class MoleculeEditor:
         self.accept_button = ttk.Button(actions, text="2 确认并生成三维", command=self.accept, state="disabled")
         self.accept_button.pack(side="left", padx=8)
         ttk.Button(actions, text="关闭", command=self.close).pack(side="right")
-        self.window.protocol("WM_DELETE_WINDOW", self.close)
+        if notebook is None:
+            self.window.protocol("WM_DELETE_WINDOW", self.close)
         self.poll_id = self.window.after(70, self.poll)
         if source:
             sidecar = Path(source).with_suffix(".drawing.json")
@@ -374,4 +380,6 @@ class MoleculeEditor:
             return
         self.closed = True
         self.window.after_cancel(self.poll_id)
+        if self.notebook is not None:
+            self.notebook.forget(self.window)
         self.window.destroy()

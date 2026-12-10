@@ -154,7 +154,7 @@ def reuse_settings(settings, *, change, value=None):
             result.pop(key, None)
     elif change == "surface":
         result["poscar"] = value or ""
-        for key, default in (("surface_region_indices", []), ("surface_region_rule", "any")):
+        for key, default in (("surface_region_indices", []), ("surface_region_rule", "any"), ("site_catalog", None), ("selected_site_ids", ()), ("site_combinations", ())):
             options[key] = default
             if options is not result and key in result:
                 result[key] = default
@@ -203,7 +203,7 @@ def cli_argv(settings, *, script=None, python=None):
               "similarity_tol", "collision_scale", "max_candidates", "pipeline", "search_strategy", "novelty_policy",
               "novelty_archive", "local_search_policy", "local_max_depth", "free_orientations",
               "off_symmetry", "max_denticity", "budget_per_stratum", "surface_side", "geometry_mode", "distance_policy",
-              "molecular_charge", "molecular_multiplicity", "surface_region_rule", "chemistry_policy", "torsion_max_evaluations", "workflow_preset", "fit_evaluation_budget", "conformer_policy", "terminal_hydrogen_rotations", "chemical_exploration_fraction", "constrained_internal_samples")
+              "molecular_charge", "molecular_multiplicity", "surface_region_rule", "chemistry_policy", "torsion_max_evaluations", "workflow_preset", "fit_evaluation_budget", "conformer_policy", "terminal_hydrogen_rotations", "chemical_exploration_fraction", "constrained_internal_samples", "site_catalog", "site_sampling_policy")
     mappings.update((key, "--" + key.replace("_", "-")) for key in scalar)
     for key, flag in mappings.items():
         value = values.get(key)
@@ -215,6 +215,16 @@ def cli_argv(settings, *, script=None, python=None):
         if value:
             argv.append("--" + key.replace("_", "-"))
             argv.extend(str(item) for item in _list(value))
+    selected_ids = values.get("selected_site_ids")
+    if values.get("site_selection_mode"):
+        argv.extend(("--site-selection-mode", values["site_selection_mode"]))
+    combinations = values.get("site_combinations")
+    if combinations:
+        argv.extend(("--site-combinations", combinations if isinstance(combinations, str) else json.dumps(combinations)))
+    if selected_ids:
+        if isinstance(selected_ids, str):
+            selected_ids = re.split(r"[,，\s]+", selected_ids.strip())
+        argv.extend(("--site-ids", *selected_ids))
     if values.get("perturbation_scales") is not None:
         scales = values["perturbation_scales"]
         if isinstance(scales, str):

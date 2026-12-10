@@ -162,6 +162,57 @@ def test_offline_generate_pick_five_export_move_and_reopen(tmp_path, monkeypatch
             root = None
 
 
+def test_real_site_workspace_reuses_viewport_and_generates_exact_clicked_site(tmp_path):
+    pytest.importorskip("vtkmodules")
+    script = Path(__file__).resolve().parents[2] / "adsorption-C.py"
+    spec = importlib.util.spec_from_file_location("adsorption_site_desktop", script)
+    program = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(program)
+    defaults = dict(gui.DEFAULTS, poscar=str(script.parent / "adsorption_support/examples/POSCAR_Cu111"),
+        adsorbate="name:CO2", output=str(tmp_path / "output"), conformers=1,
+        max_candidates=20, budget_per_stratum=2, max_denticity=1, off_symmetry=0,
+        make_plot=False, binding_kinds=("single",), distance_scales=(1.,))
+    errors = []
+    with MainThreadGC() as guard:
+        try:
+            root = gui.tk.Tk()
+        except gui.tk.TclError as error:
+            pytest.skip(f"Tk display unavailable: {error}")
+        guard.attach(root)
+        app = None
+        try:
+            root.geometry("1140x850+40+40")
+            root.report_callback_exception = lambda *args: errors.append(str(args[1]))
+            app = gui.create_app(root, program.generate, defaults, resolver_callback=program.resolve)
+            wait_for(root, lambda: getattr(app, "_site_panel", None) is not None)
+            panel = app._site_panel
+            wait_for(root, lambda: panel.result is not None and not panel.busy)
+            app.notebook.select(panel.window)
+            panel.mount_preview()
+            wait_for(root, lambda: app.input_preview._image is not None and
+                app.input_preview._last_frame_info.get("site_selected_count") == len(panel.rows))
+            app.input_preview._image.write(str(tmp_path / "site-preview.png"), format="png")
+            top = next(s for s in panel.rows if s["site_type"] == "ontop")
+            panel.clear_selection()
+            app.input_preview.on_site(top["site_id"])
+            assert panel.selected_ids == {top["site_id"]}
+            panel.apply()
+            assert app.collect_config()["options"]["selected_site_ids"] == (top["site_id"],)
+            wait_for(root, lambda: str(app.start_button.cget("state")) == "normal")
+            app.start()
+            wait_for(root, lambda: not app.running)
+            assert app.result, app.status.get()
+            meta = json.loads(Path(app.result["metadata"]).read_text(encoding="utf-8"))
+            assert meta["site_backends"]["catalog_reused"]
+            assert len(meta["sites"]) == 1 and meta["sites"][0]["site_id"] == top["site_id"]
+            assert not errors
+        finally:
+            if app is not None and not app._destroyed:
+                app.close()
+                wait_for(root, lambda: app._destroyed)
+            app = root = None
+
+
 
 def test_preflight_gate_and_persistent_input_selection_with_real_worker(tmp_path):
     pytest.importorskip("vtkmodules")

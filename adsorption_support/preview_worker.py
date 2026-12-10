@@ -415,6 +415,9 @@ def _run(output_dir):
               "info": {"bond_source": drawing.scene.get("bond_source_label", "分子键来源未知"),
                        "anchors": [index + 1 for index in sorted(drawing.anchors)],
                        "periodic_images": len(drawing.image_spheres),
+                       "site_count": len(drawing.scene.get("site_markers", [])),
+                       "site_selected_count": len(drawing.selected_sites),
+                       "site_visible_count": drawing.site_marker_count,
                        "selection": active_selection,
                        "selection_visible": visible_selection,
                        "selection_count": sum(len(group["indices"]) for group in active_selection),
@@ -525,6 +528,10 @@ def _run(output_dir):
             elif operation == "pick":
                 if drawing is not None and revision == active_revision:
                     width, height = drawing.window.GetSize()
+                    site_id = drawing.pick_site(float(request["x"]) * width, (1 - float(request["y"])) * height)
+                    if site_id is not None:
+                        send({"event": "site", "revision": revision, "request_id": request_id, "site_id": site_id})
+                        continue
                     index = drawing.pick(float(request["x"]) * width,
                                          (1 - float(request["y"])) * height)
                     atom = None
@@ -538,11 +545,27 @@ def _run(output_dir):
                                 "coordinate": glyph["coordinate"], "coordinate_frame": "surface_orthonormal"}
                     send({"event": "atom", "revision": revision,
                           "request_id": request_id, "atom": atom})
+            elif operation == "box_sites":
+                if drawing is not None and revision == active_revision:
+                    width, height = drawing.window.GetSize()
+                    site_ids = drawing.sites_in_box(request["x0"] * width, (1 - request["y0"]) * height,
+                                                   request["x1"] * width, (1 - request["y1"]) * height)
+                    send({"event": "sites", "revision": revision, "request_id": request_id, "site_ids": site_ids})
             elif operation == "highlight_contact":
                 if drawing is not None and revision == active_revision:
                     active_contact = request.get("contact")
                     active_atom = None
                     highlight(active_contact)
+                    render(revision, request_id)
+            elif operation == "select_site":
+                if drawing is not None and revision == active_revision:
+                    drawing.selected_site = request.get("site_id")
+                    if request.get("selected_ids") is not None:
+                        drawing.selected_sites = set(request["selected_ids"])
+                    drawing.visible_site_ids = set(request["visible_ids"]) if request.get("visible_ids") is not None else None
+                    drawing.highlighted_site_ids = set(request.get("highlighted_ids", ()))
+                    drawing.rebuild()
+                    apply_selection()
                     render(revision, request_id)
             elif operation == "set_selection":
                 if drawing is not None and revision == active_revision:

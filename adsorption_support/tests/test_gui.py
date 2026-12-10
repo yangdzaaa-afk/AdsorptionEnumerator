@@ -196,6 +196,14 @@ def tk_root(monkeypatch):
         def highlight_contact(self, contact):
             self.contact = contact
 
+        def select_site(self, site_id, selected_ids=None, **kwargs):
+            self.site_id = site_id
+            self.site_ids = selected_ids
+            self.site_display = kwargs
+
+        def set_site_box_mode(self, enabled):
+            self.site_box_mode = enabled
+
         def close(self):
             pass
 
