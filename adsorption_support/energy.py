@@ -20,6 +20,7 @@ from ase.geometry import find_mic
 from ase.optimize import BFGS, FIRE
 import numpy as np
 from scipy.stats import rankdata
+from .geometry import boundary_conditions
 
 
 def _model_info(model_info):
@@ -47,11 +48,12 @@ def _system(slab, coords, symbols, calculator):
     atoms = Atoms(
         [site.specie.symbol for site in slab] + list(symbols),
         positions=np.vstack((slab.cart_coords, coords)),
-        cell=slab.lattice.matrix, pbc=True, calculator=calculator,
+        cell=slab.lattice.matrix, pbc=boundary_conditions(slab)["calculator_pbc"], calculator=calculator,
     )
     flags = slab.site_properties.get("selective_dynamics")
     tags = [0 if flags is not None and flags[i] is not None and not any(flags[i]) else 1 for i in range(len(slab))]
     atoms.set_tags(tags + [2] * len(symbols))
+    atoms.info["adsorption_boundary_conditions"] = boundary_conditions(slab)
     return atoms
 
 

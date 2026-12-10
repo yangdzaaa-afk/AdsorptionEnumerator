@@ -45,8 +45,11 @@ def safe_source(run, name):
 
 def scoring_atoms(structure, metadata, calculator):
     """Preserve substrate/adsorbate roles for model adapters using atom tags."""
+    from .geometry import boundary_conditions
+    boundaries = boundary_conditions(structure)
     atoms = Atoms([str(site.specie) for site in structure], positions=structure.cart_coords,
-                  cell=structure.lattice.matrix, pbc=True, calculator=calculator)
+                  cell=structure.lattice.matrix, pbc=boundaries["calculator_pbc"], calculator=calculator)
+    atoms.info["adsorption_boundary_conditions"] = boundaries
     tags = [1] * len(structure)
     flags = structure.site_properties.get("selective_dynamics")
     for index in metadata["substrate_poscar_indices"]:

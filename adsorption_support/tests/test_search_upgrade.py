@@ -158,7 +158,7 @@ def test_multiscale_pipeline_shares_budget_and_certifies_source_files(program, t
     result = program.generate(poscar, "smiles:O", tmp_path / "out", offline=True, optimize=False, make_plot=False,
                               seed=17, site_types=["ontop"], options=options, log=lambda _: None)
     metadata, rows = pipeline_cases.read_result(result)
-    assert metadata["scientific_defaults_version"] == "periodic-adaptive-structural-search-1.1"
+    assert metadata["scientific_defaults_version"] == "periodic-adaptive-structural-search-1.1+quality-1"
     assert metadata["adaptive_search"]["sampled"] == result["stats"]["sampled"] == 64
     assert len({r["sampled_id"] for r in rows}) == 64
     assert metadata["local_refinement"]["frontier"]["child_parents_enqueued"] > 0

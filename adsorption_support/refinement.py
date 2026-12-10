@@ -393,9 +393,10 @@ def _refine_result(run, options=None, *, cancel_event=None, log=None, calculator
                     for i in representatives:
                         check_cancel()
                         row = endpoints[i]
+                        from .geometry import boundary_conditions
                         atoms = Atoms([str(s.specie) for s in slab] + symbols,
                                       positions=np.vstack((row["slab_coords"], row["coords"])),
-                                      cell=slab.lattice.matrix, pbc=True, calculator=calculator)
+                                      cell=slab.lattice.matrix, pbc=boundary_conditions(slab)["calculator_pbc"], calculator=calculator)
                         atoms.set_tags([1] * len(slab) + [2] * len(symbols))
                         atoms.info["adsorption_identity"] = metadata.get("identity", {})
                         try:

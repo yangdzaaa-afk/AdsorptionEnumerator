@@ -59,7 +59,7 @@ def test_budget_smaller_than_strata_is_partial_coverage_not_an_exception(program
                               make_plot=False, site_types=["ontop"], options=settings, log=lambda _: None)
     metadata, records = read_result(result)
     search = metadata["adaptive_search"]
-    assert metadata["scientific_defaults_version"] == "periodic-adaptive-search-1.1"
+    assert metadata["scientific_defaults_version"] == "periodic-adaptive-search-1.1+quality-1"
     assert result["stats"]["sampled"] == search["sampled"] == 1
     assert search["stream_count"] > 1 and search["unvisited_streams"] == search["stream_count"] - 1
     assert not search["coverage_complete"] and not search["search_converged"]
@@ -165,8 +165,8 @@ def test_atomic_and_linear_degrees_of_freedom_are_reduced_at_placement(kind, lin
 def test_repair_variants_earn_only_one_raw_pose_and_one_novelty_credit(program, tmp_path, monkeypatch):
     from adsorption_support.screening import ContactScreen
     original = ContactScreen.variants
-    def repeated(self, pose, symbols):
-        for variant in original(self, pose, symbols):
+    def repeated(self, pose, symbols, **kwargs):
+        for variant in original(self, pose, symbols, **kwargs):
             yield variant
             yield {**deepcopy(variant), "repair": {"method": "nonphysical_duplicate_test_variant"}}
     monkeypatch.setattr(ContactScreen, "variants", repeated)

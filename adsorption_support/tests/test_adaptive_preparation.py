@@ -107,7 +107,7 @@ def test_cancelled_adaptive_preparation_keeps_zero_counts_and_policy_version(tmp
     result = pipeline._cancelled_preparation(tmp_path, {}, SamplingOptions(search_strategy="adaptive"))
     metadata = json.loads(Path(result["metadata"]).read_text(encoding="utf-8"))
     assert result["files"] == metadata["output_files"] == []
-    assert metadata["scientific_defaults_version"] == "periodic-adaptive-search-1.1"
+    assert metadata["scientific_defaults_version"] == "periodic-adaptive-search-1.1+quality-1"
     assert metadata["sampling"]["search_strategy"] == "adaptive"
     assert metadata["cancelled_during"] == "preparation"
     assert metadata["stats"]["status"] == "cancelled"

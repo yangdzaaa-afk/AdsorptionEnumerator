@@ -66,8 +66,30 @@ def terminal_hydrogen_groups(graph):
     return groups
 
 
+def molecular_freedoms(graph):
+    """One atom-mapped description for gas conformers and surface proposals."""
+    from rdkit.Chem import rdMolDescriptors
+    if graph is None:
+        return {"version": "molecular-freedoms-1", "status": "unknown_graph",
+                "rotatable_groups": [], "terminal_hydrogen_groups": [], "flexible_rings": [],
+                "conventional_rotatable_bonds": 0}
+    heavy = Chem.RemoveHs(graph)
+    rings = [list(ring) for ring in graph.GetRingInfo().AtomRings() if len(ring) >= 5
+             and not all(graph.GetAtomWithIdx(i).GetIsAromatic() for i in ring)]
+    return {"version": "molecular-freedoms-1", "status": "explicit_graph",
+            "conventional_rotatable_bonds": rdMolDescriptors.CalcNumRotatableBonds(heavy),
+            "rotatable_groups": [[a, b, list(group)] for a, b, group in rotatable_groups(graph)],
+            "terminal_hydrogen_groups": [[a, b, list(group)] for a, b, group in terminal_hydrogen_groups(graph)],
+            "flexible_rings": rings,
+            "restricted_conjugated_bonds": [[b.GetBeginAtomIdx(), b.GetEndAtomIdx()] for b in graph.GetBonds() if b.GetIsConjugated()],
+            "stereochemical_double_bonds": [[b.GetBeginAtomIdx(), b.GetEndAtomIdx(), str(b.GetStereo())]
+                                            for b in graph.GetBonds() if b.GetBondTypeAsDouble() == 2],
+            "identity_preserved": "specified_stereochemistry_protonation_and_resonance_graph_not_changed",
+            "coverage": "finite_local_freedoms;not_exhaustive_surface_induced_conformers"}
+
+
 def constrained_internal_samples(coords, graph, anchors, count, *, seed, max_evaluations=80,
-                                 cancel_event=None, diagnostics=None):
+                                 cancel_event=None, diagnostics=None, molecule=None):
     """Finite ring/torsion proposals with exact fixed contacts and molecular FF diagnostics.
 
     Only explicit-H, neutral closed-shell graphs with full MMFF/UFF parameters
@@ -97,8 +119,10 @@ def constrained_internal_samples(coords, graph, anchors, count, *, seed, max_eva
         return
     if any(i < 0 or i >= len(original) for i in anchors) or not np.isfinite(original).all():
         raise ValueError("锚点约束内部搜索需要有效原子编号和有限坐标。")
-    if (Chem.GetFormalCharge(graph) != 0 or any(a.GetNumRadicalElectrons() for a in graph.GetAtoms())
-            or any(a.GetNumImplicitHs() or a.GetNumExplicitHs() for a in graph.GetAtoms())):
+    from .conformers import force_field_qualification
+    qualification = force_field_qualification(graph, molecule)
+    if (not qualification["electronic_eligible"] or
+            any(a.GetNumImplicitHs() or a.GetNumExplicitHs() for a in graph.GetAtoms())):
         unavailable("requires_neutral_closed_shell_explicit_H_graph")
         return
     if len(original) > 256:
@@ -199,13 +223,13 @@ def constrained_internal_samples(coords, graph, anchors, count, *, seed, max_eva
 
 
 def fit_contact_torsions(coords, graph, contacts, slab, normal, *, max_evaluations=80,
-                         cancel_event=None, diagnostics=None):
+                         cancel_event=None, diagnostics=None, allow_rigid=False, freedoms=None):
     """Preserve bond lengths and angles while jointly fitting interface distances.
 
     This is a geometric local fit, not an internal or adsorption energy.
     Multiple reference conformers and orientations remain separate starts.
     """
-    groups = rotatable_groups(graph)
+    groups = freedoms["rotatable_groups"] if freedoms is not None else rotatable_groups(graph)
     def count(key):
         if cancel_event is not None and cancel_event.is_set():
             if diagnostics is not None:
@@ -214,14 +238,32 @@ def fit_contact_torsions(coords, graph, contacts, slab, normal, *, max_evaluatio
         count_fit_work(diagnostics, key)
     count("torsion_attempts")
     original = np.asarray(coords, dtype=float)
-    if not groups or len(contacts) < 2:
+    if not contacts or (not allow_rigid and (not groups or len(contacts) < 2)):
         return original.copy(), {"status": "not_applicable", "torsions": []}
     targets = np.asarray([slab[int(edge["surface_index"])].coords + np.array(edge["image"]) @ slab.lattice.matrix
                           for edge in contacts])
     indices = np.asarray([int(edge["molecule_index"]) for edge in contacts])
-    distances = np.asarray([float(edge["target_distance"]) for edge in contacts])
+    distances = np.asarray([float(edge.get("target_distance", np.mean(edge["interval"])))
+                            if "interval" in edge else float(edge["target_distance"]) for edge in contacts])
     pivot = original[indices].mean(axis=0)
     normal = np.asarray(normal) / np.linalg.norm(normal)
+    if allow_rigid and not groups and len(contacts) == 1:
+        # One distance constraint has an exact radial projection. Avoid a
+        # six-variable optimizer while retaining the same evaluation ledger.
+        count("single_contact_residual_evaluations")
+        vector = original[indices[0]] - targets[0]
+        length = float(np.linalg.norm(vector))
+        direction = vector / length if length > 1e-12 else normal
+        shift = targets[0] + distances[0] * direction - original[indices[0]]
+        placed = original + shift
+        count("single_contact_residual_evaluations")
+        after = abs(float(np.linalg.norm(placed[indices[0]] - targets[0])) - distances[0])
+        return placed, {"status": "improved", "method": "analytic_single_contact_projection",
+            "max_contact_residual_before_A": abs(length-distances[0]), "max_contact_residual_after_A": after,
+            "evaluations": 2, "optimizer_converged": None, "input_coords": original.tolist(),
+            "pivot": pivot.tolist(), "translation_angstrom": shift.tolist(),
+            "rigid_rotation_vector_radians": [0., 0., 0.], "torsions": [],
+            "transform_order": "rigid_translation", "internal_energy_calculated": False}
     def transform(parameters):
         placed = original.copy()
         for angle, (first, second, moving) in zip(parameters[6:], groups, strict=True):
@@ -248,7 +290,7 @@ def fit_contact_torsions(coords, graph, contacts, slab, normal, *, max_evaluatio
     if not fit.success:
         count("torsion_optimizer_failures")
     return (transform(fit.x) if use_fit else original.copy()), {
-        "status": "improved" if use_fit else "reference_retained", "method": "bounded_rigid_and_single_bond_torsions",
+        "status": "improved" if use_fit else "reference_retained", "method": "bounded_rigid_and_single_bond_torsions" if groups else "bounded_rigid_contact_fit",
         "max_contact_residual_before_A": before, "max_contact_residual_after_A": after if use_fit else before,
         "evaluations": int(fit.nfev), "optimizer_converged": bool(fit.success),
         "input_coords": original.tolist(), "pivot": pivot.tolist(),

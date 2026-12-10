@@ -19,6 +19,30 @@ from rdkit.Chem import AllChem, rdDetermineBonds, rdMolAlign
 
 
 _MAX_RMSD_MATCHES = 10000
+FORCE_FIELD_POLICY = "molecular-force-field-qualification-2"
+
+
+def force_field_qualification(graph, molecule=None):
+    """Separate electronic eligibility from parameter availability and convergence."""
+    state = molecule.properties.get("electronic_state", {}) if molecule is not None else {}
+    charges = [a.GetFormalCharge() for a in graph.GetAtoms()] if graph is not None else []
+    radicals = sum(a.GetNumRadicalElectrons() for a in graph.GetAtoms()) if graph is not None else None
+    charge = float(molecule.charge) if molecule is not None else sum(charges)
+    spin = molecule.spin_multiplicity if molecule is not None else None
+    reasons = []
+    if graph is None:
+        reasons.append("molecular_graph_unknown")
+    if any(charges) or charge != 0 or state.get("molecular_charge") not in (None, 0):
+        reasons.append("charged_species_unqualified")
+    if radicals or spin not in (None, 1) or state.get("spin_multiplicity") not in (None, 1):
+        reasons.append("open_shell_species_unqualified")
+    if state.get("graph_charge_differs_from_requested_state"):
+        reasons.append("graph_and_electronic_state_disagree")
+    return {"version": FORCE_FIELD_POLICY, "electronic_eligible": not reasons,
+            "molecular_charge": charge, "spin_multiplicity": spin,
+            "graph_formal_charge": sum(charges), "charged_atom_count": sum(bool(c) for c in charges),
+            "radical_electrons": radicals, "reasons": reasons,
+            "scope": "conservative_neutral_closed_shell_gate;not_interface_force_field_validation"}
 
 
 def _copy_with_properties(molecule: Molecule, **updates) -> Molecule:
@@ -48,6 +72,7 @@ def _one_geometry(molecule: Molecule, metadata: dict, reason: str):
                 "energy_kcal_mol": None,
                 "force_field": None,
                 "optimization_status": "not_performed",
+                "energy_comparable": False,
                 "kept": True,
             }
         ],
@@ -243,15 +268,14 @@ def _reference_ensemble(reference, metadata, count, *, seed, optimize, rmsd_thre
 
 def conformer_allocation(graph, cap):
     """A bounded sampling heuristic, not a claim of conformational coverage."""
-    from rdkit.Chem import rdMolDescriptors
-    heavy = Chem.RemoveHs(graph)
-    rotors = rdMolDescriptors.CalcNumRotatableBonds(heavy)
-    flexible_rings = sum(len(ring) >= 5 and not all(heavy.GetAtomWithIdx(i).GetIsAromatic() for i in ring)
-                         for ring in heavy.GetRingInfo().AtomRings())
+    from .flexible import molecular_freedoms
+    freedoms = molecular_freedoms(graph)
+    rotors, flexible_rings = freedoms["conventional_rotatable_bonds"], len(freedoms["flexible_rings"])
     target = 1 if not rotors and not flexible_rings else min(64, max(12, rotors * 8 + flexible_rings * 12))
     return {"version": "flexibility-budget-1", "cap": cap, "allocated": min(cap, target),
             "rotatable_bonds": rotors, "flexible_rings": flexible_rings,
-            "coverage_claim": "unmeasured", "reason": "bounded graph-flexibility heuristic"}
+            "molecular_freedoms": freedoms,
+            "coverage_claim": "unmeasured", "reason": "bounded graph-flexibility heuristic;surface_freedoms_independent"}
 
 
 def build_conformers(
@@ -366,19 +390,18 @@ def build_conformers(
                 molecule, metadata, f"bond inference failed: {type(error).__name__}: {error}"
             )
 
+    from .flexible import molecular_freedoms
+    freedoms = molecular_freedoms(graph)
+    qualification = force_field_qualification(graph, molecule)
+    metadata.update(force_field_qualification=qualification, molecular_freedoms=freedoms,
+                    energy_ranking_policy="qualified_converged_first-2")
+    if not qualification["electronic_eligible"] and optimize:
+        optimize = False
+        metadata["optimization_skip_reason"] = "charged_or_open_shell_force_field_unqualified"
     if reference_policy == "auto_ensemble":
         allocation = conformer_allocation(graph, count)
         count = allocation["allocated"]
         metadata["budget_allocation"] = allocation
-        # Preserve chemistry-specific intermediates without forcing an
-        # unqualified isolated-molecule force field onto them.
-        state = molecule.properties.get("electronic_state", {})
-        unsafe = (any(atom.GetNumRadicalElectrons() or atom.GetFormalCharge() for atom in graph.GetAtoms())
-                  or state.get("spin_multiplicity") not in (None, 1)
-                  or state.get("molecular_charge") not in (None, 0))
-        if unsafe and optimize:
-            optimize = False
-            metadata["optimization_skip_reason"] = "charged_or_open_shell_force_field_unqualified"
         reference_policy = "reference_ensemble"
     recognized_reference = None
     if preserve_reference and smiles and not reference_marker:
@@ -398,6 +421,8 @@ def build_conformers(
             raise ValueError("reference coordinates and molecular graph require an explicit consistent atom mapping")
         reference = _copy_with_properties(
             molecule, molecular_bonds=bonds,
+            molecular_freedoms=freedoms, force_field_qualification=qualification,
+            energy_comparable=False,
             canonical_smiles=metadata["canonical_smiles"],
             graph_source=metadata["graph_status"],
             graph_confidence="inferred" if metadata["graph_status"] == "inferred_from_coordinates" else "provided",
@@ -455,7 +480,12 @@ def build_conformers(
                 }
             )
 
-    converged = [r for r in records if r["optimization_status"] == "converged"]
+    for record in records:
+        record["energy_comparable"] = bool(qualification["electronic_eligible"] and
+            record["optimization_status"] == "converged" and record["energy_kcal_mol"] is not None
+            and math.isfinite(record["energy_kcal_mol"]))
+    metadata["force_field_qualification"]["parameters_available"] = force_field is not None if optimize else None
+    converged = [r for r in records if r["energy_comparable"]]
     if converged and energy_window is not None:
         lowest = min(r["energy_kcal_mol"] for r in converged)
         metadata["minimum_energy_kcal_mol"] = lowest
@@ -466,9 +496,7 @@ def build_conformers(
     if prune_energy and converged and energy_window is not None:
         candidates = []
         for record in records:
-            if record["optimization_status"] != "converged":
-                record["rejection_reason"] = "optimization_not_converged"
-            elif record["energy_kcal_mol"] > lowest + energy_window:
+            if record["energy_comparable"] and record["energy_kcal_mol"] > lowest + energy_window:
                 record["rejection_reason"] = "outside_energy_window"
             else:
                 candidates.append(record)
@@ -477,8 +505,8 @@ def build_conformers(
         candidates = records[:]
     candidates.sort(
         key=lambda r: (
-            r["energy_kcal_mol"] is None,
-            r["energy_kcal_mol"] if r["energy_kcal_mol"] is not None else 0.0,
+            not r["energy_comparable"],
+            r["energy_kcal_mol"] if r["energy_comparable"] else 0.0,
             r["conformer_id"],
         )
     )
@@ -522,6 +550,8 @@ def build_conformers(
             energy_kcal_mol=record["energy_kcal_mol"],
             force_field=record["force_field"],
             optimization_status=record["optimization_status"],
+            energy_comparable=record["energy_comparable"],
+            force_field_qualification=qualification, molecular_freedoms=freedoms,
             canonical_smiles=metadata["canonical_smiles"],
             molecular_bonds=bonds,
             graph_source=metadata["graph_status"],

@@ -14,7 +14,7 @@ from pathlib import Path
 import time
 
 import numpy as np
-from pymatgen.core import Structure
+from pymatgen.core import Structure, Lattice
 
 from .geometry import unwrap_slab
 from .site_backends import enumerate_joint_sites, topology_key
@@ -60,7 +60,8 @@ def implementation_signature():
 
 
 def structure_signature(slab):
-    return digest({"lattice": slab.lattice.matrix, "species": [str(s.specie) for s in slab],
+    return digest({"lattice": slab.lattice.matrix, "pbc": slab.lattice.pbc,
+                   "species": [str(s.specie) for s in slab],
                    "coords": slab.cart_coords, "properties": slab.site_properties})
 
 
@@ -72,7 +73,7 @@ def prepare_substrate(path, *, repeat=(1, 1, 1), mode="slab"):
     slab.add_site_property("adsorption_input_index", mapping)
     if np.linalg.det(slab.lattice.matrix) < 0:
         basis = np.diag([-1, 1, 1])
-        slab = Structure(basis @ slab.lattice.matrix, slab.species, slab.cart_coords,
+        slab = Structure(Lattice(basis @ slab.lattice.matrix, pbc=slab.lattice.pbc), slab.species, slab.cart_coords,
             coords_are_cartesian=True, site_properties=slab.site_properties,
             labels=slab.labels, properties=slab.properties)
     preflight = inspect_surface(slab, mode=mode)

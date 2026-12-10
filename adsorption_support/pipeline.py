@@ -12,7 +12,7 @@ import time
 from pathlib import Path
 
 import numpy as np
-from pymatgen.core import Structure
+from pymatgen.core import Structure, Lattice
 
 from adsorption_support.adaptive_sampling import AdaptiveSampler
 from adsorption_support.binding import _graph, enumerate_binding_modes, local_contact_poses, LocalSearchFrontier, pose_streams
@@ -23,7 +23,7 @@ from adsorption_support.matching import add_surface_donor_modes, add_weak_contac
 from adsorption_support.conformers import build_conformers
 from adsorption_support.coverage_assessment import assess_search, coverage_text
 from adsorption_support.equivalence import ContactEquivalence, StructuralNovelty, StratifiedStructuralNovelty
-from adsorption_support.geometry import surface_frame, unwrap_slab
+from adsorption_support.geometry import surface_frame, unwrap_slab, boundary_conditions
 from adsorption_support.reporting import write_reports
 from adsorption_support.screening import ContactScreen, EXTREME_OVERLAP_RADIUS_FRACTION
 from adsorption_support.sites import enumerate_periodic_sites
@@ -158,7 +158,7 @@ def _cancelled_preparation(output, source, sampling):
     report = write_reports(run, [], [], {**source, "stats": stats,
                            "schema_version": "adsorption-enumerator-3.2",
                            "scientific_defaults_version": (_adaptive_version(sampling) if sampling.search_strategy == "adaptive" else
-                                                           CONTACT_DISTANCE_DEFAULTS_VERSION if sampling.distance_policy == "auto" else SCIENTIFIC_DEFAULTS_VERSION),
+                                                           CONTACT_DISTANCE_DEFAULTS_VERSION if sampling.distance_policy == "auto" else SCIENTIFIC_DEFAULTS_VERSION) + "+quality-1",
                            "contact_distance_policy": policy_metadata(sampling.distance_policy),
                            "generation_work": getattr(sampling, "_generation_work", None),
                            "sampling": asdict(sampling), "surface_optimized": False,
@@ -184,6 +184,7 @@ def generate_periodic(poscar, adsorbate, output, *, sampling, site_types, repeat
         raise ValueError("训练构型生产不使用未经验证的孤立分子能量剪枝；请关闭 energy_prune。")
     if adaptive:
         scientific_version = _adaptive_version(sampling)
+    scientific_version += "+quality-1"
 
     def report_stage(name, *, done=0, total=None, counts=None):
         nonlocal stage
@@ -217,7 +218,7 @@ def generate_periodic(poscar, adsorbate, output, *, sampling, site_types, repeat
         # A later writer-only cell flip would invalidate every contact image.
         input_basis_transform[0, 0] = -1
         slab = Structure(
-            input_basis_transform @ slab.lattice.matrix, slab.species,
+            Lattice(input_basis_transform @ slab.lattice.matrix, pbc=slab.lattice.pbc), slab.species,
             slab.cart_coords, coords_are_cartesian=True,
             site_properties=slab.site_properties, labels=slab.labels,
             properties=slab.properties,
@@ -536,10 +537,10 @@ def generate_periodic(poscar, adsorbate, output, *, sampling, site_types, repeat
                     current["observed_orientations"].add(angles)
             raw_accepted_before, raw_duplicate_before = stats["accepted"], stats["duplicate"]
             raw_novelty_credit = 0.
-            for variant in screen.variants(pose, symbols):
+            for variant in screen.variants(pose, symbols, molecule=conformer):
                 stats["attempted"] += 1
                 stats["repair_attempted"] += bool(variant.get("repair"))
-                stats["repair_failed"] += bool(variant.get("repair") and variant["reason"] is not None)
+                stats["repair_failed"] += bool(variant.get("repair") and not variant["repair"].get("success", False))
                 cid = stats["attempted"]
                 coords = variant["coords"]
                 contacts = [{**edge,
@@ -593,6 +594,8 @@ def generate_periodic(poscar, adsorbate, output, *, sampling, site_types, repeat
                     "local_environment": str(site.get("environment", "unknown")),
                     "budget_group": site.get("budget_group", site.get("environment", "unknown")),
                     "placement_score": variant.get("placement_score"),
+                    "binding_mode_semantics": "target_hypothesis;see_contact_status_for_achieved_geometry",
+                    "repair_success": variant["repair"].get("success", False) if variant.get("repair") else None,
                     "combination_equivalence_id": variant["mode"].get("combination_equivalence_id"),
                     "flags": flags, "flag_count": len(flags),
                     "chemical_roles": variant["mode"].get("chemical_roles"),
@@ -604,6 +607,7 @@ def generate_periodic(poscar, adsorbate, output, *, sampling, site_types, repeat
                     "repair_of": sampled_id if variant.get("repair") else None,
                     "repair": variant.get("repair"), "stratum": repr(streams[si]["key"]),
                     "isolated_energy_kcal_mol": conformer.properties.get("energy_kcal_mol"),
+                    "isolated_energy_comparable": bool(conformer.properties.get("energy_comparable", False)),
                     **_mapped_metrics(variant["metrics"], index_map, len(slab)),
                 }
                 if adaptive_sampler is not None:
@@ -663,7 +667,7 @@ def generate_periodic(poscar, adsorbate, output, *, sampling, site_types, repeat
                     stats["accepted"] += 1
                     current["accepted_variants"] += 1
                     stats["flagged"] += bool(flags)
-                    stats["repaired"] += bool(variant.get("repair"))
+                    stats["repaired"] += bool(variant.get("repair") and variant["repair"].get("success", False))
                     if (training_production and not variant.get("training_proposal")
                             and si not in training_queues and len(training_queues) < 32):
                         training_queues[si] = training_contact_poses(variant, cid, conformer, sampling.perturbation_scales)
@@ -685,6 +689,11 @@ def generate_periodic(poscar, adsorbate, output, *, sampling, site_types, repeat
                 adaptive_sampler.feedback(si, accepted=stats["accepted"] > raw_accepted_before,
                                           duplicate=stats["duplicate"] > raw_duplicate_before,
                                           novelty_credit=raw_novelty_credit)
+            if screen.repair_stop_reason:
+                stats["status"] = screen.repair_stop_reason
+                if adaptive_sampler is not None and stats["status"] == "cancelled":
+                    adaptive_sampler.cancel()
+                break
             if progress and (stats["sampled"] % 10 == 0 or stats["sampled"] == planned):
                 progress(stats["sampled"], planned, {**stats, "stage": stage})
     if stats["status"] == "running":
@@ -733,10 +742,14 @@ def generate_periodic(poscar, adsorbate, output, *, sampling, site_types, repeat
     metadata = {
         **source, "schema_version": "adsorption-enumerator-3.2",
         "scientific_defaults_version": scientific_version,
+        "boundary_conditions": boundary_conditions(slab),
+        "molecular_freedoms": conformer_info.get("molecular_freedoms"),
+        "force_field_qualification": conformer_info.get("force_field_qualification"),
         "contact_distance_policy": policy_metadata(sampling.distance_policy),
         "coverage_assessment": assessment,
         "distance_search_diagnostics": distance_search_diagnostics,
         "generation_work": work,
+        "screening_work": screen.diagnostics,
         "surface_internal_sampling": {"version": "surface-internal-search-2" if sampling.constrained_internal_samples else "surface-hydrogen-rotations-1", "rotations": sampling.terminal_hydrogen_rotations,
             "constrained_internal_version": "anchor-constrained-internal-1" if sampling.constrained_internal_samples else None,
             "constrained_internal_samples_per_parent": sampling.constrained_internal_samples,
@@ -804,7 +817,7 @@ def generate_periodic(poscar, adsorbate, output, *, sampling, site_types, repeat
                            + ("Bounded rigid/torsion joint contact fitting. " if sampling.joint_torsions else "Rigid contact placement. ")),
         "coverage_note": ("Adaptive budget counts constraint-filtered raw poses before repair; reference poses precede an unskipped Sobol suffix; unvisited strata and exhausted generators remain recorded. No energy convergence or complete-search claim."
                           if adaptive else "Per-stratum budget limits sampled poses; observed site counts and generator exhaustion are recorded. No claim that all orientations or conformations were enumerated."),
-        "screening_policy": "Expected empirical contact deviations flagged; extreme interface overlap rejected even for intended contacts; no global z-plane rejection; bounded rigid repair; numerical coincidence rejected.",
+        "screening_policy": "contact-integrity-repair-1;geometry validity separate from target contact status;bounded contact-constrained refit;geometry-only variants retained as exploration;all fits share work budget",
         "extreme_overlap_radius_fraction": EXTREME_OVERLAP_RADIUS_FRACTION,
         "slab_atom_count": len(slab), "adsorbate_atom_count": len(molecule),
         "substrate_poscar_indices": [index_map[i] for i in range(len(slab))],

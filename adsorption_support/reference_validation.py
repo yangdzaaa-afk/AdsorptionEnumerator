@@ -12,6 +12,7 @@ from dataclasses import asdict
 import hashlib
 import json
 from pathlib import Path
+import time
 
 import numpy as np
 from pymatgen.core import Molecule, Structure
@@ -460,12 +461,14 @@ def audit_model_predictions(samples, read_dft, base):
 
 
 def audit_case(case, *, policy="chon", budget=256, rmsd_limit=.75, max_displacement_limit=1.25):
+    start = time.perf_counter()
     slab, molecule = load_reference(case)
     settings = SamplingOptions.from_dict({"chemistry_policy": policy, "conformers": 1,
                                          "distance_scales": [1.], "off_symmetry": 0,
                                          "free_orientations": 4, "budget_per_stratum": 16,
                                          "azimuths": [0, 90, 180, 270], "tilts": [0, 45, 90, 135, 180],
                                          "rolls": [0, 90, 180, 270], "max_candidates": budget})
+    settings._generation_work = {"fit_evaluations": 0}
     from adsorption_support.sites import enumerate_periodic_sites
     sites = enumerate_periodic_sites(slab, off_symmetry=0)
     surface = annotate_surface_sites(slab, sites)
@@ -488,7 +491,10 @@ def audit_case(case, *, policy="chon", budget=256, rmsd_limit=.75, max_displacem
               "reference_contact_basis": "1.25_covalent_radius_geometric_neighbour_not_verified_bond",
               "excluded_mode_count": molecular["excluded_mode_count"], "sampled": 0, "checked": 0,
               "retained_pose_count": 0, "covered": False, "best_rmsd": None, "best_max_displacement": None,
-              "settings": asdict(settings), "status": "completed"}
+              "settings": asdict(settings), "status": "completed",
+              "generation_work": settings._generation_work,
+              "screening_work": screen.diagnostics,
+              "contact_status_counts": {}, "successful_repairs": 0}
     try:
         streams = pose_streams(molecule, sites, modes, settings, slab=slab)
         if not streams:
@@ -497,6 +503,7 @@ def audit_case(case, *, policy="chon", budget=256, rmsd_limit=.75, max_displacem
         _, allocations = _plan(streams, settings)
     except ValueError as error:
         result.update(status="insufficient_budget", error=str(error))
+        result["wall_seconds"] = time.perf_counter() - start
         return result
     matcher = ReferenceMatcher(slab, molecule)
     pending = deque(range(len(streams)))
@@ -519,11 +526,14 @@ def audit_case(case, *, policy="chon", budget=256, rmsd_limit=.75, max_displacem
         coverage[si]["sampled"] += 1
         result["sampled"] += 1
         pending.append(si)
-        for variant in screen.variants(pose, case["molecular_symbols"]):
+        for variant in screen.variants(pose, case["molecular_symbols"], molecule=molecule):
             result["checked"] += 1
             if variant["reason"] is not None:
                 continue
             result["retained_pose_count"] += 1
+            status = variant["metrics"]["contact_status"]
+            result["contact_status_counts"][status] = result["contact_status_counts"].get(status, 0) + 1
+            result["successful_repairs"] += bool(variant.get("repair") and variant["repair"].get("success"))
             measured = matcher.distance(variant["coords"])
             if measured < best:
                 best = measured
@@ -531,6 +541,7 @@ def audit_case(case, *, policy="chon", budget=256, rmsd_limit=.75, max_displacem
                 result["covered"] = True
     if np.isfinite(best[0]):
         result.update(best_rmsd=best[0], best_max_displacement=best[1])
+    result["wall_seconds"] = time.perf_counter() - start
     return result
 
 
@@ -549,10 +560,22 @@ def audit_references(path=DEFAULT_REFERENCES, *, budgets=(256,), policies=("geom
                               "geometry_coverage_count": sum(row["covered"] for row in completed),
                               "geometry_coverage_denominator": len(group),
                               "status_counts": dict(Counter(row["status"] for row in group))})
-    return {"schema": "adsorption-reference-audit-1", "scientific_defaults_version": SCIENTIFIC_DEFAULTS_VERSION,
+    split_summaries = []
+    for split_name in sorted({row["split"] for row in results}):
+        for budget in budgets:
+            for policy in policies:
+                group = [r for r in results if (r["split"], r["budget"], r["policy"]) == (split_name, budget, policy)]
+                split_summaries.append({"split": split_name, "budget": budget, "policy": policy,
+                    "declared_cases": len(group), "completed": sum(r["status"] == "completed" for r in group),
+                    "geometry_covered": sum(r["covered"] for r in group),
+                    "actual_draws": sum(r["sampled"] for r in group),
+                    "fit_evaluations": sum(r["generation_work"]["fit_evaluations"] for r in group),
+                    "wall_seconds": sum(r.get("wall_seconds", 0.) for r in group)})
+    return {"schema": "adsorption-reference-audit-1", "scientific_defaults_version": SCIENTIFIC_DEFAULTS_VERSION + "+quality-1",
             "code_sha256": source_hashes(Path(__file__).resolve().parent.parent),
             "reference_sha256": hashlib.sha256(raw).hexdigest(), "source_doi": source["source_doi"],
             "experiment": "placement_only_using_deposited_adsorbate_geometry_on_deposited_substrate",
             "thresholds_angstrom": {"heavy_atom_rmsd": .75, "maximum_displacement": 1.25},
             "new_DFT_calculations": 0, "DFT_basin_recall_measured": False,
-            "selection_or_relaxation_budget_K": None, "summaries": summaries, "results": results}
+            "selection_or_relaxation_budget_K": None, "summaries": summaries,
+            "split_summaries": split_summaries, "results": results}

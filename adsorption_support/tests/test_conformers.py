@@ -211,8 +211,9 @@ def test_no_optimization_and_force_field_failure_are_distinguished():
 
 
 def test_uff_fallback_is_used_when_mmff_has_no_parameters():
-    smiles = "[C-]#[O+]"
-    output, metadata = build_conformers(from_smiles(smiles), smiles, count=4)
+    smiles = "CC"
+    with patch("adsorption_support.conformers.AllChem.MMFFHasAllMoleculeParams", return_value=False):
+        output, metadata = build_conformers(from_smiles(smiles), smiles, count=4)
     assert metadata["force_field"] == "UFF"
     assert metadata["optimization_summary"] == {"converged": 4}
     assert len(output) == 1

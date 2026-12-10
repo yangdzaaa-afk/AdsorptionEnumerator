@@ -28,7 +28,7 @@ from adsorption_support.matching import match_site
 from adsorption_support.contact_distances import distance_prior
 from adsorption_support.runtime_budget import count_fit_work
 
-from adsorption_support.geometry import orient_coordinates, select_anchors
+from adsorption_support.geometry import orient_coordinates, select_anchors, boundary_conditions
 
 
 _EPS = 1e-10
@@ -239,7 +239,7 @@ class _PeriodicSurfaceSearch:
 
     def __init__(self, slab, sites):
         self.slab = slab
-        self.lattice = Lattice(slab.lattice.matrix, pbc=(True, True, False))
+        self.lattice = Lattice(slab.lattice.matrix, pbc=tuple(boundary_conditions(slab)["geometry_search_pbc"]))
         self.exposed_by_side = defaultdict(set)
         for site in sites:
             exposed = site.get("exposed_surface_indices")
@@ -1032,7 +1032,8 @@ def _site_poses(conformer, site, mode, options, rng, surface_atoms, tree, period
             from .flexible import fit_contact_torsions
             placed, fitting = fit_contact_torsions(pose["coords"], _graph(conformer), pose["contacts"], periodic.slab,
                 pose["normal"], max_evaluations=_option(options, "torsion_max_evaluations", 80),
-                cancel_event=_option(options, "_cancel_event", None), diagnostics=_option(options, "_generation_work", None))
+                cancel_event=_option(options, "_cancel_event", None), diagnostics=_option(options, "_generation_work", None),
+                freedoms=conformer.properties.get("molecular_freedoms"))
             pose = {**pose, "coords": placed, "torsion_fit": fitting}
             if fitting["status"] == "improved":
                 fitting["input_rigid_orientation"] = pose.get("orientation")
@@ -1231,10 +1232,11 @@ def replay_training_coords(parent_coords, proposal):
 
 
 def terminal_hydrogen_poses(parent, candidate_id, molecule, rotations):
-    from .flexible import terminal_hydrogen_groups
+    from .flexible import molecular_freedoms
+    freedoms = molecule.properties.get("molecular_freedoms") or molecular_freedoms(_graph(molecule))
     points = np.asarray(parent["coords"], dtype=float)
     protected = set(parent["mode"].get("anchors", ())) | {int(edge["molecule_index"]) for edge in parent.get("contacts", ())}
-    for first, second, hydrogens in terminal_hydrogen_groups(_graph(molecule)):
+    for first, second, hydrogens in freedoms["terminal_hydrogen_groups"]:
         if protected.intersection(hydrogens):
             continue
         axis = _unit(points[second] - points[first])
@@ -1273,7 +1275,7 @@ def surface_internal_poses(parent, candidate_id, molecule, options, seed, *, can
         for coords, audit in constrained_internal_samples(points, _graph(molecule), anchors,
                 _option(options, "constrained_internal_samples", 0), seed=seed + 7919*candidate_id,
                 max_evaluations=_option(options, "torsion_max_evaluations", 80),
-                cancel_event=cancel_event, diagnostics=diagnostics):
+                cancel_event=cancel_event, diagnostics=diagnostics, molecule=molecule):
             moving = [i for i in range(len(points)) if i not in anchors]
             proposal = {"version": "anchor-constrained-internal-1", "parent_candidate_id": candidate_id,
                 "parent_coords_sha256": sha256(np.asarray(points, dtype="<f8").tobytes()).hexdigest(),

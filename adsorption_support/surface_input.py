@@ -14,7 +14,7 @@ from ase.data import atomic_numbers, covalent_radii
 from pymatgen.core import Structure
 from pymatgen.io.vasp.inputs import Poscar
 
-from adsorption_support.geometry import surface_frame
+from adsorption_support.geometry import surface_frame, boundary_conditions
 
 
 PREFLIGHT_VERSION = "planar-vacuum-1.0"
@@ -85,6 +85,9 @@ def inspect_surface(slab, *, mode="slab"):
     """
     if mode not in {"slab", "manual"}:
         raise ValueError("geometry_mode 必须为 slab 或 manual。")
+    boundaries = boundary_conditions(slab)
+    if not boundaries["periodic_generation_supported"]:
+        raise ValueError("当前构型生成需要 a、b 周期基底；独立非周期颗粒和一维基底尚未接通，不能按 slab 假设生成。")
     matrix = np.asarray(slab.lattice.matrix, dtype=float)
     if (not len(slab) or not slab.is_ordered or not np.isfinite(matrix).all()
             or abs(np.linalg.det(matrix)) < 1e-10 or not np.isfinite(slab.cart_coords).all()):

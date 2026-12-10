@@ -113,7 +113,9 @@ def interface_features(slab, molecule_symbols, candidates, *, r_cut=5., n_max=6,
             raise ValueError("SOAP 输入必须保持原子身份与有限坐标。")
         # Slab images in a/b only. A too-small vacuum must never inject an
         # artificial neighbouring slab into an interface descriptor.
-        atoms = Atoms(symbols, positions=positions, cell=slab.lattice.matrix, pbc=(True, True, False))
+        from .geometry import boundary_conditions
+        atoms = Atoms(symbols, positions=positions, cell=slab.lattice.matrix,
+                      pbc=boundary_conditions(slab)["geometry_search_pbc"])
         centers = list(range(len(slab), len(symbols)))
         vectors = np.asarray(soap.create(atoms, centers=centers), dtype=float)
         if not np.isfinite(vectors).all():

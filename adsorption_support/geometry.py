@@ -292,6 +292,18 @@ class SamplingOptions:
         return product(self.azimuths, self.tilts, self.rolls)
 
 
+def boundary_conditions(slab):
+    """Explicitly separate geometric a/b search from calculator/image checks."""
+    actual = tuple(bool(value) for value in slab.lattice.pbc)
+    search = (actual[0], actual[1], False)
+    return {"version": "substrate-boundaries-1", "input_pbc": list(actual),
+            "geometry_search_pbc": list(search), "equivalence_pbc": list(search),
+            "collision_pbc": list(actual), "calculator_pbc": list(actual),
+            "vasp_export_pbc": [True, True, True],
+            "periodic_generation_supported": actual[0] and actual[1],
+            "scope": "a_b_periodic_slab;nonperiodic_particle_generation_not_implemented"}
+
+
 def surface_frame(slab):
     a, b, c = slab.lattice.matrix
     normal = np.cross(a, b)
@@ -309,6 +321,8 @@ def unwrap_slab(slab):
     """Put a slab split across c into one contiguous slab, retaining properties."""
     if not slab.is_ordered or len(slab) < 1:
         raise ValueError("POSCAR 必须是包含有序原子的基底。")
+    if not slab.lattice.pbc[2]:
+        return slab.copy()
     z = np.mod(slab.frac_coords[:, 2], 1.0)
     ordered = np.sort(z)
     gaps = np.diff(np.r_[ordered, ordered[0] + 1])
@@ -490,7 +504,8 @@ class SubstrateSymmetry:
         if not np.isfinite(self.slab_tolerance) or self.slab_tolerance <= 0:
             raise ValueError("表面近似对称容差必须大于0且有限。")
         self.normal, _ = surface_frame(slab)
-        self.lattice = Lattice(slab.lattice.matrix, pbc=(True, True, False))
+        self.boundaries = boundary_conditions(slab)
+        self.lattice = Lattice(slab.lattice.matrix, pbc=tuple(self.boundaries["equivalence_pbc"]))
         constraint_projectors = _constraint_projectors(slab)
         labels = []
         for site in slab:
