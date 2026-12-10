@@ -12,6 +12,7 @@ from ase import Atoms
 import numpy as np
 from scipy.optimize import linear_sum_assignment
 from scipy.spatial.distance import cdist
+from .contact_quality import fields as contact_quality
 
 
 DESCRIPTOR_VERSION = "interface-soap-1.1"
@@ -76,7 +77,7 @@ def contact_class(record):
     """Coarse decision stratum, without noisy distance or arbitrary atom ids."""
     contacts = record.get("expected_contacts", [])
     elements = sorted(Counter(str(a.get("element", "unknown")) for a in record.get("surface_atoms", [])).items())
-    return json.dumps([record.get("surface_side", "top"), record.get("binding_mode", "unknown"),
+    return json.dumps([contact_quality(record)["contact_status"], record.get("surface_side", "top"), record.get("binding_mode", "unknown"),
                        record.get("budget_group", "unrecorded"), elements,
                        sorted(Counter(edge.get("contact_class", "chemical") for edge in contacts).items())],
                       sort_keys=True)
@@ -164,8 +165,9 @@ def select_diverse(candidates, features, budget, *, priorities=None):
     if len(priorities) != len(candidates):
         raise ValueError("优先级数量与候选不一致。")
     def rank(i):
+        from .contact_quality import search_priority
         energy = priorities[i]
-        return (energy is None or not np.isfinite(energy),
+        return (search_priority(candidates[i]), energy is None or not np.isfinite(energy),
                 float(energy) if energy is not None and np.isfinite(energy) else 0.,
                 int(candidates[i].get("candidate_id", i)))
     groups = defaultdict(list)

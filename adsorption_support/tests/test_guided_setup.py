@@ -74,7 +74,7 @@ def app(monkeypatch):
               for key, value in gui.DEFAULTS.items()}
     value = SimpleNamespace(root=None, basic_form=Widget(), basic_tab=Widget(),
                             enumeration_tab=Widget(), notebook=Mock(), values=values,
-                            _entries={}, _editable=[], _readonly=[], _legacy_widgets=[],
+                            _entries={}, _editable=[], _readonly=[],
                             site_values={key: Variable(value=True) for key in ("ontop", "bridge", "hollow")},
                             identity_text=Variable(value="Full molecular source and identity"),
                             input_identity=Variable(value="CO₂ · 3 atoms"),
@@ -120,7 +120,7 @@ def test_reorganized_forms_keep_every_scientific_setting_unchanged(app):
     assert snapshot(app) == before
     assert app._entries["poscar"].options["textvariable"] is app.values["poscar"]
     assert app._entries["adsorbate"].options["textvariable"] is app.values["adsorbate"]
-    for field in ("task_name", "output", "pipeline", "geometry_mode", "repeat", "molecular_charge", "molecular_multiplicity", "height"):
+    for field in ("task_name", "output", "pipeline", "geometry_mode", "repeat", "molecular_charge", "molecular_multiplicity"):
         assert app._entries[field].options["textvariable"] is app.values[field]
     assert app.input_preview.canvas.options["width"] == 320
     assert app.input_preview.canvas.options["height"] == 300
@@ -168,13 +168,3 @@ def test_revealing_region_options_keeps_selection_and_returns_to_preparation(app
     guided_setup.refresh_input_context(app)
     assert "2,7" in app.selection_scope_text.get()
     assert "1,3" in app.selection_scope_text.get()
-
-
-def test_legacy_height_is_available_only_for_the_selected_legacy_algorithm(app):
-    guided_setup.build_preparation(app)
-    guided_setup.build_advanced_inputs(app, Widget())
-    assert not app.legacy_input_group.visible
-    app.values["pipeline"].set("legacy_grid_v2")
-    guided_setup.refresh_input_context(app)
-    assert app.legacy_input_group.visible
-    assert app.values["height"].get() == "2.0"

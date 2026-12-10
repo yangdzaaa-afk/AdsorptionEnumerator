@@ -1,5 +1,6 @@
 # Linux 可视化工作台、文字向导与自动化 CLI
 
+本文保留当次实现与实测记录；当前接口与默认值以[当前计算规范](CURRENT_STANDARD.zh-CN.md)为准，历史兼容路径已删除。
 同一源码提供桌面 GUI、参数 CLI 和终端向导。`adsorb`／`adsorb POSCAR` 默认进入完整桌面工作台；文字菜单使用 `adsorb tui`，适用于 SSH、tmux、screen 及无 DISPLAY 节点。无显示批量任务使用 `adsorb --cli --adsorbate ...`，不会打开输入提示或导入 Tk、Qt、VTK。新 `--json` 输出适合脚本解析。完整入口迁移与批量示例见 [Linux 工作台](LINUX_WORKBENCH_20261205.zh-CN.md)；默认值和结果身份见 [推荐流程说明](WORKFLOW.zh-CN.md)。
 
 `--tui` 的标准输入、输出和错误流统一采用 UTF-8，避免 Windows 代码页或日志重定向导致中文菜单乱码。

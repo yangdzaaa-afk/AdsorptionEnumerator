@@ -5,22 +5,15 @@ import math
 from ase.data import atomic_numbers, covalent_radii, vdw_radii
 
 
-VERSION = "contact-distance-2.1"
-LEGACY_VERSION = "contact-distance-1.0"
-POLICIES = {"auto": "自动识别接触机制", "legacy": "旧版共价半径策略"}
+VERSION = "contact-distance-3.0"
+POLICIES = {"auto": "自动识别接触机制"}
 BASIS_LABELS = {"covalent_sum": "共价半径和", "vdw_sum": "范德华半径和",
                 "hydrogen_bond_H_acceptor": "氢···受体距离先验", "explicit_target": "显式指定距离",
-                "legacy_weak_fallback": "范德华数据缺失，回退旧弱接触先验",
-                "legacy_weak_covalent_sum": "旧弱接触共价半径先验"}
+                "covalent_weak_fallback": "范德华数据缺失，采用放大共价半径先验"}
 
 
-def resolve_distance_policy(values=None, *, historical=False):
-    """Share missing-field semantics across inputs, replay and old records.
-
-    Ordinary partial new inputs use auto unless they explicitly carry legacy
-    distance scales. History loaders mark their context instead of borrowing
-    whichever policy happens to be active in a different task.
-    """
+def resolve_distance_policy(values=None):
+    """Validate the current contact mechanism policy for every entry point."""
     values = dict(values or {})
     values.update(values.pop("options", {}) or {})
     if "distance_policy" in values:
@@ -28,9 +21,9 @@ def resolve_distance_policy(values=None, *, historical=False):
         if isinstance(policy, str):
             policy = {label: key for key, label in POLICIES.items()}.get(policy.strip(), policy.strip())
         if not isinstance(policy, str) or policy not in POLICIES:
-            raise ValueError("distance_policy 必须为 auto 或 legacy。")
+            raise ValueError("distance_policy 必须为 auto。")
         return policy
-    return "legacy" if historical or "distance_scales" in values else "auto"
+    return "auto"
 
 
 def prior_text(prior):
@@ -59,13 +52,11 @@ def distance_prior(symbol, atom, site, scale, *, weak=False, interaction="chemic
     never shortens a bond; bridge/hollow heights are solved by the caller.
     """
     if policy not in POLICIES:
-        raise ValueError("distance_policy 必须为 auto 或 legacy。")
+        raise ValueError("distance_policy 必须为 auto。")
     scale = _positive(scale, "距离倍率")
     molecular, surface = molecular or {}, surface or {}
     roles = list(molecular.get("roles", []))
     override = atom.get("target_distance", site.get("target_distance"))
-    if policy == "legacy" and interaction == "surface_hydrogen_bond":
-        override = None  # The historical reverse-H-bond path had no override.
     hydrogen_bond = interaction in {"hydrogen_bond", "surface_hydrogen_bond"}
     weak = weak or interaction in {"weak_face", "weak_atomic_contact", "free"}
     environment_nonbonded = (
@@ -76,37 +67,27 @@ def distance_prior(symbol, atom, site, scale, *, weak=False, interaction="chemic
         and surface.get("role") in {"oxide_oxygen", "carbon_network"}
     )
     weak = weak or environment_nonbonded
-    fallback, radii, legacy_weak_base = None, None, None
+    fallback, radii = None, None
     if override is not None:
         base, basis = _positive(override, "显式目标距离"), "explicit_target"
-        # Keep historical weak-override behaviour only in the old policy.
-        if policy == "legacy" and weak and not hydrogen_bond:
-            legacy_weak_base = base
-            base *= 1.45
     elif hydrogen_bond:
         base, basis = 1.9, "hydrogen_bond_H_acceptor"
     else:
         covalent = [_radius(symbol, covalent_radii), _radius(atom["element"], covalent_radii)]
         base, basis, radii = sum(covalent), "covalent_sum", covalent
         if weak:
-            if policy == "auto":
-                numbers = [atomic_numbers[str(symbol)], atomic_numbers[str(atom["element"])]]
-                missing = any(n >= len(vdw_radii) or math.isnan(float(vdw_radii[n])) for n in numbers)
-                if missing:
-                    legacy_weak_base = sum(covalent)
-                    base, basis, radii = sum(covalent) * 1.45, "legacy_weak_fallback", covalent
-                    fallback = "missing_vdw_radius_use_1.45_covalent_sum"
-                else:
-                    radii = [_radius(symbol, vdw_radii), _radius(atom["element"], vdw_radii)]
-                    base, basis = sum(radii), "vdw_sum"
+            numbers = [atomic_numbers[str(symbol)], atomic_numbers[str(atom["element"])]]
+            missing = any(n >= len(vdw_radii) or math.isnan(float(vdw_radii[n])) for n in numbers)
+            if missing:
+                base, basis, radii = sum(covalent) * 1.45, "covalent_weak_fallback", covalent
+                fallback = "missing_vdw_radius_use_1.45_covalent_sum"
             else:
-                legacy_weak_base = base
-                base, basis = base * 1.45, "legacy_weak_covalent_sum"
-    target = _positive(base * scale if legacy_weak_base is None else legacy_weak_base * scale * 1.45,
-                       "接触目标距离")
-    interval = ([1.6 * scale, 2.2 * scale] if hydrogen_bond and (override is None or policy == "legacy")
+                radii = [_radius(symbol, vdw_radii), _radius(atom["element"], vdw_radii)]
+                base, basis = sum(radii), "vdw_sum"
+    target = _positive(base * scale, "接触目标距离")
+    interval = ([1.6 * scale, 2.2 * scale] if hydrogen_bond and override is None
                 else [.8 * target, 1.2 * target])
-    return {"version": VERSION if policy == "auto" else LEGACY_VERSION,
+    return {"version": VERSION,
             "policy": policy, "basis": basis, "base_distance": float(base),
             "target_distance": target, "interval": interval, "scale": scale,
             "elements": [str(symbol), str(atom["element"])], "radii_angstrom": radii,
@@ -119,12 +100,11 @@ def distance_prior(symbol, atom, site, scale, *, weak=False, interaction="chemic
 
 def policy_metadata(policy):
     if policy not in POLICIES:
-        raise ValueError("distance_policy 必须为 auto 或 legacy。")
+        raise ValueError("distance_policy 必须为 auto。")
     return {"policy": policy, "label": POLICIES[policy],
-            "version": VERSION if policy == "auto" else LEGACY_VERSION,
+            "version": VERSION,
             "covalent_source": "ase.data.covalent_radii",
-            "weak_source": "ase.data.vdw_radii; missing pair falls back to 1.45*covalent_sum"
-                           if policy == "auto" else "1.45*covalent_sum",
+            "weak_source": "ase.data.vdw_radii; missing pair falls back to 1.45*covalent_sum",
             "hydrogen_bond_meaning": "H_to_acceptor_not_donor_heavy_atom_to_acceptor",
             "site_geometry": "solve_real_endpoint_distances_no_coordination_length_factor",
             "equilibrium_distance_predicted": False}

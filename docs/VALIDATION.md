@@ -1,5 +1,6 @@
 # 当前版本验证记录
 
+本文保留当次实现与实测记录；当前接口与默认值以[当前计算规范](CURRENT_STANDARD.zh-CN.md)为准，历史兼容路径已删除。
 科学参数版本：`periodic-contact-3.4.0`，化学规则 `chon-intact-1.1`，联合匹配 `chon-surface-match-1.0`。输出 schema：向后兼容的 `adsorption-enumerator-3.2`。
 
 本轮将吸附物与具体表面端点共同纳入采样预算，增加弱接触和表面供氢键候选，并通过独立 deposited DFT 坐标检查过滤器误删和有限起点预算下的几何漏采。它仍然是几何放置生成器，不据此判定吸附强度或低能盆地。

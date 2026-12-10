@@ -109,7 +109,7 @@ def augment_catalog(root, rows, metadata):
                 raise ValueError("backend.json 必须为对象")
             rid = manifest.parent.name
             rounds.append({"id": rid, "manifest": manifest.relative_to(root).as_posix(),
-                           "model_mode": record.get("model_mode", "relax"),
+                           "model_mode": record.get("model_mode", "direct_relax"),
                            "research_goal": record.get("research_goal", "structure_search"),
                            "vasp_task": record.get("vasp_task", "geometry_optimization"),
                            "status": record.get("status"), "phase": record.get("phase"),
@@ -178,7 +178,7 @@ def augment_catalog(root, rows, metadata):
                            qualification=item.get("qualification"),
                            identity_guard=item.get("identity_guard"), secondary_force_evidence=item.get("secondary_force_evidence", []),
                            content_sha256=item.get("sha256"),
-                           model_mode=record.get("model_mode", "relax"), geometry_summary=item.get("geometry_summary"),
+                           model_mode=record.get("model_mode", "direct_relax"), geometry_summary=item.get("geometry_summary"),
                            ranking_evidence=next((r.get("ranking_evidence") for r in record.get("recommended", [])
                                                   if str(r.get("candidate_id")) == cid), None))
                 # Original placement diagnostics describe the parent, not a
@@ -196,6 +196,9 @@ def augment_catalog(root, rows, metadata):
                 row["binding_mode"] = item.get("binding_mode", f"actual_{len(row['anchor_indices'])}_anchors")
                 row["surface_atoms"] = item.get("surface_atoms", [])
                 metrics = item.get("metrics") or {}
+                from .contact_quality import fields as contact_quality
+                row.update(contact_quality({**row, "endpoint_metrics": metrics}))
+                row["endpoint_metrics"] = metrics
                 row["nearest_pair"] = _mapped_contact(metrics["nearest_pair"], metadata) if metrics.get("nearest_pair") else None
                 row["min_surface_distance"] = (row["nearest_pair"] or {}).get("distance")
                 row["flags"] = [*decoded(base.get("flags"), []), *item.get("identity_events", [])]

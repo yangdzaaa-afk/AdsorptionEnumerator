@@ -74,10 +74,9 @@ def test_replay_argv_matches_public_parser_without_executing(tmp_path):
             "surface_side": "bottom",
             "molecular_charge": -1,
             "molecular_multiplicity": 2,
-            "reference_geometry": False,
+            "conformer_policy": "resample",
             "energy_prune": True,
             "azimuths": (0.0, 90.0),
-            "heights": (1.8,),
         },
     }
     argv = replay_argv(config, script=script, python="python 3")
@@ -91,7 +90,7 @@ def test_replay_argv_matches_public_parser_without_executing(tmp_path):
     assert args.required_anchor_indices == [1, 3]
     assert args.binding_kinds == ["cross_center"]
     assert args.surface_region_indices == [35, 36]
-    assert args.no_opt and args.no_plot and args.resample_reference
+    assert args.no_opt and args.no_plot and args.conformer_policy == "resample"
     assert args.energy_prune and args.molecular_charge == -1
 
 
@@ -105,7 +104,7 @@ def test_generation_provenance_contains_local_input_and_json_safe_config(tmp_pat
     package.mkdir()
     (package / "pipeline.py").write_text("# pipeline\n", encoding="utf-8")
     config = {"poscar": str(poscar), "adsorbate": str(molecule), "output": str(tmp_path / "out"),
-              "options": {"repeat": (1, 1, 1), "heights": (2.0,)}}
+              "repeat": (1, 1, 1), "options": {"distance_scales": (1.0,)}}
     result = generation_provenance(
         poscar,
         {"resolved_as": "local_file", "source": str(molecule)},

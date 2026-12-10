@@ -10,7 +10,7 @@ from adsorption_support.result_selection import export_preview, export_selected
 from adsorption_support.selection_groups import geometry_plan, training_pool_ids
 from adsorption_support.tests.test_result_selection import make_run
 from adsorption_support.workflow import validate_runtime
-from adsorption_support.workflow_controls import restored_production
+from adsorption_support.workflow_controls import snapshot_production
 
 
 def test_export_preview_deduplicates_and_changes_no_files(tmp_path):
@@ -41,7 +41,7 @@ def test_categories_use_the_shared_source_records(row, category, expected):
 
 
 def test_old_task_restores_stable_choices_instead_of_current_training_settings():
-    values = restored_production({"adsorbate": "name:CO"})
+    values = snapshot_production({"adsorbate": "name:CO"})
     assert values["training_perturbations"] is False
     assert values["fit_evaluation_budget"] is None
     assert values["screening_strategy"] == "full_ml"

@@ -6,7 +6,6 @@ Molecular atoms remain a connected, unwrapped object. Contact lattice images
 must follow the substrate atom, including a surface hydrogen-bond donor.
 """
 
-from collections import Counter
 from copy import deepcopy
 import json
 
@@ -51,12 +50,6 @@ def _poscar_identity(edge, role, metadata, atom_count):
         if isinstance(internal, bool) or int(internal) != internal or not 0 <= int(internal) < len(mapping):
             raise ValueError("接触的内部原子编号无法映射到 POSCAR。")
         value = mapping[int(internal)]
-    if value is None and internal is not None and role != "molecule":
-        inferred = metadata.get("_legacy_substrate_identities", {})
-        if inferred:
-            if isinstance(internal, bool) or int(internal) != internal or int(internal) < 0:
-                raise ValueError("接触的内部原子编号无法映射到 POSCAR。")
-            value = inferred.get(int(internal))
     if value is None:
         return None
     if isinstance(value, bool) or int(value) != value or not 1 <= int(value) <= atom_count:
@@ -80,76 +73,17 @@ def _transform_edge(edge, metadata, wraps, cart_shift, sign):
     return edge
 
 
-def _legacy_restore_metadata(structure, record, metadata):
-    """Recover only identities evidenced by the old exported slab ledger.
-
-    In 313ee14 slab_coords used internal substrate order, but its coordinates
-    were already translated and wrapped exactly like the exported structure.
-    A unique direct coordinate match therefore identifies that internal atom;
-    periodic nearest neighbours or element order are not sufficient evidence.
-    """
-    metadata = deepcopy(metadata)
-    if metadata.get("substrate_poscar_indices") or _missing(record.get("slab_coords")):
-        return metadata
-    points = np.asarray(_value(record["slab_coords"]), dtype=float)
-    if points.ndim != 2 or points.shape[1:] != (3,) or not np.isfinite(points).all():
-        return metadata
-    identities = {}
-    coordinates = structure.cart_coords
-    for index, point in enumerate(points):
-        matches = np.flatnonzero(np.all(np.isclose(coordinates, point, atol=1e-6, rtol=0), axis=1))
-        if len(matches) == 1:
-            identities[index] = int(matches[0]) + 1
-    # Duplicate internal rows cannot both identify the same exported atom.
-    duplicates = {sid for sid, count in Counter(identities.values()).items() if count > 1}
-    identities = {index: sid for index, sid in identities.items() if sid not in duplicates}
-    metadata["_legacy_substrate_identities"] = identities
-    if len(identities) == len(points) and len(points):
-        metadata["substrate_poscar_indices"] = [identities[index] for index in range(len(points))]
-    return metadata
-
-
-def _restore_legacy_edge(edge, metadata, wraps, cart_shift, path, unresolved):
-    """Undo exactly the edge fields written by the unversioned exporter."""
-    sid = None
-    if edge.get("surface_poscar_index", edge.get("poscar_index")) is not None:
-        sid = _poscar_identity(edge, "surface", metadata, len(wraps))
-    elif "index" in edge:
-        identity = {"surface_index": edge["index"]}
-        sid = _poscar_identity(identity, "surface", metadata, len(wraps))
-        if sid is not None:
-            edge["surface_poscar_index"] = sid + 1
-        else:
-            unresolved.append({"field": path + ".image", "frame": "centered_export_unresolved",
-                               "reason": "missing_surface_poscar_mapping"})
-    # The old exporter never used surface_index alone to transform an image.
-    if sid is not None:
-        edge["image"] = (_image(edge.get("image", (0, 0, 0))) - wraps[sid]).tolist()
-    if "surface_donor_image" in edge:
-        donor = _poscar_identity(edge, "surface_donor", metadata, len(wraps))
-        if donor is None:
-            unresolved.append({"field": path + ".surface_donor_image", "frame": "centered_export_unresolved",
-                               "reason": "missing_surface_donor_poscar_mapping"})
-        else:
-            edge["surface_donor_image"] = (_image(edge["surface_donor_image"]) - wraps[donor]).tolist()
-    if "coordinate" in edge:
-        edge["coordinate"] = (np.asarray(edge["coordinate"], dtype=float) - cart_shift).tolist()
-    return edge
-
-
-def _transform_record(record, metadata, wraps, cart_shift, lattice, sign, *, legacy=False, unresolved=None):
+def _transform_record(record, metadata, wraps, cart_shift, lattice, sign):
     """Apply one coherent frame change to contacts and geometric diagnostics."""
     fields = ("expected_contacts", "surface_atoms", "reference_site_atoms")
-    for field in fields if legacy else (*fields, "additional_close_contacts"):
+    for field in (*fields, "additional_close_contacts"):
         if not _missing(record.get(field)):
-            record[field] = [(_restore_legacy_edge(edge, metadata, wraps, cart_shift,
-                                                  f"{field}[{index}]", unresolved) if legacy else
-                              _transform_edge(edge, metadata, wraps, cart_shift, sign))
-                             for index, edge in enumerate(deepcopy(_value(record[field])))]
-    for field in () if legacy else ("nearest_pair", "nearest_unexpected_pair"):
+            record[field] = [_transform_edge(edge, metadata, wraps, cart_shift, sign)
+                             for edge in deepcopy(_value(record[field]))]
+    for field in ("nearest_pair", "nearest_unexpected_pair"):
         if not _missing(record.get(field)):
             record[field] = _transform_edge(deepcopy(_value(record[field])), metadata, wraps, cart_shift, sign)
-    if not legacy and not _missing(record.get("distance_plan")):
+    if not _missing(record.get("distance_plan")):
         plan = deepcopy(_value(record["distance_plan"]))
         if plan.get("limiting_clearance") is not None:
             plan["limiting_clearance"] = _transform_edge(plan["limiting_clearance"], metadata, wraps, cart_shift, sign)
@@ -162,12 +96,7 @@ def _transform_record(record, metadata, wraps, cart_shift, lattice, sign, *, leg
         if not value.size:
             continue
         if field == "slab_coords" and not metadata.get("substrate_poscar_indices"):
-            # Old exports may lack this role map. Do not guess the internal
-            # substrate order while restoring their optional diagnostics.
-            if unresolved is not None:
-                unresolved.append({"field": field, "frame": "centered_export_unresolved",
-                                   "reason": "missing_substrate_poscar_mapping"})
-            continue
+            raise ValueError("基底坐标变换缺少 substrate_poscar_indices。")
         value += sign * cart_shift
         if field == "slab_coords":
             order = np.array(metadata["substrate_poscar_indices"], dtype=int) - 1
@@ -188,15 +117,9 @@ def centered_structure(structure, metadata, candidate=None):
     if not values:
         return structure, record, None
     prior = _value(record.get("cell_representation"))
-    if prior and prior.get("version") == REPRESENTATION_VERSION:
-        version = prior.get("record_transform_version")
-        if version is None:
-            # Upgrade old mixed-frame diagnostics from their common source
-            # frame before labelling a new export with the current version.
-            structure, record = source_frame(structure, record, metadata)
-            record.pop("cell_representation", None)
-        elif version != RECORD_TRANSFORM_VERSION:
-            raise ValueError("未知的接触记录变换版本，无法安全重新居中。")
+    if prior and (prior.get("version") != REPRESENTATION_VERSION
+                  or prior.get("record_transform_version") != RECORD_TRANSFORM_VERSION):
+        raise ValueError("仅支持当前坐标与接触记录格式，不执行旧版本迁移。")
     ids = _value(values)
     if (not isinstance(ids, (list, tuple)) or not ids
             or any(isinstance(i, bool) or int(i) != i or not 1 <= i <= len(structure) for i in ids)
@@ -242,8 +165,11 @@ def source_frame(structure, candidate, metadata=None):
     """Recover a common sampling frame for comparisons of centred exports."""
     record = deepcopy(candidate)
     info = _value(record.get("cell_representation"))
-    if not info or info.get("version") != REPRESENTATION_VERSION:
+    if not info:
         return structure, record
+    if (info.get("version") != REPRESENTATION_VERSION
+            or info.get("record_transform_version") != RECORD_TRANSFORM_VERSION):
+        raise ValueError("仅支持当前坐标与接触记录格式，不执行旧版本迁移。")
     shift = np.array(info["fractional_translation"], dtype=float)
     wraps = np.array(info["substrate_image_shifts"], dtype=int)
     restored = Structure(structure.lattice, structure.species,
@@ -252,22 +178,8 @@ def source_frame(structure, candidate, metadata=None):
                          labels=list(structure.labels), properties=deepcopy(structure.properties),
                          to_unit_cell=False)
     metadata = {**(metadata or {}), **info.get("role_poscar_indices", {})}
-    version = info.get("record_transform_version")
-    unresolved = []
-    if version is None:
-        metadata = _legacy_restore_metadata(structure, record, metadata)
-        _transform_record(record, metadata, wraps, shift @ structure.lattice.matrix,
-                          structure.lattice.matrix, -1, legacy=True, unresolved=unresolved)
-    elif version == RECORD_TRANSFORM_VERSION:
-        _transform_record(record, metadata, wraps, shift @ structure.lattice.matrix,
-                          structure.lattice.matrix, -1, unresolved=unresolved)
-    else:
-        unresolved.append({"field": "*", "frame": "centered_export_unresolved",
-                           "reason": "unsupported_record_transform_version"})
-    if version is None or unresolved:
-        record["source_frame_restoration"] = {
-            "record_transform_version": version or "legacy-unversioned",
-            "status": "partial" if unresolved else "complete", "unresolved_fields": unresolved}
+    _transform_record(record, metadata, wraps, shift @ structure.lattice.matrix,
+                      structure.lattice.matrix, -1)
     return restored, record
 
 

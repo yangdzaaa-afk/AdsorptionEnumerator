@@ -50,15 +50,6 @@ def test_explicit_invalid_strategy_never_becomes_a_default(value):
         cli_argv({"options": {"search_strategy": value}})
 
 
-def test_legacy_grid_cannot_silently_run_the_adaptive_strategy():
-    values = {"pipeline": "legacy_grid_v2", "search_strategy": "adaptive"}
-    with pytest.raises(ValueError, match="legacy_grid_v2.*adaptive"):
-        SamplingOptions.from_dict(values)
-    with pytest.raises(ValueError, match="legacy_grid_v2.*adaptive"):
-        cli_argv({"options": values})
-    assert SamplingOptions.from_dict({"pipeline": "legacy_grid_v2"}).search_strategy == "stratified"
-
-
 @pytest.mark.parametrize("strategy", SEARCH_STRATEGIES)
 @pytest.mark.parametrize("nested", [False, True])
 def test_cli_replay_restores_flat_chinese_and_nested_machine_settings(program, strategy, nested):
@@ -101,7 +92,7 @@ def test_terminal_reopen_uses_recorded_strategy_and_resets_missing_old_field(str
 def test_invalid_strategy_reopen_preserves_the_active_terminal_task():
     app = SimpleNamespace(config={"poscar": "user/POSCAR", "options": asdict(SamplingOptions())})
     before = deepcopy(app.config)
-    with pytest.raises(ValueError, match="legacy_grid_v2.*adaptive"):
+    with pytest.raises(ValueError, match="候选生成算法"):
         TerminalApp.adopt(app, {"poscar": "other/POSCAR", "options": {
             "pipeline": "legacy_grid_v2", "search_strategy": "adaptive"}})
     assert app.config == before
@@ -134,17 +125,6 @@ def test_terminal_draft_roundtrip_keeps_the_opt_in_strategy(program, tmp_path):
         app._temporary.cleanup()
 
 
-@pytest.mark.parametrize("advanced,count", [("n", 7), ("y", 18)])
-def test_old_terminal_advanced_answer_sequences_do_not_gain_a_required_prompt(program, tmp_path, advanced, count):
-    app, prompts = _terminal(program, tmp_path, answers=[""] * 6 + [advanced] + [""] * (count - 7))
-    try:
-        app.sampling_step()
-        assert len(prompts) == count
-        assert app.config["options"]["search_strategy"] == "stratified"
-    finally:
-        app._temporary.cleanup()
-
-
 def test_terminal_strategy_is_an_optional_branch_in_existing_advanced_parameters(program, tmp_path):
     app, prompts = _terminal(program, tmp_path, answers=[""] * 6 + ["s", "2"])
     try:
@@ -155,25 +135,12 @@ def test_terminal_strategy_is_an_optional_branch_in_existing_advanced_parameters
         app._temporary.cleanup()
 
 
-def test_terminal_legacy_pipeline_is_preserved_and_invalid_opt_in_is_rejected(program, tmp_path):
-    app, _ = _terminal(program, tmp_path, pipeline="legacy_grid_v2", answers=[""] * 6 + ["s", "2"])
-    try:
-        assert app.config["options"]["pipeline"] == "legacy_grid_v2"
-        with pytest.raises(ValueError, match="legacy_grid_v2.*adaptive"):
-            app.sampling_step()
-        assert app.config["options"]["search_strategy"] == "stratified"
-        app.adopt({"options": {"pipeline": "legacy_grid_v2"}})
-        assert app.config["options"]["pipeline"] == "legacy_grid_v2"
-    finally:
-        app._temporary.cleanup()
-
-
 def test_workflow_notice_changes_only_for_explicit_adaptive_and_baseline_is_unchanged():
-    stable = "周期几何 → CHON 匹配 → 严格去重 → SOAP/模型后处理：未启用 → 柔性扭转：未启用"
+    stable = "按柔性分配（保留参考） → 周期几何 → CHON 匹配 → 严格去重 → SOAP/模型后处理：未启用 → 柔性扭转：未启用"
     assert workflow_text({}) == stable
     assert workflow_text({"options": {"search_strategy": "stratified"}}) == stable
     assert workflow_text({"options": {"search_strategy": "adaptive"}}) == stable + " → 渐进预算＋参考姿态/Sobol取向（实验）；不代表低能收敛"
-    assert PRESET_VERSION == "balanced-offline-3.9.3"
+    assert PRESET_VERSION == "unified-science-4.0"
     config = recommended_settings({"backend": None})
     assert config["options"]["search_strategy"] == "stratified"
     assert recommended_settings({"options": {"search_strategy": "adaptive"}, "backend": None})["options"]["search_strategy"] == "adaptive"

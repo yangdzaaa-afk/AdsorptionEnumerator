@@ -61,12 +61,12 @@ def test_old_settings_do_not_inherit_new_production_controls(ui_root, ui_setting
     app.values["terminal_hydrogen_rotations"].set("3")
     app.values["constrained_internal_samples"].set("2")
     saved = tmp_path / "old.json"
-    saved.write_text(json.dumps({"settings": {"backend_enabled": False}}), encoding="utf-8")
+    saved.write_text(json.dumps({"schema_version": "adsorption-settings-3", "settings": {"backend_enabled": False}}), encoding="utf-8")
     monkeypatch.setattr(gui.filedialog, "askopenfilename", lambda **kwargs: str(saved))
     app.load_settings()
     assert not app.values["training_perturbations"].get()
     assert app.values["fit_evaluation_budget"].get() == ""
-    assert app.values["conformer_policy"].get() == gui.CONFORMER_POLICIES["legacy"]
+    assert app.values["conformer_policy"].get() == gui.CONFORMER_POLICIES["auto_ensemble"]
     assert app.values["terminal_hydrogen_rotations"].get() == "0"
     assert app.values["constrained_internal_samples"].get() == "0"
 

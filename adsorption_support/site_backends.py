@@ -17,7 +17,7 @@ import numpy as np
 from scipy.spatial import ConvexHull, QhullError, Voronoi, cKDTree
 
 from .geometry import surface_frame, unwrap_slab
-from .site_identity import topology_key  # noqa: F401 -- public compatibility export
+from .site_identity import topology_key
 from .sites import (_budget_features, _hollow_kind, _nearest_scale,
                     _stacking_environment, _unit, enumerate_periodic_sites)
 

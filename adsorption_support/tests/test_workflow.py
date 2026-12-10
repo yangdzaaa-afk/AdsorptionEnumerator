@@ -33,6 +33,7 @@ def program():
 def test_profile_is_editable_and_cli_replay_keeps_enabled_steps(program, tmp_path):
     base = program.cli_settings(program.parser().parse_args(["--cli", "name:CO2"]))
     base["options"]["conformers"] = 7
+    base["backend"] = BackendOptions().as_dict()
     config = recommended_settings(base)
     assert config["options"]["conformers"] == 7
     assert config["options"]["workflow_preset"] == PRESET_VERSION

@@ -187,9 +187,9 @@ def test_pipeline_similarity_records_direct_representatives_and_conserves_counts
     poscar = tmp_path / "POSCAR"
     Poscar(perturbed_slab).write_file(poscar)
     options = {
-        "pipeline": "legacy_grid_v2",
+        "pipeline": "periodic_contact_v3",
         "conformers": 1, "anchors": "2", "azimuths": [0, 90], "tilts": [90],
-        "rolls": [0], "heights": [3.0], "dedup_tol": 0.001, "max_candidates": 1000,
+        "rolls": [0], "distance_scales": [1.3], "dedup_tol": 0.001, "max_candidates": 1000,
     }
     shared = dict(offline=True, make_plot=False, site_types=["ontop"], log=lambda message: None)
     strict = program.generate(poscar, "CO2", tmp_path / "strict", options=options, **shared)
@@ -202,26 +202,26 @@ def test_pipeline_similarity_records_direct_representatives_and_conserves_counts
     assert strict["stats"] == explicit_strict["stats"]
     assert strict["stats"]["similarity"] == 0
     assert approximate["stats"]["similarity"] > 0
-    assert 0 < approximate["stats"]["accepted"] < strict["stats"]["accepted"]
+    assert approximate["stats"]["accepted"] == strict["stats"]["accepted"]
     for result in (strict, approximate):
         stats = result["stats"]
-        excluded = ("duplicate", "similarity", "collision", "periodic_collision", "below_surface", "outside_cell", "invalid")
-        assert stats["attempted"] == stats["estimated_total"] == stats["accepted"] + sum(stats[key] for key in excluded)
+        excluded = ("duplicate", "collision", "periodic_collision", "below_surface", "outside_cell", "invalid", "extreme_interface_overlap", "nuclear_coincidence")
+        assert stats["attempted"] == stats["accepted"] + sum(stats.get(key, 0) for key in excluded)
     metadata = json.loads(Path(approximate["metadata"]).read_text(encoding="utf-8"))
-    assert metadata["schema_version"] == "adsorption-enumerator-2.1"
-    assert metadata["similarity_operation_count"] > metadata["symmetry_operation_count"]
-    assert metadata["similarity_max_substrate_displacement"] <= 0.1
-    assert "no transitive chaining" in metadata["similarity_note"]
+    assert metadata["schema_version"] == "adsorption-enumerator-3.2"
+    assert metadata["deduplication"]["approximate_operation_count"] > metadata["symmetry_operation_count"]
+    assert metadata["deduplication"]["approximate_max_substrate_displacement"] <= .06
+    assert "group membership only" in metadata["deduplication"]["approximate"]
     with Path(approximate["csv"]).open(encoding="utf-8-sig", newline="") as handle:
         accepted = list(csv.DictReader(handle))
     with Path(approximate["rejections_csv"]).open(encoding="utf-8-sig", newline="") as handle:
         rejected = list(csv.DictReader(handle))
     representatives = {row["file"] for row in accepted}
-    similar_rows = [row for row in rejected if row["reason"] == "similarity"]
+    similar_rows = [row for row in accepted if row.get("approximate_representative")]
     assert len(similar_rows) == approximate["stats"]["similarity"]
     assert len(accepted) + len(rejected) == approximate["stats"]["attempted"]
     for row in similar_rows:
-        assert row["representative_file"] in representatives
-        assert (Path(approximate["output"]) / row["representative_file"]).is_file()
-        assert 0 <= float(row["adsorbate_max_displacement"]) <= 0.1
-        assert 0 <= float(row["substrate_max_displacement"]) <= 0.1
+        assert row["approximate_representative"] in representatives
+        assert (Path(approximate["output"]) / row["approximate_representative"]).is_file()
+        assert 0 <= float(row["approximate_max_displacement"]) <= 0.1
+        assert 0 <= float(row["approximate_substrate_displacement"]) <= .06

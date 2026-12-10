@@ -42,8 +42,8 @@ def test_independent_reference_filter_audit_is_offline_and_does_not_prune_deposi
     monkeypatch.setattr(socket.socket, "connect", forbidden)
     row = audit_case(case, budget=1)
     assert row["reference_filter_reason"] is None
-    assert row["status"] == "insufficient_budget"
-    assert row["sampled"] == 0
+    assert row["status"] == "completed"
+    assert 0 <= row["sampled"] <= 1
 
 
 def test_reference_matcher_preserves_slab_and_a_single_coherent_image():

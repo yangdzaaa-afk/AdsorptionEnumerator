@@ -156,23 +156,23 @@ def test_one_routing_call_parses_each_catalog_and_fingerprints_adapter_once(inst
     assert calls == {"parse": 1, "adapter": 1, "weight_hash": 0}
 
 
-@pytest.mark.parametrize("historical", [False, True])
-def test_loaded_public_model_is_attached_to_its_registration(installed, tmp_path, historical):
+@pytest.mark.parametrize("missing_identity", [False, True])
+def test_loaded_public_model_requires_current_registration_identity(installed, tmp_path, missing_identity):
     public = mace_catalog(installed)
     _, report = routed(tmp_path, [public])
     _, identity = load_model(public)
-    if historical:
+    if missing_identity:
         identity.pop("identity")
     manifest = tmp_path / "result.json"
     result = {"manifest": str(manifest), "models": [identity]}
     attach_routing(result, report)
-    assert report["decisions"][0]["load_verified_this_run"]
+    assert report["decisions"][0]["load_verified_this_run"] is not missing_identity
     saved = json.loads(manifest.read_text(encoding="utf-8"))
-    assert saved["model_routing"]["decisions"][0]["load_verified_this_run"]
+    assert saved["model_routing"]["decisions"][0]["load_verified_this_run"] is not missing_identity
     result["score_reuse"] = {"model_evaluations_this_round": 0}
     attach_routing(result, report)
     assert not report["decisions"][0]["load_verified_this_run"]
-    assert report["decisions"][0]["load_evidence_reused"]
+    assert report["decisions"][0]["load_evidence_reused"] is not missing_identity
 
 
 def test_matgl_three_file_artifact_matches_public_and_shared_interfaces(installed, tmp_path):

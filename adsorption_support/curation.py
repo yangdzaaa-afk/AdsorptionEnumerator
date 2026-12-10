@@ -148,10 +148,8 @@ def curate_run(source, tolerance=.2, output=None, log=None,
         "attempted", "accepted", "similarity", "duplicate", "collision",
         "periodic_collision", "below_surface", "outside_cell", "invalid",
     ), 0)
-    stats.update(estimated_total=len(source_rows), status="running", unresolved_contact_frame=0)
+    stats.update(estimated_total=len(source_rows), status="running")
     representatives, rejections, memberships, files = [], [], [], []
-    # Unresolved records are copied independently and never enter the selector.
-    # Its indices therefore refer only to this explicit subset of representatives.
     selector_representatives = []
     if progress:
         progress(0, len(source_rows), dict(stats))
@@ -163,15 +161,7 @@ def curate_run(source, tolerance=.2, output=None, log=None,
         structure, matching_row = source_frame(structure, row, source_metadata)
         _same_substrate(reference, structure, substrate_indices, lattice)
         coordinates = np.array([structure[index].coords for index in adsorbate_indices])
-        restoration = matching_row.get("source_frame_restoration") or {}
-        restoration = json.loads(restoration) if isinstance(restoration, str) else restoration
-        independent = restoration.get("status") == "partial"
-        curation_reason = "unresolved_contact_frame" if independent else ""
-        curation_note = "接触记录的坐标系无法完整恢复，独立保留，不参与近似归组。" if independent else ""
-        if independent:
-            similar = False
-            stats["unresolved_contact_frame"] += 1
-        elif contact_aware:
+        if contact_aware:
             contacts = matching_row.get("expected_contacts") or []
             contacts = json.loads(contacts) if isinstance(contacts, str) else contacts
             similar = selector.is_duplicate(coordinates, contacts,
@@ -202,11 +192,7 @@ def curate_run(source, tolerance=.2, output=None, log=None,
                 **row, "file": target_file, "status": "accepted",
                 "source_file": source_file.name, "group_size": 1,
             }
-            if independent:
-                representative.update(curation_reason=curation_reason, curation_note=curation_note,
-                                      source_frame_restoration=restoration)
-            else:
-                selector_representatives.append(representative)
+            selector_representatives.append(representative)
             representatives.append(representative)
             files.append(str(target))
             adsorbate_displacement = substrate_displacement = 0.0
@@ -215,7 +201,6 @@ def curate_run(source, tolerance=.2, output=None, log=None,
             "is_representative": not similar,
             "adsorbate_max_displacement": adsorbate_displacement,
             "substrate_max_displacement": substrate_displacement,
-            "curation_reason": curation_reason, "curation_note": curation_note,
         })
         if progress and (stats["attempted"] % 25 == 0 or stats["attempted"] == len(source_rows)):
             progress(stats["attempted"], len(source_rows), dict(stats))
@@ -229,7 +214,6 @@ def curate_run(source, tolerance=.2, output=None, log=None,
         writer = csv.DictWriter(handle, fieldnames=[
             "source_file", "representative_file", "is_representative", "group_size",
             "adsorbate_max_displacement", "substrate_max_displacement",
-            "curation_reason", "curation_note",
         ])
         writer.writeheader()
         writer.writerows(memberships)
@@ -257,8 +241,6 @@ def curate_run(source, tolerance=.2, output=None, log=None,
             "source_unchanged": True,
             "poscar_bytes_unchanged": True,
             "transitive_clustering": False,
-            "unresolved_contact_frame_count": stats["unresolved_contact_frame"],
-            "unresolved_contact_frame_policy": "preserve_as_independent_representative",
             "description": (
                 "Approximate fixed-slab similarity representatives, preserving element, "
                 "selective-dynamics subspaces and top surface; direct in-plane periodic "
@@ -268,8 +250,6 @@ def curate_run(source, tolerance=.2, output=None, log=None,
     })
     reports = write_reports(destination, representatives, rejections, metadata)
     say(f"已检查 {stats['attempted']}，保留 {stats['accepted']} 个代表，近似归组 {stats['similarity']}。")
-    if stats["unresolved_contact_frame"]:
-        say(f"其中 {stats['unresolved_contact_frame']} 个接触记录的坐标系无法完整恢复，已独立保留；原因见代表清单。")
     say(f"新目录：{destination}")
     if progress:
         progress(stats["attempted"], len(source_rows), dict(stats))

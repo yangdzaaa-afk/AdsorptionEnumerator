@@ -7,7 +7,7 @@ import numpy as np
 
 from .geometry import SubstrateSymmetry
 
-VERSION = "site-equivalence-2"
+VERSION = "site-equivalence-3"
 EXACT_TOLERANCE = 1e-5
 APPROXIMATE_TOLERANCES = (.01, .03, .06, .10)
 
@@ -99,11 +99,31 @@ def classify_sites(slab, sites, *, cancel_event=None, comparison_budget=100000,
                 representatives[key].append(site)
         levels.append({"substrate_tolerance_A": slab_tolerance, "site_mapping_tolerance_A": tolerance,
                        "groups": len({s[field] for s in sites}), "operations": len(symmetry.operations),
-                       "comparisons": comparisons, "complete": not exhausted})
+                       "comparisons": comparisons, "complete": not exhausted,
+                       "partition": {s["site_id"]: s[field] for s in sites},
+                       "evidence": {s["site_id"]: s["equivalence_evidence"][field]
+                                    for s in sites if field in s["equivalence_evidence"]}})
+    # Use the smallest complete level supported by the next level's identical
+    # partition and operation count. The widest tolerance alone is not evidence
+    # for replacing a physical site. Keep every level for inspection.
+    chosen = levels[0]
+    for level, following in zip(levels[1:], levels[2:]):
+        if (level["complete"] and following["complete"] and level["groups"] < levels[0]["groups"]
+                and level["partition"] == following["partition"]
+                and level["operations"] == following["operations"]):
+            chosen = level
+            break
     for site in sites:
         site["symmetry_group"] = site["exact_equivalence_id"]
+        site["approximate_equivalence_id"] = chosen["partition"][site["site_id"]]
+        evidence = chosen["evidence"].get(site["site_id"])
+        site["equivalence_evidence"].pop("approximate_equivalence_id", None)
+        if evidence is not None:
+            site["equivalence_evidence"]["approximate_equivalence_id"] = evidence
     return {"version": VERSION, "status": "bounded_verified_matches", "groups": levels[0]["groups"],
-            "approximate_groups": levels[-1]["groups"], "levels": levels,
+            "approximate_groups": chosen["groups"], "levels": levels,
+            "selected_substrate_tolerance_A": chosen["substrate_tolerance_A"],
+            "selection_policy": "smallest_complete_adjacent_partition_operation_plateau_else_exact",
             "complete": all(level["complete"] for level in levels),
             "scope": "direct_representative_whole_substrate_endpoint_direction_matches;complete_sites_retained"}
 
@@ -118,6 +138,47 @@ def representative_order(sites, *, approximate=True):
         group.sort(key=lambda s: s.get("site_id") != s.get(field))
     return [group[rank] for rank in range(max(map(len, groups.values()), default=0))
             for group in groups.values() if rank < len(group)]
+
+
+def validate_classification(slab, sites, diagnostics, *, symmetry_cache=None):
+    """Validate cached partitions and every representative mapping before reuse."""
+    cache = {} if symmetry_cache is None else symmetry_cache
+    info = diagnostics["symmetry"]
+    if info.get("version") != VERSION:
+        raise ValueError("位点等价关系版本不支持。")
+    if info.get("status") == "skipped_size_budget":
+        return
+    by_id = {site["site_id"]: site for site in sites}
+    for level in info["levels"]:
+        tolerance = float(level["substrate_tolerance_A"])
+        if tolerance not in (EXACT_TOLERANCE, *APPROXIMATE_TOLERANCES):
+            raise ValueError("位点等价关系容差不支持。")
+        symmetry = SubstrateSymmetry.from_dict(slab, diagnostics["symmetry_operations"][str(tolerance)])
+        expected_mapping_tolerance = 1e-4 if tolerance == EXACT_TOLERANCE else 2*tolerance+1e-4
+        if (symmetry.slab_tolerance != tolerance or set(level["partition"]) != set(by_id)
+                or level["site_mapping_tolerance_A"] != expected_mapping_tolerance
+                or level["operations"] != len(symmetry.operations)
+                or level["groups"] != len(set(level["partition"].values()))):
+            raise ValueError("位点等价关系的容差或成员身份无效。")
+        for site_id, representative_id in level["partition"].items():
+            if representative_id not in by_id or level["partition"][representative_id] != representative_id:
+                raise ValueError("位点等价关系代表无效。")
+            site, representative = by_id[site_id], by_id[representative_id]
+            if site_id == representative_id:
+                continue
+            evidence = level["evidence"][site_id]
+            index = evidence["operation_index"]
+            if (isinstance(index, bool) or not isinstance(index, int) or not 0 <= index < len(symmetry.operations)
+                    or site["side"] != representative["side"] or site["site_type"] != representative["site_type"]
+                    or _match(slab, site, representative, symmetry, index, level["site_mapping_tolerance_A"]) is None):
+                raise ValueError("位点等价关系映射核验失败。")
+        cache[tolerance] = symmetry
+    exact, selected = info["levels"][0], next(level for level in info["levels"]
+        if level["substrate_tolerance_A"] == info["selected_substrate_tolerance_A"])
+    for site in sites:
+        if (site["exact_equivalence_id"] != exact["partition"][site["site_id"]]
+                or site["approximate_equivalence_id"] != selected["partition"][site["site_id"]]):
+            raise ValueError("位点等价关系与已选分级不一致。")
 
 
 def combination_id(centers, anchors, normal, symmetry, *, side="top"):

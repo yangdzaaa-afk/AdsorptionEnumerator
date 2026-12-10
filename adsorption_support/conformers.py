@@ -16,6 +16,7 @@ import numpy as np
 from pymatgen.core import Molecule
 from rdkit import Chem
 from rdkit.Chem import AllChem, rdDetermineBonds, rdMolAlign
+from .geometry import SamplingOptions
 
 
 _MAX_RMSD_MATCHES = 10000
@@ -230,7 +231,7 @@ def _reference_ensemble(reference, metadata, count, *, seed, optimize, rmsd_thre
         return [reference], metadata
     samples, sampled = build_conformers(reference, None, count=count-1, seed=seed, optimize=optimize,
         rmsd_threshold=rmsd_threshold, energy_window=energy_window, rmsd_atoms=rmsd_atoms,
-        preserve_reference=False, prune_energy=prune_energy, reference_policy="resample")
+        prune_energy=prune_energy, reference_policy="resample")
     target = _from_molblock(reference, reference.properties["source_molblock"])
     target.RemoveAllConformers()
     coordinates = Chem.Conformer(len(reference))
@@ -281,15 +282,14 @@ def conformer_allocation(graph, cap):
 def build_conformers(
     molecule: Molecule,
     smiles: str | None,
-    count: int = 12,
+    count: int = SamplingOptions.conformers,
     seed: int = 61453,
     optimize: bool = True,
-    rmsd_threshold: float = 0.25,
-    energy_window: float | None = 20.0,
+    rmsd_threshold: float = SamplingOptions.conformer_rmsd,
+    energy_window: float | None = SamplingOptions.energy_window,
     rmsd_atoms: str = "all",
-    preserve_reference: bool = True,
-    prune_energy: bool = False,
-    reference_policy: str = "legacy",
+    prune_energy: bool = SamplingOptions.energy_prune,
+    reference_policy: str = SamplingOptions.conformer_policy,
 ) -> tuple[list[Molecule], dict]:
     """Generate, optionally optimize, and deduplicate molecular conformers.
 
@@ -298,7 +298,7 @@ def build_conformers(
     a ``source_molblock`` property provides an explicit graph in input atom
     order; only when absent is a graph inferred from coordinates. No hydrogen
     is added to local inputs. Local reference coordinates are preserved unless
-    ``preserve_reference=False``; graph provenance and bonds are still recorded.
+    ``reference_policy='resample'``; graph provenance and bonds are still recorded.
     RMSD uses all atoms by default, or heavy atoms
     with ``rmsd_atoms='heavy'`` (all atoms for an H-only species), with symmetry
     and rigid alignment. Symmetry search is bounded and is not claimed to be
@@ -310,10 +310,9 @@ def build_conformers(
     """
     if not isinstance(count, int) or isinstance(count, bool) or count < 1:
         raise ValueError("count must be a positive integer")
-    if not isinstance(reference_policy, str) or reference_policy not in {"legacy", "auto_ensemble", "reference_only", "reference_ensemble", "resample"}:
+    if not isinstance(reference_policy, str) or reference_policy not in {"auto_ensemble", "reference_only", "reference_ensemble", "resample"}:
         raise ValueError("unknown conformer reference policy")
-    if reference_policy != "legacy":
-        preserve_reference = reference_policy != "resample"
+    preserve_reference = reference_policy != "resample"
     if not isinstance(seed, int) or not 0 <= seed <= 2147483647:
         raise ValueError("seed must be an integer from 0 to 2147483647")
     if not math.isfinite(rmsd_threshold) or rmsd_threshold < 0:
@@ -330,7 +329,7 @@ def build_conformers(
     metadata = {
         "input_atom_count": len(molecule),
         "reference_policy": reference_policy,
-        "reference_policy_version": "reference-ensemble-1" if reference_policy != "legacy" else "legacy-reference-policy",
+        "reference_policy_version": "reference-ensemble-2",
         "requested_count": count,
         "input_count": 1,
         "generated_count": 0,
@@ -419,6 +418,13 @@ def build_conformers(
     if preserve_reference and (not smiles or reference_marker or reference_policy in {"reference_only", "reference_ensemble"}):
         if [atom.GetSymbol() for atom in graph.GetAtoms()] != [site.specie.symbol for site in molecule]:
             raise ValueError("reference coordinates and molecular graph require an explicit consistent atom mapping")
+        # A graph built from SMILES may have no conformer. Serialize the actual
+        # retained geometry, rather than RDKit's implicit 2D depiction.
+        graph.RemoveAllConformers()
+        reference_coordinates = Chem.Conformer(len(molecule))
+        for index, point in enumerate(molecule.cart_coords):
+            reference_coordinates.SetAtomPosition(index, point)
+        graph.AddConformer(reference_coordinates)
         reference = _copy_with_properties(
             molecule, molecular_bonds=bonds,
             molecular_freedoms=freedoms, force_field_qualification=qualification,

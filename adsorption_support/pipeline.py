@@ -26,16 +26,14 @@ from adsorption_support.equivalence import ContactEquivalence, StructuralNovelty
 from adsorption_support.geometry import surface_frame, unwrap_slab, boundary_conditions
 from adsorption_support.reporting import write_reports
 from adsorption_support.screening import ContactScreen, EXTREME_OVERLAP_RADIUS_FRACTION
-from adsorption_support.sites import enumerate_periodic_sites
 from adsorption_support.identity import identity_text, with_identity
 from adsorption_support.poscar_writer import CandidatePoscarWriter
-from adsorption_support.provenance import file_identity, generation_provenance
+from adsorption_support.provenance import generation_provenance
 from adsorption_support.runtime_budget import current_budget, resource_limited, peak_rss_bytes, FitBudgetExceeded
 from adsorption_support.surface_input import inspect_surface, preflight_text, read_surface_structure
 
 
-SCIENTIFIC_DEFAULTS_VERSION = "periodic-contact-3.4.0"
-CONTACT_DISTANCE_DEFAULTS_VERSION = "periodic-contact-distance-3.9.2"
+SCIENTIFIC_DEFAULTS_VERSION = "unified-science-4.0"
 ADAPTIVE_SEARCH_VERSION = "periodic-adaptive-search-1.1"
 STRUCTURAL_SEARCH_VERSION = "periodic-adaptive-structural-search-1.0"
 
@@ -44,16 +42,6 @@ def _adaptive_version(sampling):
     if sampling.novelty_archive == "stratified" or sampling.local_search_policy == "multiscale":
         return "periodic-adaptive-structural-search-1.1"
     return STRUCTURAL_SEARCH_VERSION if sampling.novelty_policy == "structural" else ADAPTIVE_SEARCH_VERSION
-
-
-def _file_identity(path):
-    """Backward-compatible private alias for callers of the old helper."""
-    return file_identity(path)
-
-
-def _generation_provenance(poscar, source, effective_config=None):
-    """Backward-compatible wrapper with reproducible config and argv fields."""
-    return generation_provenance(poscar, source, effective_config=effective_config)
 
 
 def _json(value):
@@ -68,12 +56,14 @@ def _json(value):
     return json.dumps(value, ensure_ascii=False, default=convert, allow_nan=False)
 
 
-def _plan(streams, sampling):
-    if len(streams) > sampling.max_candidates:
-        raise ValueError(
-            f"分层数 {len(streams):,} 超过总预算 {sampling.max_candidates:,}，"
-            "无法为每个环境×结合模式×内部构象保留一个起点；请提高总预算。")
+def _plan(streams, sampling, *, seed=61453):
     total = min(len(streams) * sampling.budget_per_stratum, sampling.max_candidates)
+    if len(streams) > total:
+        # Reuse the same chemical/environment hierarchy as adaptive coverage,
+        # without its feedback scheduling or opening any pose generators.
+        order = AdaptiveSampler(streams, total, sampling.budget_per_stratum, seed=seed)._coverage_order()
+        selected = set(order[:total])
+        return total, [int(index in selected) for index in range(len(streams))]
     weights = np.asarray([stream.get("budget_weight", 1.) for stream in streams], dtype=float)
     if not np.all(np.isfinite(weights)) or np.any(weights <= 0):
         raise ValueError("分层优先级权重必须为有限正数。")
@@ -157,8 +147,7 @@ def _cancelled_preparation(output, source, sampling):
              "similarity": 0, "estimated_total": 0, "status": "cancelled"}
     report = write_reports(run, [], [], {**source, "stats": stats,
                            "schema_version": "adsorption-enumerator-3.2",
-                           "scientific_defaults_version": (_adaptive_version(sampling) if sampling.search_strategy == "adaptive" else
-                                                           CONTACT_DISTANCE_DEFAULTS_VERSION if sampling.distance_policy == "auto" else SCIENTIFIC_DEFAULTS_VERSION) + "+quality-1",
+                           "scientific_defaults_version": SCIENTIFIC_DEFAULTS_VERSION,
                            "contact_distance_policy": policy_metadata(sampling.distance_policy),
                            "generation_work": getattr(sampling, "_generation_work", None),
                            "sampling": asdict(sampling), "surface_optimized": False,
@@ -173,18 +162,12 @@ def generate_periodic(poscar, adsorbate, output, *, sampling, site_types, repeat
                       progress, resolver, formula, plotter, backend=None):
     say = log or print
     stage = "读取结构"
-    scientific_version = ("periodic-contact-joint-3.6.0" if backend is not None or sampling.joint_torsions
-                          or sampling.experimental_multidentate else SCIENTIFIC_DEFAULTS_VERSION)
-    if sampling.distance_policy == "auto":
-        scientific_version = CONTACT_DISTANCE_DEFAULTS_VERSION
+    scientific_version = SCIENTIFIC_DEFAULTS_VERSION
     adaptive = sampling.search_strategy == "adaptive"
     training_production = bool(backend is not None and backend.research_goal == "training_data"
                                and sampling.training_perturbations)
     if backend is not None and backend.research_goal == "training_data" and sampling.energy_prune:
         raise ValueError("训练构型生产不使用未经验证的孤立分子能量剪枝；请关闭 energy_prune。")
-    if adaptive:
-        scientific_version = _adaptive_version(sampling)
-    scientific_version += "+quality-1"
 
     def report_stage(name, *, done=0, total=None, counts=None):
         nonlocal stage
@@ -254,7 +237,7 @@ def generate_periodic(poscar, adsorbate, output, *, sampling, site_types, repeat
     if backend is not None:
         effective_config["backend"] = backend.as_dict()
     source = {**source, "surface_preflight": surface_preflight,
-              **_generation_provenance(poscar, source, effective_config)}
+              **generation_provenance(poscar, source, effective_config=effective_config)}
     if cancel_event is not None and cancel_event.is_set():
         return _cancelled_preparation(output, source, sampling)
     say(f"算法 {scientific_version}：周期几何候选＋按结合方式分层采样。")
@@ -264,7 +247,7 @@ def generate_periodic(poscar, adsorbate, output, *, sampling, site_types, repeat
     conformers, conformer_info = build_conformers(
         molecule, source.get("smiles"), count=sampling.conformers, seed=seed,
         optimize=optimize, rmsd_threshold=sampling.conformer_rmsd,
-        energy_window=sampling.energy_window, preserve_reference=sampling.reference_geometry,
+        energy_window=sampling.energy_window,
         prune_energy=sampling.energy_prune, reference_policy=sampling.conformer_policy)
     molecule = conformers[0]
     symbols = [site.specie.symbol for site in molecule]
@@ -276,49 +259,46 @@ def generate_periodic(poscar, adsorbate, output, *, sampling, site_types, repeat
         say("本次参考策略只保留输入结构 1 个；若需扩展，请选择参考结构＋构象集合或按柔性分配。")
     say(f"保留 {len(conformers)} 个内部构象；开始识别周期位点及局部接近方向。")
     report_stage("识别位点")
+    symmetry_cache = {}
     try:
         site_backend_info = None
         if sampling.site_catalog:
             from .site_catalog import load_catalog
             sites, site_backend_info = load_catalog(sampling.site_catalog, slab,
                 site_types=selected, side=sampling.surface_side,
-                off_symmetry=sampling.off_symmetry, seed=seed)
+                off_symmetry=sampling.off_symmetry, seed=seed, symmetry_cache=symmetry_cache)
             say(f"复用已核验基底位点库：{len(sites)} 个完整位点。")
-        elif backend is not None:
+        else:
+            from .backend_config import BackendOptions
+            site_options = backend or BackendOptions()
             from .site_backends import enumerate_joint_sites
             sites, site_backend_info = enumerate_joint_sites(
                 slab, selected, off_symmetry=sampling.off_symmetry, seed=seed,
                 side=sampling.surface_side, cancel_event=cancel_event,
-                backends=backend.site_backends, catkit_python=backend.catkit_python,
-                catkit_path=backend.catkit_path, max_image_extent=backend.max_image_extent)
-        else:
-            sites = enumerate_periodic_sites(slab, selected, off_symmetry=sampling.off_symmetry,
-                                         seed=seed, side=sampling.surface_side,
-                                         cancel_event=cancel_event)
+                backends=site_options.site_backends, catkit_python=site_options.catkit_python,
+                catkit_path=site_options.catkit_path, max_image_extent=site_options.max_image_extent)
     except InterruptedError:
         return _cancelled_preparation(output, source, sampling)
     if not sites:
         raise ValueError("指定表面没有生成可接近的位点。")
-    symmetry_cache = {}
-    if sampling.site_catalog and sampling.site_sampling_policy == "all":
-        from .geometry import SubstrateSymmetry
-        # New catalogs have their own explicit parameter version. Historical
-        # runs without a catalog retain the earlier pose-equivalence policy.
+    from .geometry import SubstrateSymmetry
+    if 1e-5 not in symmetry_cache:
         symmetry_cache[1e-5] = SubstrateSymmetry(slab, slab_tolerance=1e-5)
-        if sampling.similarity_tol > 0:
-            symmetry_cache[.06] = SubstrateSymmetry(slab, slab_tolerance=.06, proposal_tolerance=.18)
-        site_backend_info["substrate_equivalence_policy"] = "catalog-independent-tolerances-1"
+    if sampling.similarity_tol > 0 and .06 not in symmetry_cache:
+        symmetry_cache[.06] = SubstrateSymmetry(slab, slab_tolerance=.06, proposal_tolerance=.18)
+    site_backend_info = {**(site_backend_info or {}),
+                         "substrate_equivalence_policy": "unified-substrate-symmetry-2"}
+    from .site_catalog import _site_id
+    from .site_symmetry import classify_sites
+    for site in sites:
+        site.setdefault("site_id", _site_id(site))
+    try:
+        equivalence_info = (site_backend_info["symmetry"] if sampling.site_catalog else
+            classify_sites(slab, sites, cancel_event=cancel_event, symmetry_cache=symmetry_cache))
+    except InterruptedError:
+        return _cancelled_preparation(output, source, sampling)
+    site_backend_info.update(equivalence=equivalence_info, sampling_policy=sampling.site_sampling_policy)
     if sampling.site_sampling_policy == "representative_first_v1":
-        from .site_catalog import _site_id
-        from .site_symmetry import classify_sites
-        for site in sites:
-            site.setdefault("site_id", _site_id(site))
-        try:
-            equivalence_info = classify_sites(slab, sites, cancel_event=cancel_event, symmetry_cache=symmetry_cache)
-        except InterruptedError:
-            return _cancelled_preparation(output, source, sampling)
-        site_backend_info = {**(site_backend_info or {}), "equivalence": equivalence_info,
-            "sampling_policy": sampling.site_sampling_policy}
         sampling._site_representative_approximate = not (backend is not None and backend.research_goal == "training_data")
         sampling._substrate_symmetry = symmetry_cache.get(1e-5)
         sampling._combination_registry = {}
@@ -374,7 +354,7 @@ def generate_periodic(poscar, adsorbate, output, *, sampling, site_types, repeat
             if cancel_event is not None and cancel_event.is_set():
                 return _cancelled_preparation(output, source, sampling)
             for stream in pose_streams(conformer, sites, modes, sampling, seed + ci * 104729,
-                                       max_streams=None if adaptive else sampling.max_candidates - len(streams), slab=slab):
+                                       max_streams=None, slab=slab):
                 stream["conformer"] = conformer
                 streams.append(stream)
     except InterruptedError:
@@ -397,7 +377,7 @@ def generate_periodic(poscar, adsorbate, output, *, sampling, site_types, repeat
             chemical_exploration_limit=int(planned*sampling.chemical_exploration_fraction) if sampling.chemical_exploration_fraction else None)
         allocations = adaptive_sampler.initial_allocations
     else:
-        planned, allocations = _plan(streams, sampling)
+        planned, allocations = _plan(streams, sampling, seed=seed)
     say(f"周期位点 {len(sites)}；结合模式 {len(modes)}；分层 {len(streams)}。")
     if adaptive:
         say(f"渐进自适应采样（实验）：原始起点最多 {planned:,}，每层最多 {sampling.budget_per_stratum}；"
@@ -641,6 +621,7 @@ def generate_periodic(poscar, adsorbate, output, *, sampling, site_types, repeat
                         record.update(approximate_representative=approximate_match["file"],
                                       approximate_rmsd=approximate_match["rmsd"],
                                       approximate_max_displacement=approximate_match["max_displacement"],
+                                      approximate_substrate_displacement=approximate_match["slab_displacement"],
                                       approximate_operation_index=approximate_match["operation_index"],
                                       approximate_image_shift=approximate_match["coherent_image_shift"])
                 if reason:
@@ -742,6 +723,7 @@ def generate_periodic(poscar, adsorbate, output, *, sampling, site_types, repeat
     metadata = {
         **source, "schema_version": "adsorption-enumerator-3.2",
         "scientific_defaults_version": scientific_version,
+        "search_algorithm_version": _adaptive_version(sampling) if adaptive else "stratified-contact-budget-2",
         "boundary_conditions": boundary_conditions(slab),
         "molecular_freedoms": conformer_info.get("molecular_freedoms"),
         "force_field_qualification": conformer_info.get("force_field_qualification"),
@@ -831,6 +813,9 @@ def generate_periodic(poscar, adsorbate, output, *, sampling, site_types, repeat
         "symmetry_operation_count": len(strict.base.operations),
         "deduplication": {"strict": "verified fixed-slab symmetry; graph automorphisms; RMSD AND maximum displacement; side and constraints preserved", "tolerance_angstrom": sampling.dedup_tol,
                           "slab_tolerance_angstrom": strict.base.slab_tolerance,
+                          "approximate_slab_tolerance_angstrom": approximate.base.slab_tolerance if approximate else None,
+                          "approximate_operation_count": len(approximate.operations) if approximate else 0,
+                          "approximate_max_substrate_displacement": max(approximate.operation_residuals) if approximate else None,
                           "graph": strict.graph_info,
                           "index": strict.index_stats,
                           "approximate": "group membership only; all non-strict members retain POSCAR; expected contacts must match",

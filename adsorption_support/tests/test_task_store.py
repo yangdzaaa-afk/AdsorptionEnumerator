@@ -19,12 +19,12 @@ from adsorption_support.tasks import run_queue
 
 def settings(tmp_path):
     return {"poscar": str(tmp_path / "Cu_111" / "POSCAR"), "adsorbate": "CO2", "output": str(tmp_path / "results"),
-            "height": 2., "site_types": ["ontop"], "repeat": [1, 1, 1], "offline": True,
+            "site_types": ["ontop"], "repeat": [1, 1, 1], "offline": True,
             "seed": 61453, "optimize": False, "make_plot": False,
             "options": {"surface_side": "bottom", "anchors": "1,3", "required_anchor_indices": [1, 3],
                         "surface_region_indices": [35, 36], "surface_region_rule": "all",
                         "molecular_charge": -1, "molecular_multiplicity": 2,
-                        "binding_kinds": ["cross_center"], "reference_geometry": False}}
+                        "binding_kinds": ["cross_center"], "conformer_policy": "resample"}}
 
 
 def test_store_read_is_side_effect_free_and_saved_defaults_presets_and_recent_tasks_roundtrip(tmp_path):
@@ -118,7 +118,7 @@ def test_cli_uses_safe_tokens_and_matches_actual_parser_for_existing_fields(tmp_
     argv = cli_argv(values, script="/a path/adsorption-C.py", python="python 3")
     assert shlex.split(cli_command(values, script="/a path/adsorption-C.py", python="python 3", platform="posix")) == argv
     assert values["adsorbate"] in argv
-    assert "--no-opt" in argv and "--resample-reference" in argv and "--no-plot" in argv
+    assert "--no-opt" in argv and "--conformer-policy" in argv and "--no-plot" in argv
     script = Path(__file__).resolve().parents[2] / "adsorption-C.py"
     spec = importlib.util.spec_from_file_location("adsorption_cli_replay_settings", script)
     program = importlib.util.module_from_spec(spec)
@@ -128,7 +128,7 @@ def test_cli_uses_safe_tokens_and_matches_actual_parser_for_existing_fields(tmp_
     assert args.molecular_charge == -1
     assert args.repeat == [1, 1, 1]
     assert args.surface_side == "bottom"
-    assert args.no_opt and args.no_plot and args.resample_reference
+    assert args.no_opt and args.no_plot and args.conformer_policy == "resample"
     assert cli_command(values, script="C:\\a path\\adsorption-C.py", platform="windows")
 
 

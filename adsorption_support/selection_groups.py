@@ -44,8 +44,10 @@ def training_tags(candidates, bins=4, *, regions=None):
     regions = regions if regions is not None else training_regions(candidates, bins)
     result = []
     for row in candidates:
+        from .contact_quality import fields as contact_quality
         pose = row.get("geometry_summary", {})
         tags = {"contact": json.dumps(row.get("contact_class", "unknown"), sort_keys=True),
+                "contact_quality": contact_quality(row)["contact_status"],
                 "conformer": str(row.get("conformer_id", "unknown")),
                 "pose": json.dumps([pose.get("kind"), pose.get("label"), pose.get("side")]),
                 "prediction": "evaluated" if row.get("status") == "evaluated" else "unknown"}
@@ -196,11 +198,14 @@ def multimodel_plan(candidates, features, tables, limit, exploration_fraction, *
     window = base["thresholds"]["energy_window_eV"]
     secondary, winner_ids = [], []
     model_pools = []
+    from .contact_quality import search_priority
     for model_index, table in enumerate(valid[1:], 1):
-        ordered = sorted(table, key=lambda cid: (table[cid], cid))
+        ordered = sorted(table, key=lambda cid: (search_priority(candidates[ids[cid]]), table[cid], cid))
         if ordered:
             winner_ids.append((model_index, ordered[0]))
-        model_pools.append([ids[cid] for cid in ordered if table[cid] <= table[ordered[0]]+window+1e-10])
+        model_pools.append([ids[cid] for cid in ordered
+                           if search_priority(candidates[ids[cid]]) == search_priority(candidates[ids[ordered[0]]])
+                           and table[cid] <= table[ordered[0]]+window+1e-10])
     for rank in range(max(map(len, model_pools), default=0)):
         secondary.extend(pool[rank] for pool in model_pools if rank < len(pool))
     agreement = compare_model_rankings(tables)
@@ -319,14 +324,16 @@ def geometry_plan(candidates, limit, research_goal, *, cancel_event=None):
         for value in values:
             buckets[value].append(i)
     gains = [len(values) for values in tagsets]
-    queue = [(-gain, int(candidates[i]["candidate_id"]), i) for i, gain in enumerate(gains)]
+    from .contact_quality import search_priority
+    quality = [search_priority(row) if research_goal == "structure_search" else 0 for row in candidates]
+    queue = [(quality[i], -gain, int(candidates[i]["candidate_id"]), i) for i, gain in enumerate(gains)]
     heapq.heapify(queue)
     available = set(range(len(candidates)))
     while available and len(selected) < limit:
         if cancel_event is not None and cancel_event.is_set():
             raise InterruptedError("几何覆盖选样已取消。")
         while queue:
-            negative_gain, _, i = heapq.heappop(queue)
+            _, negative_gain, _, i = heapq.heappop(queue)
             if i in available and -negative_gain == gains[i]:
                 break
         added = dict(sorted(tagsets[i] - covered))
@@ -340,7 +347,7 @@ def geometry_plan(candidates, limit, research_goal, *, cancel_event=None):
                     raise InterruptedError("几何覆盖索引更新已取消。")
                 if j in available:
                     gains[j] -= 1
-                    heapq.heappush(queue, (-gains[j], int(candidates[j]["candidate_id"]), j))
+                    heapq.heappush(queue, (quality[j], -gains[j], int(candidates[j]["candidate_id"]), j))
         reasons[i] = "geometry_only_coverage"
         details[i] = {"selection_explanation": "按接触、局部环境、姿态与构象覆盖选择；没有可用模型能量排名。",
                       "research_goal": research_goal, "coverage_added": added,
@@ -433,6 +440,9 @@ def internal_difference(first, second, permutations):
 
 
 def geometry_difference(first, second, thresholds, permutations):
+    from .contact_quality import fields
+    if fields(first)["contact_status"] != fields(second)["contact_status"]:
+        return None
     a, b = first.get("geometry_summary", {}), second.get("geometry_summary", {})
     if a.get("side", "top") != b.get("side", "top") or a.get("kind") != b.get("kind"):
         return None
@@ -455,7 +465,8 @@ def grouped_plan(candidates, features, limit, exploration_fraction, *, threshold
     if len(candidates) != len(features):
         raise ValueError("候选与描述符数量不一致。")
     settings = {**DEFAULTS, **(thresholds or {})}
-    ordered = sorted(range(len(candidates)), key=lambda i:(candidates[i]["energy_eV"], candidates[i]["candidate_id"]))
+    from .contact_quality import search_priority
+    ordered = sorted(range(len(candidates)), key=lambda i:(search_priority(candidates[i]), candidates[i]["energy_eV"], candidates[i]["candidate_id"]))
     groups, memberships, means = [], {}, []
     for number, i in enumerate(ordered, 1):
         if cancel_event is not None and cancel_event.is_set():
@@ -496,9 +507,12 @@ def grouped_plan(candidates, features, limit, exploration_fraction, *, threshold
     if not ordered:
         return {"indices": [], "reasons": {}, "groups": [], "memberships": {}, "selection_details": {}}
     minimum_energy = candidates[ordered[0]]["energy_eV"]
+    best_quality = search_priority(candidates[ordered[0]])
     representatives = [group["index"] for group in groups]
-    primary = [i for i in representatives if candidates[i]["energy_eV"] <= minimum_energy+settings["energy_window_eV"]+1e-10]
-    exploratory = [i for i in representatives if minimum_energy+settings["energy_window_eV"] < candidates[i]["energy_eV"]
+    primary = [i for i in representatives if search_priority(candidates[i]) == best_quality
+               and candidates[i]["energy_eV"] <= minimum_energy+settings["energy_window_eV"]+1e-10]
+    exploratory = [i for i in representatives if search_priority(candidates[i]) > best_quality
+                   or minimum_energy+settings["energy_window_eV"] < candidates[i]["energy_eV"]
                    <= minimum_energy+2*settings["energy_window_eV"]+1e-10]
     size = min(int(limit), len(groups))
     extra = min(max(0, size-1), math.ceil(size*exploration_fraction), len(exploratory))
@@ -534,7 +548,8 @@ def grouped_plan(candidates, features, limit, exploration_fraction, *, threshold
                     if energy_first else (-minimum[j], candidates[j]["energy_eV"], candidates[j]["candidate_id"])))
             add(i, reason)
 
-    add(ordered[0], "group_global_minimum")
+    quality_varies = any(search_priority(row) != best_quality for row in candidates)
+    add(ordered[0], "group_target_contact_minimum" if quality_varies else "group_global_minimum")
     take(primary, size-extra, "group_low_energy_diversity", energy_first=True)
     # Exploration is capped, never fills empty low-energy slots with high energy.
     take(exploratory, len(selected)+extra, "group_exploration")
@@ -568,7 +583,7 @@ def grouped_plan(candidates, features, limit, exploration_fraction, *, threshold
                 different.append(f"内部形状偏差 {internal:.3f} Å 超过 {settings['internal_angstrom']:.3f} Å")
         else:
             details[i].update(nearest_selected_candidate_id=None, nearest_selected_soap_distance=None)
-        prefix = "全库最低单点能量；" if i == ordered[0] else ""
+        prefix = ("目标接触质量优先，在同等级中最低单点能量；" if quality_varies else "全库最低单点能量；") if i == ordered[0] else ""
         explanation = prefix + f"本组 {details[i]['group_member_count']} 个候选中的最低模型能量代表。"
         if nearest_final is not None:
             explanation += f" 与最近推荐 #{candidates[nearest_final]['candidate_id']} 分组不同，因为" + "、".join(different) + "。"

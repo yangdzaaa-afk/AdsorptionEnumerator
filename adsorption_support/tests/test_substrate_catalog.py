@@ -126,7 +126,7 @@ def test_real_generation_reuses_only_selected_pool_without_molecule_dependency(t
     spec = importlib.util.spec_from_file_location("catalog_generation", Path(__file__).parents[2] / "adsorption-C.py")
     program = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(program)
-    monkeypatch.setattr("adsorption_support.pipeline.enumerate_periodic_sites", lambda *a, **k: pytest.fail("catalog must be reused"))
+    monkeypatch.setattr("adsorption_support.site_backends.enumerate_joint_sites", lambda *a, **k: pytest.fail("catalog must be reused"))
     output = program.generate(path, "name:CO", tmp_path / "out", offline=True, make_plot=False,
         log=lambda _: None, options={"conformers": 1, "off_symmetry": 0, "max_candidates": 80,
             "site_catalog": result["path"], "selected_site_ids": [top["site_id"]],

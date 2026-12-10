@@ -3,6 +3,7 @@
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock
+import pytest
 
 from adsorption_support import gui, queue_panel
 
@@ -15,7 +16,7 @@ def test_queue_normalizes_editor_settings_before_calling_real_generator(monkeypa
                    if key not in {"site_types", "binding_kinds"} and not isinstance(value, bool)})
     received = []
 
-    def strict_generate(poscar, adsorbate, output, height, seed, repeat, site_types,
+    def strict_generate(poscar, adsorbate, output, seed, repeat, site_types,
                         offline, optimize, make_plot, options, log, progress, cancel_event):
         received.append((poscar, adsorbate, repeat, options, log, progress, cancel_event))
         return {"output": output}
@@ -24,6 +25,7 @@ def test_queue_normalizes_editor_settings_before_calling_real_generator(monkeypa
         return callback(**settings, log=None, progress=None, cancel_event=None)
 
     monkeypatch.setattr(queue_panel, "open_queue", open_panel)
+    monkeypatch.setattr(gui.messagebox, "showerror", lambda *args, **kwargs: pytest.fail(str(args)))
     app = SimpleNamespace(_closing=False, _destroyed=False, root=None,
                           _settings_snapshot=lambda: values,
                           generate_callback=strict_generate, _queue_panels=[])

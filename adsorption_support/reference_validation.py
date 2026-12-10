@@ -571,7 +571,7 @@ def audit_references(path=DEFAULT_REFERENCES, *, budgets=(256,), policies=("geom
                     "actual_draws": sum(r["sampled"] for r in group),
                     "fit_evaluations": sum(r["generation_work"]["fit_evaluations"] for r in group),
                     "wall_seconds": sum(r.get("wall_seconds", 0.) for r in group)})
-    return {"schema": "adsorption-reference-audit-1", "scientific_defaults_version": SCIENTIFIC_DEFAULTS_VERSION + "+quality-1",
+    return {"schema": "adsorption-reference-audit-1", "scientific_defaults_version": SCIENTIFIC_DEFAULTS_VERSION,
             "code_sha256": source_hashes(Path(__file__).resolve().parent.parent),
             "reference_sha256": hashlib.sha256(raw).hexdigest(), "source_doi": source["source_doi"],
             "experiment": "placement_only_using_deposited_adsorbate_geometry_on_deposited_substrate",

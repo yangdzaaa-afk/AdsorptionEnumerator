@@ -1,5 +1,6 @@
 # 共享通用势平台接入
 
+本文保留当次实现与实测记录；当前接口与默认值以[当前计算规范](CURRENT_STANDARD.zh-CN.md)为准，历史兼容路径已删除。
 ## 新公共模型目录
 
 新增 `kind="public_catalog"` 复用 `PLATFORM/extensions/shared-models/catalog.json` 及其 `code/public_models.py:calculator()`，不另写七套加载器。集群公共入口 `/public/software/bin/umlp-models` 的现有目录覆盖 MACE、SevenNet、MatterSim、MatGL、Orb、UPET、AIMNet2，共 43 个精确模型条目，包含版本和集成成员；条目数不等于 43 个独立模型族或模型投票数。

@@ -282,17 +282,13 @@ def attach_routing(result, report):
     """Keep the full decision trace beside every result, including fallback."""
     from .task_store import atomic_json
     result["model_routing"] = report
-    loaded = {(m.get("checkpoint_sha256"), m.get("head_or_task")) for m in result.get("models", [])}
     registrations = {m["identity"]["registration_id"] for m in result.get("models", []) if m.get("identity")}
     reused = result.get("score_reuse", {}).get("model_evaluations_this_round") == 0
     for decision in report.get("decisions", []):
-        matched = bool(decision["decision"] != "excluded" and (
-            decision.get("identity", {}).get("registration_id") in registrations or
-            decision.get("checkpoint_sha256") and
-            (decision.get("checkpoint_sha256"), decision.get("head_or_task")) in loaded))
+        matched = bool(decision["decision"] != "excluded" and
+                       decision.get("identity", {}).get("registration_id") in registrations)
         decision["load_verified_this_run"] = matched and not reused
-        if reused and matched:
-            decision["load_evidence_reused"] = True
+        decision["load_evidence_reused"] = bool(reused and matched)
     path = Path(result["manifest"])
     atomic_json(path, {k: v for k, v in result.items() if k != "manifest"})
     recommendations = path.parent.parent / "recommendations.json"

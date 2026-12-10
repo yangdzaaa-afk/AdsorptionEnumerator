@@ -13,6 +13,10 @@ import subprocess
 import sys
 import tempfile
 
+TASK_STORE_VERSION = "adsorption-tasks-2"
+SETTINGS_VERSION = "adsorption-settings-3"
+TASK_SETTINGS_VERSION = "adsorption-task-settings-2"
+
 
 def _json_value(value):
     if isinstance(value, Path):
@@ -91,15 +95,16 @@ class TaskStore:
         self.path = Path(path or default_store_path()).expanduser().resolve()
 
     def load(self):
-        defaults = {"schema_version": "adsorption-tasks-1", "defaults": {}, "recent_tasks": [], "presets": {}}
+        defaults = {"schema_version": TASK_STORE_VERSION, "defaults": {}, "recent_tasks": [], "presets": {}}
         if not self.path.is_file():
             return defaults
         try:
             value = json.loads(self.path.read_text(encoding="utf-8"))
-            if (not isinstance(value, dict) or not isinstance(value.get("defaults", {}), dict)
+            if (not isinstance(value, dict) or value.get("schema_version") != TASK_STORE_VERSION
+                    or not isinstance(value.get("defaults", {}), dict)
                     or not isinstance(value.get("recent_tasks", []), list)
                     or not isinstance(value.get("presets", {}), dict)):
-                raise ValueError("任务记录字段类型无效。")
+                raise ValueError("任务记录格式不受支持；仅支持当前版本，不执行迁移。")
             return {**defaults, **value}
         except (OSError, ValueError, TypeError) as error:
             return {**defaults, "store_error": str(error)}
@@ -180,15 +185,17 @@ def _list(value):
 
 def cli_argv(settings, *, script=None, python=None):
     """Return argument tokens; never execute the generated command."""
+    from .workflow_controls import validate_snapshot_keys
+    validate_snapshot_keys(settings)
     values = _settings(settings)
     from .contact_distances import resolve_distance_policy
     from .geometry import resolve_search_strategy, normalize_experiment_choices
     for field, labels in (
-        ("pipeline", {"周期接触与分层采样 v3": "periodic_contact_v3", "固定高度与角度网格 v2": "legacy_grid_v2"}),
+        ("pipeline", {"周期接触与分层采样 v3": "periodic_contact_v3"}),
         ("surface_side", {"上表面": "top", "下表面": "bottom", "双面": "both"}),
         ("geometry_mode", {"自动检查真空表面": "slab", "手动指定表面模式（记录判断依据）": "manual"}),
         ("chemistry_policy", {"CHON 完整分子化学分析": "chon", "保留全部几何假设": "geometry"}),
-        ("conformer_policy", {"兼容原参考策略": "legacy", "按柔性分配（保留参考）": "auto_ensemble", "仅参考结构": "reference_only", "参考结构＋构象集合": "reference_ensemble", "重新生成构象集合": "resample"}),
+        ("conformer_policy", {"按柔性分配（保留参考）": "auto_ensemble", "仅参考结构": "reference_only", "参考结构＋构象集合": "reference_ensemble", "重新生成构象集合": "resample"}),
         ("surface_region_rule", {"至少一个中心在选区内": "any", "全部中心都在选区内": "all"}),
     ):
         if field in values:
@@ -199,7 +206,7 @@ def cli_argv(settings, *, script=None, python=None):
     script = script or Path(__file__).resolve().parent.parent / "adsorption-C.py"
     argv = [str(python or sys.executable), str(script), "--cli"]
     mappings = {"poscar": "--poscar", "adsorbate": "--adsorbate", "output": "--output-dir"}
-    scalar = ("height", "seed", "conformers", "anchors", "conformer_rmsd", "energy_window", "dedup_tol",
+    scalar = ("seed", "conformers", "anchors", "conformer_rmsd", "energy_window", "dedup_tol",
               "similarity_tol", "collision_scale", "max_candidates", "pipeline", "search_strategy", "novelty_policy",
               "novelty_archive", "local_search_policy", "local_max_depth", "free_orientations",
               "off_symmetry", "max_denticity", "budget_per_stratum", "surface_side", "geometry_mode", "distance_policy",
@@ -209,7 +216,7 @@ def cli_argv(settings, *, script=None, python=None):
         value = values.get(key)
         if value is not None and str(value).strip() != "":
             argv.extend((flag, str(value)))
-    for key in ("site_types", "repeat", "azimuths", "tilts", "rolls", "heights", "distance_scales",
+    for key in ("site_types", "repeat", "azimuths", "tilts", "rolls", "distance_scales",
                 "surface_region_indices", "required_anchor_indices", "binding_kinds"):
         value = values.get(key)
         if value:
@@ -230,7 +237,7 @@ def cli_argv(settings, *, script=None, python=None):
         if isinstance(scales, str):
             scales = json.loads(scales)
         argv.extend(("--perturbation-scales", json.dumps(scales)))
-    for key, flag, default in (("offline", "--offline", False), ("site_symmetry", "--site-symmetry", False),
+    for key, flag, default in (("offline", "--offline", False),
                                ("energy_prune", "--energy-prune", False),
                                ("joint_torsions", "--joint-torsions", False),
                                ("local_refinement", "--local-refinement", False),
@@ -240,7 +247,7 @@ def cli_argv(settings, *, script=None, python=None):
             argv.append(flag)
     if values.get("offline") is False:
         argv.append("--online")
-    for key, flag in (("optimize", "--no-opt"), ("make_plot", "--no-plot"), ("reference_geometry", "--resample-reference")):
+    for key, flag in (("optimize", "--no-opt"), ("make_plot", "--no-plot")):
         if values.get(key, True) is False:
             argv.append(flag)
     backend = settings.get("backend")

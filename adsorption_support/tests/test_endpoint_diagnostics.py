@@ -61,7 +61,7 @@ def test_connected_molecule_can_have_internal_deformation_without_a_bond_event()
     assert not review["internal_geometry_change"]["strain_energy_calculated"]
 
 
-@pytest.mark.parametrize("mode", ["relax", "screen_relax"])
+@pytest.mark.parametrize("mode", ["direct_relax", "screen_relax"])
 def test_both_real_workflow_paths_keep_step_limit_endpoints_out_of_reviewed_recommendations(tmp_path, mode):
     pytest.importorskip("dscribe")
     from adsorption_support.refinement import refine_result

@@ -51,15 +51,15 @@ def read_result(result):
 def test_budget_smaller_than_strata_is_partial_coverage_not_an_exception(program, tmp_path):
     poscar = source(tmp_path)
     settings = parameters(max_candidates=1)
-    with pytest.raises(ValueError, match="分层"):
-        program.generate(poscar, "smiles:O", tmp_path / "stable", offline=True, optimize=False,
+    stable = program.generate(poscar, "smiles:O", tmp_path / "stable", offline=True, optimize=False,
                          make_plot=False, site_types=["ontop"],
                          options={**settings, "search_strategy": "stratified"}, log=lambda _: None)
+    assert stable["stats"]["sampled"] == 1
     result = program.generate(poscar, "smiles:O", tmp_path / "adaptive", offline=True, optimize=False,
                               make_plot=False, site_types=["ontop"], options=settings, log=lambda _: None)
     metadata, records = read_result(result)
     search = metadata["adaptive_search"]
-    assert metadata["scientific_defaults_version"] == "periodic-adaptive-search-1.1+quality-1"
+    assert metadata["scientific_defaults_version"] == "unified-science-4.0"
     assert result["stats"]["sampled"] == search["sampled"] == 1
     assert search["stream_count"] > 1 and search["unvisited_streams"] == search["stream_count"] - 1
     assert not search["coverage_complete"] and not search["search_converged"]

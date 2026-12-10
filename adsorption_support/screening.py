@@ -13,12 +13,12 @@ from scipy.spatial.transform import Rotation
 from adsorption_support.geometry import _radii
 from adsorption_support.chemistry import chemical_anchor_rejection
 from adsorption_support.orientation import repaired_orientation
+from .contact_quality import distance_status, VERSION as CONTACT_QUALITY_VERSION
 
 
 # Conservative geometry guard, versioned in pipeline metadata. This is not a
 # chemical bond-length cutoff or a fitted adsorption-stability threshold.
 EXTREME_OVERLAP_RADIUS_FRACTION = .35
-CONTACT_QUALITY_VERSION = "contact-integrity-repair-1"
 
 
 class ContactScreen:
@@ -110,8 +110,7 @@ class ContactScreen:
             lo, hi = edge["interval"]
             metrics["contact_distances"].append(actual)
             metrics["contact_deviation"] += max(lo - actual, actual - hi, 0.0) ** 2
-            state = ("contact_lost" if actual > hi + max(hi-lo, .25) else
-                     "contact_distorted" if actual < lo or actual > hi else "contact_preserved")
+            state = distance_status(actual, lo, hi)
             metrics["contact_assessments"].append({"molecule_index": i, "surface_index": j,
                 "image": list(image), "distance": actual, "interval": [lo, hi], "status": state})
             if actual < lo:
@@ -227,7 +226,8 @@ class ContactScreen:
         center = coords[anchors].mean(axis=0) if anchors else coords.mean(axis=0)
         axis = normal
         if len(anchors) == 1 and len(coords) > 1 and pose.get("mode", {}).get("kind", "single") == "single":
-            reference = np.eye(3)[int(np.argmin(np.abs(normal)))]
+            reference = next(vector for vector in self.slab.lattice.matrix
+                             if np.linalg.norm(np.cross(normal, vector)) > 1e-8)
             axis = np.cross(normal, reference)
             axis /= np.linalg.norm(axis)
         motions = [(shift, angle) for shift in (.25, .5, .8) for angle in (0., 10., -10.)]

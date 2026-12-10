@@ -22,7 +22,7 @@ def settings(tmp_path):
     poscar = tmp_path / "POSCAR"
     poscar.write_text("GUI callback fixture; not used as a physical structure.\n", encoding="utf-8")
     values = dict(gui.DEFAULTS, poscar=str(poscar), output=str(tmp_path / "results"))
-    for name in ("repeat", "azimuths", "tilts", "rolls", "heights", "distance_scales"):
+    for name in ("repeat", "azimuths", "tilts", "rolls", "distance_scales"):
         values[name] = gui._display(values[name])
     return values
 
@@ -32,21 +32,20 @@ def test_settings_preserve_enumeration_options_without_display(settings):
         repeat="2,3,1",
         anchors="1,3",
         tilts="0,180",
-        heights="1.8,2.0,2.2",
+        distance_scales=".9,1,1.1",
         collision_scale="1",
     )
     config = gui.parse_settings(settings)
     assert config["repeat"] == (2, 3, 1)
     assert config["options"]["anchors"] == "1,3"
     assert config["options"]["tilts"] == [0.0, 180.0]
-    assert config["options"]["heights"] == [1.8, 2.0, 2.2]
+    assert config["options"]["distance_scales"] == [.9, 1., 1.1]
     assert config["options"]["collision_scale"] == 1.0
     assert config["options"]["conformer_rmsd"] > 0
     assert config["options"]["similarity_tol"] == 0
     assert config["options"]["pipeline"] == "periodic_contact_v3"
     assert config["options"]["dedup_tol"] == 0.002
-    assert config["options"]["distance_scales"] == [0.85, 1.0, 1.15]
-    assert config["options"]["reference_geometry"] is True
+    assert config["options"]["conformer_policy"] == "auto_ensemble"
     assert config["options"]["energy_prune"] is False
     assert config["options"]["max_denticity"] == 2
     assert config["options"]["free_orientations"] == 4
@@ -57,24 +56,16 @@ def test_settings_preserve_enumeration_options_without_display(settings):
 
 def test_new_options_preserve_explicit_sampling_and_legacy_choices(settings):
     settings.update(
-        pipeline="legacy_grid_v2", surface_side="both", reference_geometry=False, energy_prune=True,
+        pipeline="periodic_contact_v3", surface_side="both", conformer_policy="resample", energy_prune=True,
         distance_scales=(0.9, 1.1), free_orientations="0", off_symmetry="0", max_denticity="1", budget_per_stratum="7",
     )
     options = gui.parse_settings(settings)["options"]
-    assert options["pipeline"] == "legacy_grid_v2"
+    assert options["pipeline"] == "periodic_contact_v3"
     assert options["surface_side"] == "both"
-    assert options["reference_geometry"] is False and options["energy_prune"] is True
+    assert options["conformer_policy"] == "resample" and options["energy_prune"] is True
     assert options["distance_scales"] == [0.9, 1.1]
     assert options["free_orientations"] == options["off_symmetry"] == 0
     assert options["max_denticity"] == 1 and options["budget_per_stratum"] == 7
-
-
-def test_pre_v3_settings_receive_new_defaults(settings):
-    for field in ("pipeline", "distance_scales", "free_orientations", "off_symmetry", "max_denticity", "budget_per_stratum", "reference_geometry", "energy_prune", "surface_side"):
-        settings.pop(field)
-    options = gui.parse_settings(settings)["options"]
-    assert options["pipeline"] == "periodic_contact_v3"
-    assert options["reference_geometry"] is True
 
 
 @pytest.mark.parametrize(("charge", "multiplicity", "expected"), [("", "", (None, None)), ("-1", "2", (-1, 2)), ("0", "3", (0, 3)), ("2", "1", (2, 1))])
@@ -135,7 +126,6 @@ def test_cancelling_surface_file_dialog_preserves_existing_selection(monkeypatch
         ("conformer_rmsd", "-0.1"),
         ("repeat", "1,1,2"),
         ("repeat", "1,1"),
-        ("height", "inf"),
         ("anchors", "1,1"),
         ("similarity_tol", "-0.01"),
         ("similarity_tol", "nan"),
@@ -463,20 +453,19 @@ def test_worker_publishes_resolved_identity_before_candidate_generation(tk_root,
 def test_pipeline_controls_explain_reference_geometry_and_keep_directed_angles(tk_root, settings):
     app = gui.create_app(tk_root, lambda **_kwargs: {}, settings)
     assert app.values["pipeline"].get() == gui.PIPELINES["periodic_contact_v3"]
-    assert app.values["reference_geometry"].get() is True
+    assert app.values["conformer_policy"].get() == "按柔性分配（保留参考）"
     assert app.collect_config()["optimize"] is True  # SMILES still needs generated 3D geometry.
     assert str(app._entries["pipeline"].cget("state")) == "readonly"
     assert str(app._entries["distance_scales"].cget("state")) == "normal"
-    assert str(app._entries["height"].cget("state")) == "disabled"
-    assert str(app._entries["heights"].cget("state")) == "disabled"
+    assert "height" not in app._entries
+    assert "heights" not in app._entries
     assert str(app._entries["azimuths"].cget("state")) == "normal"
     assert str(app._entries["energy_window"].cget("state")) == "disabled"
     app.values["energy_prune"].set(True)
     assert str(app._entries["energy_window"].cget("state")) == "normal"
-    app.values["pipeline"].set(gui.PIPELINES["legacy_grid_v2"])
-    assert str(app._entries["height"].cget("state")) == "normal"
-    assert str(app._entries["distance_scales"].cget("state")) == "disabled"
-    assert app.collect_config()["options"]["pipeline"] == "legacy_grid_v2"
+    app.values["pipeline"].set(gui.PIPELINES["periodic_contact_v3"])
+    assert str(app._entries["distance_scales"].cget("state")) == "normal"
+    assert app.collect_config()["options"]["pipeline"] == "periodic_contact_v3"
     app._set_running(True)
     assert all(str(widget.cget("state")) == "disabled" for widget in app._editable)
     app._set_running(False)

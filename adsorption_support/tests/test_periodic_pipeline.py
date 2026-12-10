@@ -78,12 +78,13 @@ def test_default_pipeline_saves_periodic_contacts_and_lineage(program, tmp_path)
     assert len(meta["sampling_coverage"]) > 1
 
 
-def test_budget_insufficient_for_strata_is_explicit_no_partial_run(program, tmp_path):
+def test_budget_insufficient_for_strata_records_partial_coverage(program, tmp_path):
     poscar, _ = setup(tmp_path)
-    with pytest.raises(ValueError, match="分层"):
-        program.generate(poscar, "CO2", tmp_path / "run", offline=True,
-                          make_plot=False, options=small(max_candidates=1))
-    assert not list((tmp_path / "run").glob("*/metadata.json"))
+    result = program.generate(poscar, "CO2", tmp_path / "run", offline=True,
+                              make_plot=False, options=small(max_candidates=1))
+    metadata = json.loads(Path(result["metadata"]).read_text(encoding="utf-8"))
+    assert result["stats"]["sampled"] == 1
+    assert any(row["sampled"] == 0 for row in metadata["sampling_coverage"])
 
 
 def test_cancel_saves_real_sample_and_repair_counts(program, tmp_path):

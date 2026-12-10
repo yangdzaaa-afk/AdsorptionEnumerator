@@ -19,8 +19,8 @@ def ui_root(monkeypatch):
 
 
 def test_recommendation_is_explicit_preserves_input_and_model_references():
-    original = dict(gui.DEFAULTS, **fields({"models": [{"kind": "mace", "name": "existing", "path": "/local/model"}]}),
-                    distance_policy="legacy", poscar="/input/POSCAR", adsorbate="[NH]O")
+    original = dict(gui.DEFAULTS, **fields({"models": [{"kind": "mace", "name": "existing", "path": "/local/model"}]}, enabled=True),
+                    distance_policy="auto", poscar="/input/POSCAR", adsorbate="[NH]O")
     before = deepcopy(original)
     new = recommended_values(original)
     assert original == before
@@ -30,14 +30,14 @@ def test_recommendation_is_explicit_preserves_input_and_model_references():
     assert new["model_enabled"]
     backend = from_values(new)
     assert backend["models"][0]["path"] == "/local/model"
-    assert backend["model_evaluation_budget"] == 2000
+    assert backend["model_evaluation_budget"] is None
 
 
 def test_effective_summary_does_not_claim_ml_when_backend_is_off():
     text = effective_text({"backend_enabled": False, "model_enabled": True, "soap_enabled": True,
-                           "distance_policy": "旧版共价半径策略"}, "恢复上次保存配置")
+                           "distance_policy": "auto"}, "恢复上次保存配置")
     assert "ML 关闭" in text and "SOAP 关闭" in text
-    assert "恢复上次保存配置" in text and "旧版" in text
+    assert "恢复上次保存配置" in text and "自动识别" in text
 
 
 def test_advanced_parameters_round_trip_and_validate():
@@ -96,9 +96,9 @@ def test_sketch_draw_edit_anchor_undo_validate_and_accept_3d(ui_root, tmp_path):
 
 def test_restored_config_is_visible_and_recommended_button_changes_only_on_request(ui_root, tmp_path):
     settings = base_gui.settings.__wrapped__(tmp_path)
-    settings.update(distance_policy="legacy", backend_enabled=False)
+    settings.update(distance_policy="auto", backend_enabled=False)
     app = gui.create_app(ui_root, lambda **kwargs: None, settings)
-    assert "旧版共价半径策略" in app.effective_settings.get()
+    assert "自动识别接触机制" in app.effective_settings.get()
     assert "ML 关闭" in app.effective_settings.get()
     app.use_recommended_settings()
     assert app.values["distance_policy"].get() == gui.DISTANCE_POLICIES["auto"]
@@ -107,7 +107,7 @@ def test_restored_config_is_visible_and_recommended_button_changes_only_on_reque
     assert app.values["poscar"].get() == settings["poscar"]
 
 
-def test_historical_backend_json_does_not_inherit_new_control_defaults(ui_root, tmp_path):
+def test_explicit_backend_json_does_not_inherit_new_control_defaults(ui_root, tmp_path):
     backend = {"relaxation": {"fmax": .04, "maxstep": .06}, "grouping": {"energy_window_eV": .25}}
     settings = base_gui.settings.__wrapped__(tmp_path)
     settings.update(backend_json=json.dumps(backend), backend_enabled=False)

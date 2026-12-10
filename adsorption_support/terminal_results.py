@@ -43,7 +43,6 @@ class ResultBrowser:
         self.current = self.state.get("current_file")
         self.filters = dict(self.state.get("terminal_filters", {}))
         self.view = self.state.get("result_view", self.result.get("default_view", "all"))
-        self.view = next((key for key, label in VIEWS.items() if label == self.view), self.view)
         if self.view not in VIEWS:
             self.view = self.result.get("default_view", "all")
         self.refinement = self.state.get("refinement_filter")
@@ -195,7 +194,7 @@ class ResultBrowser:
         if cmd == "log":
             logs = sorted(Path(self.output).glob("session-*.log"), key=lambda path: path.stat().st_mtime)
             if not logs:
-                self.write("这个旧任务没有会话日志；可用 summary 查看已有记录。")
+                self.write("任务没有会话日志；可用 summary 查看已有记录。")
             else:
                 self.write(f"完整日志：{logs[-1]}")
                 for line in logs[-1].read_text(encoding="utf-8").splitlines()[-80:]:

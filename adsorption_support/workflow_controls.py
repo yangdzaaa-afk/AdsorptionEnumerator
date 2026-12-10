@@ -1,9 +1,11 @@
 """Small desktop controls for the shared, editable scientific workflow."""
 
 import json
+from dataclasses import asdict
 
 from .backend_config import BackendOptions, RESEARCH_GOALS, SCREENING_STRATEGIES, TRAINING_OUTPUTS, load_backend_config
 from .workflow import PRESET_VERSION, STARTUP_NOTICE, recommended_backend
+from .geometry import SamplingOptions
 
 
 def fields(backend=None, *, enabled=False):
@@ -22,9 +24,9 @@ def fields(backend=None, *, enabled=False):
             "model_energy_window": backend["grouping"]["energy_window_eV"],
             "model_identity_guard": backend["relaxation"].get("identity_guard", False),
             "adaptive_rounds": backend["adaptive_rounds"], "workflow_preset": PRESET_VERSION if enabled else None,
-            "joint_torsions": False, "experimental_multidentate": False, "torsion_max_evaluations": 80,
-            "training_perturbations": False, "fit_evaluation_budget": None,
-            "perturbation_scales": {"contact": .08, "position": .06, "rotation": .10, "internal": .025},
+            **{name: value for name, value in asdict(SamplingOptions()).items() if name in
+               {"joint_torsions", "experimental_multidentate", "torsion_max_evaluations", "training_perturbations",
+                "fit_evaluation_budget", "perturbation_scales"}},
             **{"site_" + name: name in backend["site_backends"] for name in ("native", "voronoi", "catkit", "pymatgen")}}
 
 
@@ -35,7 +37,7 @@ def from_values(values):
     if "site_native" in values:
         backend["site_backends"] = [name for name in ("native", "voronoi", "catkit", "pymatgen") if values.get("site_" + name)]
     backend["postprocess"] = bool(values.get("soap_enabled", True))
-    backend["model_mode"] = values.get("model_mode", backend.get("model_mode", "relax"))
+    backend["model_mode"] = values.get("model_mode", backend.get("model_mode", BackendOptions().model_mode))
     backend["research_goal"] = values.get("research_goal", backend.get("research_goal", "structure_search"))
     for key, choices in (("screening_strategy", SCREENING_STRATEGIES), ("training_output", TRAINING_OUTPUTS)):
         value = values.get(key, backend.get(key, next(iter(choices))))
@@ -65,7 +67,22 @@ def from_values(values):
     return options.as_dict()
 
 
-def restored_goal(values):
+def validate_snapshot_keys(values):
+    """Accept current public settings only, for flat UI and nested CLI forms."""
+    from .geometry import SamplingOptions
+    sampling = set(SamplingOptions.__dataclass_fields__)
+    allowed = sampling | set(fields()) | {"poscar", "adsorbate", "output", "site_types", "repeat",
+        "offline", "seed", "optimize", "make_plot", "task_name", "backend", "options"}
+    unsupported = set(values) - allowed
+    options = values.get("options") or {}
+    if not isinstance(options, dict):
+        raise ValueError("options 必须是当前采样参数字典。")
+    unsupported.update(set(options) - sampling)
+    if unsupported:
+        raise ValueError("不支持的设置字段：" + ", ".join(sorted(unsupported)))
+
+
+def snapshot_goal(values):
     backend = values.get("backend")
     if isinstance(backend, dict):
         return backend.get("research_goal", "structure_search")
@@ -74,8 +91,8 @@ def restored_goal(values):
     return json.loads(values.get("backend_json") or "{}").get("research_goal", "structure_search")
 
 
-def restored_production(values):
-    """Old tasks never inherit a newly selected perturbation or evaluation policy."""
+def snapshot_production(values):
+    """Read the current snapshot using the shared scientific defaults."""
     from .geometry import SamplingOptions
     options = {**values, **(values.get("options") or {})}
     defaults = SamplingOptions()
@@ -135,7 +152,7 @@ def build(app, parent, row):
     ttk.Label(box, text="训练用途保持原始构型，推荐 VASP 单点能量/力标注；搜索用途沿用所选模型计算方式。",
               wraplength=650).grid(row=14, column=0, columnspan=2, sticky="w", pady=3)
     app._search_workflow_widgets = []
-    for key, text in (("screen_relax", "单点初筛＋代表预优化"), ("single_point", "仅单点评价"), ("relax", "旧版预优化")):
+    for key, text in (("screen_relax", "单点初筛＋代表预优化"), ("single_point", "仅单点评价"), ("direct_relax", "几何选样后直接预优化")):
         widget = ttk.Radiobutton(modes, text=text, value=key, variable=app.values["model_mode"])
         widget.pack(side="left", padx=4)
         app._editable.append(widget)

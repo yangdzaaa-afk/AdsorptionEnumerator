@@ -16,7 +16,6 @@ from rdkit import Chem
 from scipy.spatial.distance import pdist
 
 from adsorption_support.binding import iter_binding_poses
-from adsorption_support.geometry import SamplingOptions
 from adsorption_support.task_store import cli_argv
 from adsorption_support.tests.test_binding import atom, from_smiles, options, site
 from adsorption_support.tests.test_chemistry_e2e import slab_fixture
@@ -192,21 +191,6 @@ def test_both_hydrogen_bond_directions_use_H_acceptor_distance():
     assert pose["contacts"][0]["surface_donor_index"] == 4
 
 
-def test_old_explicit_scales_keep_legacy_policy_and_old_weak_geometry():
-    assert SamplingOptions.from_dict().distance_policy == "auto"
-    old = SamplingOptions.from_dict({"distance_scales": [.85, 1., 1.15]})
-    assert old.distance_policy == "legacy"
-    assert SamplingOptions.from_dict({"distance_scales": [1.], "distance_policy": "auto"}).distance_policy == "auto"
-    molecule = Molecule(["N"], [[0, 0, 0]])
-    mode = {"kind": "single", "anchors": (0,), "denticity": 1, "interaction_type": "weak_atomic_contact"}
-    surface = bare_site("Ag")
-    poses = list(iter_binding_poses(molecule, [surface], [mode], old))
-    for pose in poses:
-        expected = radius_sum("N", "Ag", covalent_radii) * 1.45 * pose["distance_scale"]
-        assert pose["coords"][0, 2] == pytest.approx(expected, abs=1e-12)
-        assert pose["contacts"][0]["distance_prior"]["version"] == "contact-distance-1.0"
-
-
 def test_small_pipeline_persists_policy_contact_plans_and_replay_tokens(tmp_path, program):
     source = tmp_path / "POSCAR"
     Poscar(slab_fixture("Cu111")).write_file(source)
@@ -219,8 +203,8 @@ def test_small_pipeline_persists_policy_contact_plans_and_replay_tokens(tmp_path
     metadata = json.loads(Path(result["metadata"]).read_text(encoding="utf-8"))
     assert result["files"]
     assert metadata["contact_distance_policy"]["policy"] == "auto"
-    assert metadata["contact_distance_policy"]["version"] == "contact-distance-2.1"
-    assert metadata["scientific_defaults_version"] == "periodic-contact-distance-3.9.2+quality-1"
+    assert metadata["contact_distance_policy"]["version"] == "contact-distance-3.0"
+    assert metadata["scientific_defaults_version"] == "unified-science-4.0"
     ledger = [json.loads(line) for line in Path(metadata["candidate_ledger"]).read_text(encoding="utf-8").splitlines()]
     contacts = [edge for row in ledger for edge in row["expected_contacts"]]
     assert contacts and all(edge["distance_prior"]["policy"] == "auto" for edge in contacts)
@@ -257,7 +241,7 @@ def test_auto_distance_real_surface_molecule_matrix_roundtrips_without_extra_sca
                                        "free_orientations": 1, "budget_per_stratum": 1, "max_candidates": 5000})
     metadata = json.loads(Path(result["metadata"]).read_text(encoding="utf-8"))
     assert result["files"], f"no retained initial poses for {surface_name}/{smiles}: {result['stats']}"
-    assert metadata["contact_distance_policy"]["version"] == "contact-distance-2.1"
+    assert metadata["contact_distance_policy"]["version"] == "contact-distance-3.0"
     assert metadata["sampling"]["distance_policy"] == "auto"
     assert metadata["sampling"]["distance_scales"] == scales
     ledger = [json.loads(line) for line in Path(metadata["candidate_ledger"]).read_text(encoding="utf-8").splitlines()]
@@ -268,7 +252,7 @@ def test_auto_distance_real_surface_molecule_matrix_roundtrips_without_extra_sca
             assert all(edge["distance_prior"]["policy"] == "auto" for edge in row["expected_contacts"])
         else:
             assert row["distance_plan"]["policy"] == "auto"
-            assert row["distance_plan"]["limiting_clearance"]["distance_prior"]["basis"] in {"vdw_sum", "legacy_weak_fallback"}
+            assert row["distance_plan"]["limiting_clearance"]["distance_prior"]["basis"] in {"vdw_sum", "covalent_weak_fallback"}
     reference = Chem.MolFromMolBlock(metadata["molecular_graph_molblock"], removeHs=False)
     expected_internal = pdist(reference.GetConformer().GetPositions())
     adsorbate_indices = np.array(metadata["adsorbate_poscar_indices"]) - 1
@@ -283,11 +267,3 @@ def test_auto_distance_real_surface_molecule_matrix_roundtrips_without_extra_sca
         np.testing.assert_allclose(np.diag(periodic_differences), 0., atol=1e-8)
         np.testing.assert_array_equal(np.array(written.site_properties["selective_dynamics"])[substrate_indices],
                                       slab.site_properties["selective_dynamics"])
-
-
-def test_replay_of_old_configuration_without_policy_is_explicitly_legacy(program):
-    argv = cli_argv({"poscar": "/tmp/POSCAR", "adsorbate": "smiles:CO", "options": {"distance_scales": [.85, 1., 1.15]}})
-    assert argv[argv.index("--distance-policy") + 1] == "legacy"
-    parsed = program.parser().parse_args(argv[2:])
-    assert parsed.distance_policy == "legacy"
-    assert parsed.distance_scales == [.85, 1., 1.15]

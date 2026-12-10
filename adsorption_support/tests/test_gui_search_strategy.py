@@ -33,15 +33,6 @@ def test_strategy_parses_chinese_or_machine_choice_and_cli_replays_it(values, st
     assert values == before
 
 
-def test_missing_old_strategy_is_stable_and_invalid_legacy_combination_is_named(values):
-    values.pop("search_strategy")
-    assert gui.parse_settings(values)["options"]["search_strategy"] == "stratified"
-    values.update(pipeline=gui.PIPELINES["legacy_grid_v2"], search_strategy=SEARCH_STRATEGIES["adaptive"])
-    with pytest.raises(gui.InputError, match="legacy_grid_v2.*adaptive") as caught:
-        gui.parse_settings(values)
-    assert caught.value.field == "search_strategy"
-
-
 @pytest.mark.parametrize("value", [None, True, [], {}, "", "invalid"])
 def test_explicit_invalid_gui_strategy_is_not_replaced_with_a_default(values, value):
     values["search_strategy"] = value
@@ -61,7 +52,7 @@ def test_partial_gui_patch_keeps_current_strategy_and_nested_choice_has_preceden
     strategy.set.assert_called_once_with(SEARCH_STRATEGIES["adaptive"])
 
 
-@pytest.mark.parametrize("source", ["task_settings", "effective_config", "legacy_sampling"])
+@pytest.mark.parametrize("source", ["task_settings", "effective_config"])
 @pytest.mark.parametrize("strategy", [None, "adaptive", SEARCH_STRATEGIES["adaptive"]])
 def test_run_reopen_restores_recorded_strategy_and_missing_old_field_is_stable(tmp_path, source, strategy):
     options = {"conformers": 1}
@@ -69,7 +60,7 @@ def test_run_reopen_restores_recorded_strategy_and_missing_old_field_is_stable(t
         options["search_strategy"] = strategy
     metadata = {}
     if source == "task_settings":
-        atomic_json(tmp_path / "task_settings.json", {"settings": {"adsorbate": "smiles:O", **options}})
+        atomic_json(tmp_path / "task_settings.json", {"schema_version": "adsorption-task-settings-2", "settings": {"adsorbate": "smiles:O", **options}})
     elif source == "effective_config":
         metadata = {"effective_config": {"adsorbate": "smiles:O", "options": options}}
     else:
@@ -81,12 +72,12 @@ def test_run_reopen_restores_recorded_strategy_and_missing_old_field_is_stable(t
 
 def test_old_settings_file_and_trial_restore_explicit_stable_strategy(tmp_path, monkeypatch):
     path = tmp_path / "settings.json"
-    atomic_json(path, {"settings": {"conformers": 1}})
+    atomic_json(path, {"schema_version": "adsorption-settings-3", "settings": {"conformers": 1}})
     monkeypatch.setattr(gui.filedialog, "askopenfilename", lambda **_: str(path))
     app = SimpleNamespace(root=None, _apply_settings=Mock(), status=Mock(), result=False)
     gui.AdsorptionApp.load_settings(app)
     assert app._apply_settings.call_args.args[0]["search_strategy"] == "stratified"
-    atomic_json(tmp_path / "task_settings.json", {"settings": {"adsorbate": "smiles:O"},
+    atomic_json(tmp_path / "task_settings.json", {"schema_version": "adsorption-task-settings-2", "settings": {"adsorbate": "smiles:O"},
                                                  "trial_full_settings": {"conformers": 12}})
     app = SimpleNamespace(_append_log=Mock())
     gui.AdsorptionApp._load_run_settings(app, {"output": str(tmp_path)}, {})
@@ -138,8 +129,8 @@ def test_native_experiment_controls_restore_full_configuration_and_old_settings_
     assert app.values["novelty_archive"].get() == gui.NOVELTY_ARCHIVES["stratified"]
     assert str(app._experiment_widgets["local_search_policy"].cget("state")) == "readonly"
     new_path, old_path = tmp_path / "new.json", tmp_path / "old.json"
-    atomic_json(new_path, {"settings": app._settings_snapshot()})
-    atomic_json(old_path, {"settings": {"conformers": 1, "search_strategy": "stratified"}})
+    atomic_json(new_path, {"schema_version": "adsorption-settings-3", "settings": app._settings_snapshot()})
+    atomic_json(old_path, {"schema_version": "adsorption-settings-3", "settings": {"conformers": 1, "search_strategy": "stratified"}})
     monkeypatch.setattr(gui.filedialog, "askopenfilename", lambda **_: str(old_path))
     app.load_settings()
     assert app.collect_config()["options"]["novelty_policy"] == "retention"
@@ -150,12 +141,12 @@ def test_native_experiment_controls_restore_full_configuration_and_old_settings_
     assert app.collect_config()["options"]["local_search_policy"] == "multiscale"
 
 
-@pytest.mark.parametrize("source", ["task_settings", "effective_config", "legacy_sampling"])
+@pytest.mark.parametrize("source", ["task_settings", "effective_config"])
 def test_experiment_history_restores_all_options_without_promoting_old_tasks(tmp_path, source):
     options = {"search_strategy": "adaptive", "novelty_policy": "structural", "novelty_archive": "stratified",
                "local_refinement": True, "local_search_policy": "multiscale", "local_max_depth": 2}
     if source == "task_settings":
-        atomic_json(tmp_path / "task_settings.json", {"settings": {"options": options}})
+        atomic_json(tmp_path / "task_settings.json", {"schema_version": "adsorption-task-settings-2", "settings": {"options": options}})
         metadata = {}
     elif source == "effective_config":
         metadata = {"effective_config": {"options": options}}

@@ -17,7 +17,8 @@ import numpy as np
 from rdkit import Chem
 from scipy.optimize import linear_sum_assignment
 
-from adsorption_support.geometry import SurfaceDeduplicator
+from adsorption_support.geometry import (SurfaceDeduplicator, EXACT_SUBSTRATE_TOLERANCE,
+                                         APPROXIMATE_SUBSTRATE_TOLERANCE)
 
 
 def graph_permutations(molecule, limit=4096):
@@ -40,7 +41,7 @@ class ContactEquivalence:
         species = [site.specie.symbol for site in molecule]
         self.base = SurfaceDeduplicator(
             slab, species, tolerance=tolerance,
-            slab_tolerance=(tolerance if approximate else min(tolerance, 1e-5))
+            slab_tolerance=(APPROXIMATE_SUBSTRATE_TOLERANCE if approximate else EXACT_SUBSTRATE_TOLERANCE)
                            if slab_tolerance is None else slab_tolerance,
             substrate_symmetry=substrate_symmetry)
         self.tolerance = tolerance

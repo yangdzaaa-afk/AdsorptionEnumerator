@@ -43,7 +43,7 @@ def test_research_goal_controls_restore_search_preferences_and_replay_cli(ui_roo
     load_button.invoke()
     assert app.values["research_goal"].get() == "training_data"
     old = tmp_path / "old.json"
-    atomic_json(old, {"settings": {"backend_enabled": False}})
+    atomic_json(old, {"schema_version": "adsorption-settings-3", "settings": {"backend_enabled": False}})
     monkeypatch.setattr(gui.filedialog, "askopenfilename", lambda **kwargs: str(old))
     app.load_settings()
     assert app.values["research_goal"].get() == "structure_search"
@@ -56,7 +56,7 @@ def test_research_goal_history_restores_goal_and_old_task_does_not_inherit_train
     from adsorption_support.task_store import atomic_json
     config = {"backend": {"research_goal": "training_data"}}
     if source == "task_settings":
-        atomic_json(tmp_path / "task_settings.json", {"settings": config})
+        atomic_json(tmp_path / "task_settings.json", {"schema_version": "adsorption-task-settings-2", "settings": config})
         metadata = {}
     else:
         metadata = {"effective_config": config}
@@ -64,7 +64,7 @@ def test_research_goal_history_restores_goal_and_old_task_does_not_inherit_train
     restored = gui.AdsorptionApp._load_run_settings(app, {"output": str(tmp_path)}, metadata)
     assert restored["research_goal"] == "training_data"
     if source == "task_settings":
-        atomic_json(tmp_path / "task_settings.json", {"settings": {"adsorbate": "smiles:O"}})
+        atomic_json(tmp_path / "task_settings.json", {"schema_version": "adsorption-task-settings-2", "settings": {"adsorbate": "smiles:O"}})
         metadata = {}
     else:
         metadata = {"effective_config": {"adsorbate": "smiles:O"}}

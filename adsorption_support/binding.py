@@ -321,7 +321,7 @@ def _prior(conformer, index, atom, site, mode, options, scale, *, weak=False, in
     surface = surface_atoms[atom["index"]] if atom["index"] < len(surface_atoms) else {}
     return distance_prior(conformer[index].specie.symbol, atom, site, scale, weak=weak,
         interaction=interaction or mode.get("interaction_type", "chemical"),
-        policy=_option(options, "distance_policy", "legacy"), molecular=molecular, surface=surface)
+        policy=_option(options, "distance_policy", "auto"), molecular=molecular, surface=surface)
 
 
 def _contact(molecule_index, atom, distance, kind, contact_class="chemical", interval=None, prior=None):
@@ -462,25 +462,30 @@ def _single_poses(conformer, site, mode, options, normal):
         orientations = ((orient_coordinates(conformer, anchor, frame, *angles), angles, None)
                         for angles in _angles(options, linear=linear, atom=len(conformer) == 1,
                                               phase=_option(options, "orientation_phase", 0)))
+    # The anchor target depends on the site and distance scale, not the
+    # orientation. Resolve it once per opened site generator.
+    targets = []
+    for scale in _option(options, "distance_scales", (0.85, 1.0, 1.15)):
+        priors = [_prior(conformer, anchor, atom, site, mode, options, scale) for atom in atoms]
+        distances = [prior["target_distance"] for prior in priors]
+        target, residual = solve_contact_position(
+            [atom["coordinate"] for atom in atoms], distances, normal,
+            np.mean([atom["coordinate"] for atom in atoms], axis=0)
+            if interaction == "hydrogen_bond" and not off_symmetry else site["coordinate"],
+            lateral_limit=0 if off_symmetry else None,
+        )
+        kind = "single_center" if len(atoms) == 1 else "one_anchor_many_centers"
+        contacts = [_contact(anchor, atom, d, kind,
+                             contact_class="weak" if interaction == "weak_atomic_contact" else interaction,
+                             interval=prior["interval"], prior=prior)
+                    for atom, d, prior in zip(atoms, distances, priors, strict=True)]
+        if interaction == "hydrogen_bond":
+            for contact in contacts:
+                contact["donor_index"] = int(mode["donor_index"])
+        targets.append((scale, target, residual, kind, contacts))
     for relative, angles, orientation_metadata in orientations:
-        for scale in _option(options, "distance_scales", (0.85, 1.0, 1.15)):
-            priors = [_prior(conformer, anchor, atom, site, mode, options, scale) for atom in atoms]
-            distances = [prior["target_distance"] for prior in priors]
-            target, residual = solve_contact_position(
-                [atom["coordinate"] for atom in atoms], distances, normal,
-                np.mean([atom["coordinate"] for atom in atoms], axis=0)
-                if interaction == "hydrogen_bond" and not off_symmetry else site["coordinate"],
-                lateral_limit=0 if off_symmetry else None,
-            )
-            kind = "single_center" if len(atoms) == 1 else "one_anchor_many_centers"
-            contacts = [_contact(anchor, atom, d, kind,
-                                 contact_class="weak" if interaction == "weak_atomic_contact" else interaction,
-                                 interval=prior["interval"], prior=prior)
-                        for atom, d, prior in zip(atoms, distances, priors, strict=True)]
-            if interaction == "hydrogen_bond":
-                for contact in contacts:
-                    contact["donor_index"] = int(mode["donor_index"])
-            pose = _result(relative + target, site, {**mode, "contact_pattern": kind}, contacts,
+        for scale, target, residual, kind, contacts in targets:
+            pose = _result(relative + target, site, {**mode, "contact_pattern": kind}, deepcopy(contacts),
                            normal, scale, angles,
                            ["contact_prior_residual"] if residual > 0.05 else [], residual)
             if orientation_metadata is not None:
@@ -656,11 +661,7 @@ def _pair_poses(conformer, site, mode, options, normal, surface_atoms, tree, per
     if _option(options, "joint_torsions", False):
         from .flexible import anchor_span_bound
         span = anchor_span_bound(conformer.cart_coords, _graph(conformer), *anchors)
-    scale = max(_option(options, "distance_scales", (0.85, 1, 1.15)))
-    surface_radius = periodic.largest_radius(site) if periodic is not None else max(_radius(atom["element"]) for atom in surface_atoms)
-    maximum_contact = scale * (max(_radius(conformer[i].specie.symbol) for i in anchors) + surface_radius)
-    if _option(options, "distance_policy", "legacy") == "auto":
-        maximum_contact = _maximum_contact_distance(conformer, anchors, site, mode, options, surface_atoms, periodic)
+    maximum_contact = _maximum_contact_distance(conformer, anchors, site, mode, options, surface_atoms, periodic)
     patterns = []
     seen = set()
     requested = mode.get("requested_contact_pattern")
@@ -788,7 +789,7 @@ def _face_poses(conformer, site, mode, options, normal, rng, surface_atoms=None,
     atoms = site.get("surface_atoms", [])
     if not atoms:
         return
-    auto_free = is_free and _option(options, "distance_policy", "legacy") == "auto"
+    auto_free = is_free
     actual_surface = surface_atoms if surface_atoms is not None else atoms
     clearance_radius = 0.
     if auto_free:
@@ -874,7 +875,7 @@ def _face_poses(conformer, site, mode, options, normal, rng, surface_atoms=None,
                 placed = oriented + np.asarray(site["coordinate"]) + height * normal
                 pose = _result(placed, site, placed_mode, [], normal, scale,
                                flags=["unanchored_weak_contact_prior"])
-                pose["distance_plan"] = {"policy": _option(options, "distance_policy", "legacy"),
+                pose["distance_plan"] = {"policy": _option(options, "distance_policy", "auto"),
                                          "limiting_clearance": limiting,
                                          "pairs_checked": pairs_checked,
                                          "scope": "periodic_exposed_neighborhood" if auto_free and periodic is not None
@@ -934,11 +935,7 @@ def _triple_poses(conformer, site, mode, options, normal, periodic=None):
         for i, j in combinations(range(3), 2):
             pair_bounds[i, j] = pair_bounds[j, i] = anchor_span_bound(conformer.cart_coords, graph, anchors[i], anchors[j])
         span = float(pair_bounds.max())
-    maximum_scale = max(_option(options, "distance_scales", (.85, 1., 1.15)))
-    largest_surface_radius = periodic.largest_radius(site) if periodic is not None else max(_radius(a["element"]) for a in atoms)
-    reach = span + 2 * maximum_scale * (max(_radius(conformer[i].specie.symbol) for i in anchors) + largest_surface_radius)
-    if _option(options, "distance_policy", "legacy") == "auto":
-        reach = span + 2 * _maximum_contact_distance(conformer, anchors, site, mode, options, atoms, periodic)
+    reach = span + 2 * _maximum_contact_distance(conformer, anchors, site, mode, options, atoms, periodic)
     pattern = mode.get("requested_contact_pattern")
     def assignments():
         for first in atoms:

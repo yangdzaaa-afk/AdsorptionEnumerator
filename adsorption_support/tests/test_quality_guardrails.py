@@ -17,15 +17,14 @@ from adsorption_support.surface_input import inspect_surface
 from adsorption_support.tests.test_conformers import from_smiles
 
 
-@pytest.mark.parametrize("policy", ["legacy", "auto_ensemble", "reference_ensemble", "resample", "reference_only"])
+@pytest.mark.parametrize("policy", ["auto_ensemble", "reference_ensemble", "resample", "reference_only"])
 @pytest.mark.parametrize("smiles", ["[NH4+]", "[CH2]CCC", "[C-]#[O+]"])
 def test_every_conformer_policy_blocks_unqualified_force_fields(policy, smiles, monkeypatch):
     molecule = from_smiles(smiles)
     def forbidden(*args, **kwargs):
         pytest.fail("An electronically unqualified force field must not be optimized")
     monkeypatch.setattr("adsorption_support.conformers._optimize", forbidden)
-    output, metadata = build_conformers(molecule, smiles, count=4, reference_policy=policy,
-                                       preserve_reference=False)
+    output, metadata = build_conformers(molecule, smiles, count=4, reference_policy=policy)
     assert output and not metadata["force_field_qualification"]["electronic_eligible"]
     assert all(m.properties.get("energy_kcal_mol") is None for m in output)
     if policy in {"reference_ensemble", "reference_only", "auto_ensemble"}:
@@ -47,7 +46,7 @@ def test_nonconverged_low_energy_cannot_replace_converged_rmsd_representative(mo
                 "optimization_status": "not_converged" if cid == 0 else "converged"}
     monkeypatch.setattr("adsorption_support.conformers._optimize", outcome)
     output, metadata = build_conformers(from_smiles("CCCC"), "CCCC", count=2,
-        rmsd_threshold=100., preserve_reference=False, reference_policy="resample")
+        rmsd_threshold=100., reference_policy="resample")
     assert len(output) == 1 and output[0].properties["conformer_id"] == 1
     records = {r["conformer_id"]: r for r in metadata["conformers"]}
     assert not records[0]["energy_comparable"]

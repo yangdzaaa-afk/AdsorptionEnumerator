@@ -9,6 +9,7 @@ from __future__ import annotations
 import csv
 from collections import Counter
 from copy import deepcopy
+from dataclasses import asdict
 import hashlib
 import importlib.util
 import json
@@ -32,7 +33,8 @@ from .result_selection import (
     export_selected, load_browser_state, load_run, safe_candidate_path,
     save_browser_state, export_preview,
 )
-from .task_store import TaskStore, atomic_json, cli_command, compare_settings
+from .task_store import (TaskStore, atomic_json, cli_command, compare_settings,
+                         SETTINGS_VERSION, TASK_SETTINGS_VERSION)
 from .result_catalog import VIEWS, CATEGORIES, in_category, decoded, screening_summary, view_rows
 from .workflow import screening_plan_text, workflow_text
 from .contact_distances import POLICIES as DISTANCE_POLICIES, prior_text, resolve_distance_policy
@@ -50,62 +52,13 @@ def make_embedded_preview(parent, **callbacks):
 
 
 DEFAULTS = {
-    "poscar": "POSCAR",
-    "adsorbate": "CO2",
-    "output": "adsorption_results",
-    "height": 2.0,
-    "site_types": ("ontop", "bridge", "hollow"),
-    "repeat": (1, 1, 1),
-    "offline": True,
-    "seed": 61453,
-    "optimize": True,
-    "make_plot": True,
-    "conformers": 12,
-    "conformer_rmsd": 0.25,
-    "energy_window": 20.0,
-    "anchors": "heavy",
-    "azimuths": (0, 90, 180, 270),
-    "tilts": (0, 45, 90, 135, 180),
-    "rolls": (0, 90, 180, 270),
-    "heights": None,
-    "dedup_tol": 0.002,
-    "similarity_tol": 0.0,
-    "collision_scale": 0.65,
-    "max_candidates": 200000,
-    "site_symmetry": False,
-    "pipeline": "periodic_contact_v3",
-    "search_strategy": "stratified",
-    "novelty_policy": "retention", "novelty_archive": "bounded", "local_refinement": False,
-    "local_search_policy": "fixed", "local_max_depth": 3,
-    "distance_scales": (0.85, 1.0, 1.15),
-    "distance_policy": "auto",
-    "free_orientations": 4,
-    "off_symmetry": 2,
-    "max_denticity": 2,
-    "budget_per_stratum": 24,
-    "reference_geometry": True,
-    "energy_prune": False,
-    "surface_side": "top",
-    "geometry_mode": "slab",
-    "molecular_charge": None,
-    "molecular_multiplicity": None,
-    "surface_region_indices": (),
-    "surface_region_rule": "any",
-    "binding_kinds": ("single", "chelate_same_center", "cross_center", "pi", "ring", "free"),
-    "required_anchor_indices": (),
-    "chemistry_policy": "chon",
-    "conformer_policy": "legacy", "terminal_hydrogen_rotations": 0, "chemical_exploration_fraction": 0.,
-    "constrained_internal_samples": 0, "joint_torsions": False, "experimental_multidentate": False,
-    "torsion_max_evaluations": 80,
-    "task_name": "",
-    "site_catalog": None,
-    "selected_site_ids": (),
-    "site_selection_mode": "reference",
-    "site_combinations": "[]",
-    "site_sampling_policy": "all",
+    "poscar": "POSCAR", "adsorbate": "CO2", "output": "adsorption_results",
+    "site_types": ("ontop", "bridge", "hollow"), "repeat": (1, 1, 1),
+    "offline": True, "seed": 61453, "optimize": True, "make_plot": True,
+    "task_name": "", **asdict(SamplingOptions()),
 }
 
-PIPELINES = {"periodic_contact_v3": "周期接触与分层采样 v3", "legacy_grid_v2": "固定高度与角度网格 v2"}
+PIPELINES = {"periodic_contact_v3": "周期接触与分层采样 v3"}
 SURFACE_SIDES = {"top": "上表面", "bottom": "下表面", "both": "双面"}
 GEOMETRY_MODES = {"slab": "自动检查真空表面", "manual": "手动指定表面模式（记录判断依据）"}
 CHEMISTRY_POLICIES = {"chon": "CHON 完整分子化学分析", "geometry": "保留全部几何假设"}
@@ -154,7 +107,7 @@ def generation_summary(config, *, identity=None, counts=None):
         f"表面：{Path(str(config.get('poscar', ''))).name}；{side}；扩胞 {_display(config.get('repeat'))}",
         f"分子：{formula}；区域：{region_text}（{rule}）",
         f"结合方式：{bindings or '未记录'}；允许锚点：{options.get('anchors', 'heavy')}；必须同时结合：{_display(options.get('required_anchor_indices')) or '未指定'}",
-        f"目标原子对接触距离：{DISTANCE_POLICIES.get(options.get('distance_policy', 'legacy'))} × {_display(scales)}，共 {len(scales)} 层；这是原子间距离，非法向高度。",
+        f"目标原子对接触距离：{DISTANCE_POLICIES.get(options.get('distance_policy', 'auto'))} × {_display(scales)}，共 {len(scales)} 层；这是原子间距离，非法向高度。",
         f"内部构象请求 {options.get('conformers', '未记录')} 个；每分层起点上限 {options.get('budget_per_stratum', '未记录')}；总起点预算上限 {options.get('max_candidates', '未记录')}。",
         "起点预算限制尝试数量；碰撞筛选和去重后保留的文件数会更少，不能预先保证。",
         f"输出根目录：{config.get('output', '')}（正式运行另建独立子目录）",
@@ -163,8 +116,6 @@ def generation_summary(config, *, identity=None, counts=None):
         lines.insert(4, f"预检：全表面几何位点 {counts.get('sites', '未计算')} 个；内部构象 {counts.get('conformers', '未计算')} 个。选区按实际接触中心在配对阶段筛选。")
     else:
         lines.insert(4, "位点数与去重后的内部构象数：正在后台预检。")
-    if options.get("pipeline") == "legacy_grid_v2":
-        lines.append("当前为固定高度兼容算法；接触分层与试跑摘要仅适用于新版周期算法，请核对实际生效的旧版参数。")
     lines.append("实际启用流程：" + workflow_text(config))
     lines.append(screening_plan_text(config))
     return "\n".join(lines)
@@ -230,6 +181,11 @@ def _similarity_tolerance(value) -> float:
 
 def parse_settings(values: dict) -> dict:
     """校验普通字典，返回可直接传给 generate 的关键字参数。"""
+    from .workflow_controls import validate_snapshot_keys
+    try:
+        validate_snapshot_keys(values)
+    except ValueError as error:
+        raise InputError("settings", str(error)) from error
     config = {}
     for field, label in (("poscar", "POSCAR 文件"), ("adsorbate", "分子输入"), ("output", "输出目录")):
         text = str(values.get(field, "")).strip()
@@ -251,7 +207,6 @@ def parse_settings(values: dict) -> dict:
             raise InputError(field, f"{label}应{operator} {minimum}。")
         return result
 
-    config["height"] = scalar("height", "默认吸附高度", minimum=0, strict=True)
     config["seed"] = scalar("seed", "随机种子", integer=True, minimum=0)
     if config["seed"] > 2147483647:
         raise InputError("seed", "随机种子应不大于 2147483647。")
@@ -279,7 +234,6 @@ def parse_settings(values: dict) -> dict:
         "similarity_tol": _similarity_tolerance(values.get("similarity_tol", DEFAULTS["similarity_tol"])),
         "collision_scale": scalar("collision_scale", "碰撞半径系数", minimum=0, strict=True),
         "max_candidates": scalar("max_candidates", "最大候选数", integer=True, minimum=1),
-        "site_symmetry": bool(values.get("site_symmetry", False)),
     }
     for field, choices, label in (("pipeline", PIPELINES, "生成算法"), ("surface_side", SURFACE_SIDES, "吸附面"),
                                   ("search_strategy", SEARCH_STRATEGIES, "采样策略"),
@@ -314,7 +268,7 @@ def parse_settings(values: dict) -> dict:
     experimental = bool(values.get("experimental_multidentate", False))
     if options["max_denticity"] > (3 if experimental else 2):
         raise InputError("max_denticity", "最大结合齿数支持 1、2；三齿需要启用实验多齿映射。")
-    for field in ("reference_geometry", "energy_prune"):
+    for field in ("energy_prune",):
         options[field] = bool(values.get(field, DEFAULTS[field]))
     for field, label in (("molecular_charge", "分子净电荷"), ("molecular_multiplicity", "自旋多重度")):
         value = values.get(field)
@@ -358,8 +312,6 @@ def parse_settings(values: dict) -> dict:
         if field == "tilts" and any(angle < 0 or angle > 180 for angle in angles):
             raise InputError(field, "倾斜角必须在 0 到 180° 之间。")
         options[field] = angles
-    heights = str(values.get("heights", "") or "").strip()
-    options["heights"] = _numbers(heights, "heights", "高度列表", positive=True) if heights else None
     config["options"] = options
     options["workflow_preset"] = values.get("workflow_preset") or None
     options["site_catalog"] = str(values.get("site_catalog") or "").strip() or None
@@ -373,7 +325,7 @@ def parse_settings(values: dict) -> dict:
     options["experimental_multidentate"] = experimental
     options["torsion_max_evaluations"] = int(values.get("torsion_max_evaluations", 80))
     options["training_perturbations"] = bool(values.get("training_perturbations", False))
-    options["conformer_policy"] = {title: key for key, title in CONFORMER_POLICIES.items()}.get(values.get("conformer_policy", "legacy"), values.get("conformer_policy", "legacy"))
+    options["conformer_policy"] = {title: key for key, title in CONFORMER_POLICIES.items()}.get(values.get("conformer_policy", DEFAULTS["conformer_policy"]), values.get("conformer_policy", DEFAULTS["conformer_policy"]))
     options["terminal_hydrogen_rotations"] = int(values.get("terminal_hydrogen_rotations", 0))
     options["chemical_exploration_fraction"] = float(values.get("chemical_exploration_fraction", 0.))
     options["constrained_internal_samples"] = int(values.get("constrained_internal_samples", 0))
@@ -529,22 +481,20 @@ class AdsorptionApp:
         settings.update(supplied.get("options") or {})
         prior_settings = supplied or history.get("defaults", {})
         if prior_settings:
-            settings["distance_policy"] = resolve_distance_policy(prior_settings, historical=not supplied)
+            settings["distance_policy"] = resolve_distance_policy(prior_settings)
             settings["search_strategy"] = resolve_search_strategy(prior_settings)
         from .workflow_controls import fields
-        from .workflow import recommended_backend
-        new_default = defaults is None and not history.get("defaults")
         backend = settings.get("backend")
+        if defaults is None and backend is None and os.environ.get("ADSORPTION_BACKEND_CONFIG"):
+            from .backend_config import load_backend_config
+            backend = load_backend_config(os.environ["ADSORPTION_BACKEND_CONFIG"]).as_dict()
         if backend is None and settings.get("backend_json"):
             try:
                 backend = json.loads(settings["backend_json"])
             except (TypeError, ValueError):
                 pass  # Existing validation reports malformed saved JSON.
-        workflow_fields = fields(backend or (recommended_backend() if new_default else None), enabled=new_default or backend is not None)
+        workflow_fields = fields(backend, enabled=backend is not None)
         settings = {**workflow_fields, **settings}
-        if new_default:
-            from .desktop_settings import recommended_values
-            settings = recommended_values(settings)
         self._configuration_origin = ("恢复上次保存配置" if defaults is None and history.get("defaults")
                                       else "传入/复用配置" if defaults is not None else "当前推荐配置")
         self.effective_settings = tk.StringVar(root, value="")
@@ -629,7 +579,6 @@ class AdsorptionApp:
         self._entries = {}
         self._editable = []
         self._readonly = []
-        self._legacy_widgets = []
         self._contact_widgets = []
         self._energy_widgets = []
         self.mode_filter = tk.StringVar(root, value="全部")
@@ -896,10 +845,6 @@ class AdsorptionApp:
         self._entry(pruning, 1, "similarity_tol", "近似归组容差 / Å", "0：关闭。v3 仅标注近似代表、保留全部构型；精简已有结果会另存代表副本。", width=12)
         self._entry(pruning, 3, "collision_scale", "碰撞半径系数", width=12)
         self._entry(pruning, 4, "max_candidates", "最大候选数", width=12)
-        symmetry = ttk.Checkbutton(pruning, text="旧版先按表面对称性减少位点", variable=self.values["site_symmetry"])
-        symmetry.grid(row=5, column=0, columnspan=2, sticky="w", pady=8)
-        self._editable.append(symmetry)
-        self._legacy_widgets.append(symmetry)
         pruning_hint = ttk.Label(pruning, text="默认遍历晶胞内位点，再对完整吸附结构去重。", wraplength=360)
         pruning_hint.grid(row=6, column=0, columnspan=2, sticky="ew", pady=(4, 0))
         _wrap(pruning_hint, minimum=160)
@@ -917,7 +862,6 @@ class AdsorptionApp:
         self._entry(orientation, 2, "azimuths", "方位角 / °", "多个角度用逗号分隔，围绕表面法向旋转。")
         self._entry(orientation, 4, "tilts", "倾斜角 / °", "枚举分子相对表面的倾斜方向。")
         self._entry(orientation, 6, "rolls", "自转角 / °", "枚举分子自身方向，配合方位角和倾斜角。")
-        self._legacy_widgets.append(self._entry(orientation, 8, "heights", "旧版高度列表 / Å", "仅 v2 使用；留空沿用基础设置中的旧版高度。"))
         self._entry(orientation, 10, "required_anchor_indices", "必须同时结合的原子", "例如 1,3：只生成这一组双齿；留空时按允许锚点和所选结合方式采样。")
         modes = ttk.LabelFrame(frame, text="实际参与生成的结合方式", padding=10)
         modes.grid(row=3, column=0, columnspan=2, sticky="ew", pady=(10, 0))
@@ -937,7 +881,7 @@ class AdsorptionApp:
         periodic = self.values["pipeline"].get() in {"periodic_contact_v3", PIPELINES["periodic_contact_v3"]}
         for widget in self._editable:
             state = "readonly" if widget in self._readonly else "normal"
-            if self.running or self._closing or (periodic and widget in self._legacy_widgets) or (not periodic and widget in self._contact_widgets) or (not self.values["energy_prune"].get() and widget in self._energy_widgets):
+            if self.running or self._closing or (not self.values["energy_prune"].get() and widget in self._energy_widgets):
                 state = "disabled"
             widget.configure(state=state)
         if hasattr(self, "_experiment_widgets"):
@@ -1437,8 +1381,6 @@ class AdsorptionApp:
         else:
             molecule, source = None, {}
         self.summary_text.set(generation_summary(config, identity=identity))
-        if config["options"].get("pipeline") == "legacy_grid_v2":
-            return
         current_worker = getattr(self, "_summary_worker", None)
         if current_worker is not None and current_worker.is_alive():
             self.summary_text.set(self.summary_text.get() + "\n上一次摘要预检尚未结束，请稍后重新查看。")
@@ -1450,7 +1392,8 @@ class AdsorptionApp:
         def work():
             try:
                 from .surface_input import inspect_surface, read_surface_structure
-                from .sites import enumerate_periodic_sites
+                from .site_backends import enumerate_joint_sites
+                from .backend_config import BackendOptions
                 from .conformers import build_conformers
                 slab = read_surface_structure(config["poscar"])
                 inspect_surface(slab, mode=config["options"]["geometry_mode"])
@@ -1458,21 +1401,22 @@ class AdsorptionApp:
                 keywords = dict(side=config["options"]["surface_side"],
                                 off_symmetry=config["options"]["off_symmetry"], seed=config["seed"],
                                 cancel_event=cancellation)
-                if config.get("backend") is not None:
-                    from .site_backends import enumerate_joint_sites
-                    backend = config["backend"]
-                    sites, _diagnostics = enumerate_joint_sites(slab, config["site_types"],
-                        backends=backend["site_backends"], catkit_python=backend.get("catkit_python"),
-                        catkit_path=backend.get("catkit_path"), max_image_extent=backend.get("max_image_extent", 4), **keywords)
+                backend = BackendOptions.from_dict(config.get("backend"))
+                if options_path := config["options"].get("site_catalog"):
+                    from .site_catalog import load_catalog
+                    sites, _diagnostics = load_catalog(options_path, slab, site_types=config["site_types"],
+                        side=keywords["side"], off_symmetry=keywords["off_symmetry"], seed=keywords["seed"])
                 else:
-                    sites = enumerate_periodic_sites(slab, config["site_types"], **keywords)
+                    sites, _diagnostics = enumerate_joint_sites(slab, config["site_types"],
+                        backends=backend.site_backends, catkit_python=backend.catkit_python,
+                        catkit_path=backend.catkit_path, max_image_extent=backend.max_image_extent, **keywords)
                 count = "尚未解析分子"
                 options = config["options"]
                 if molecule is not None and (options["conformers"] <= 32 or options["conformer_policy"] == "auto_ensemble") and not cancellation.is_set():
                     conformers, _info = build_conformers(
                         molecule, source.get("smiles"), count=options["conformers"], seed=config["seed"],
                         optimize=config["optimize"], rmsd_threshold=options["conformer_rmsd"],
-                        energy_window=options["energy_window"], preserve_reference=options["reference_geometry"],
+                        energy_window=options["energy_window"],
                         reference_policy=options["conformer_policy"],
                         prune_energy=options["energy_prune"],
                     )
@@ -1581,13 +1525,14 @@ class AdsorptionApp:
                 self._cancel_browser_save()
                 self._run_selection_task("open", lambda: load_run(output))
 
+            def generate_queued(*, log=None, progress=None, cancel_event=None, **config):
+                return self.generate_callback(**parse_settings(config), log=log, progress=progress,
+                                              cancel_event=cancel_event)
+
             panel = open_queue_panel(
                 self.root,
                 self._settings_snapshot(),
-                lambda **config: self.generate_callback(
-                    **parse_settings(config),
-                    **{key: config[key] for key in ("log", "progress", "cancel_event") if key in config},
-                ),
+                generate_queued,
                 on_open_result=open_result_directory,
             )
             self._queue_panels.append(panel)
@@ -1891,7 +1836,7 @@ class AdsorptionApp:
         path = filedialog.asksaveasfilename(parent=self.root, title="保存可复用设置", defaultextension=".json", filetypes=(("JSON", "*.json"),))
         if path:
             try:
-                atomic_json(path, {"schema_version": "adsorption-settings-2", "settings": self._settings_snapshot()})
+                atomic_json(path, {"schema_version": SETTINGS_VERSION, "settings": self._settings_snapshot()})
                 self.status.set(f"设置已保存：{path}")
             except (OSError, ValueError, TypeError) as error:
                 self.status.set(f"设置保存失败：{error}")
@@ -1902,11 +1847,14 @@ class AdsorptionApp:
         if path:
             try:
                 value = json.loads(Path(path).read_text(encoding="utf-8"))
-                loaded = value.get("settings", value)
-                from .workflow_controls import restored_goal, restored_production
-                self._apply_settings({**loaded, "distance_policy": resolve_distance_policy(loaded, historical=True),
-                                      "search_strategy": resolve_search_strategy(loaded), "research_goal": restored_goal(loaded),
-                                      **_experiment_settings(loaded), **restored_production(loaded)})
+                if value.get("schema_version") != SETTINGS_VERSION or not isinstance(value.get("settings"), dict):
+                    raise ValueError("设置文件不是当前格式，不执行旧版本迁移。")
+                loaded = value["settings"]
+                from .workflow_controls import snapshot_goal, snapshot_production, validate_snapshot_keys
+                validate_snapshot_keys(loaded)
+                self._apply_settings({**loaded, "distance_policy": resolve_distance_policy(loaded),
+                                      "search_strategy": resolve_search_strategy(loaded), "research_goal": snapshot_goal(loaded),
+                                      **_experiment_settings(loaded), **snapshot_production(loaded)})
                 self.status.set(f"已载入设置：{Path(path).name}；当前结果仍属于上一轮，可比较改动后重新生成。" if self.result
                                 else f"已载入设置：{Path(path).name}；请核对基底与分子身份。")
             except (OSError, ValueError, AttributeError, TypeError) as error:
@@ -2155,7 +2103,7 @@ class AdsorptionApp:
                 from pymatgen.io.vasp.inputs import Poscar
                 from .conformers import build_conformers
                 conformers, info = build_conformers(molecule, source.get("smiles"), count=1,
-                                                     optimize=False, preserve_reference=True)
+                                                     optimize=False, reference_policy="reference_only")
                 reference = conformers[0]
                 coords = reference.cart_coords
                 lengths = np.ptp(coords, axis=0) + 12
@@ -2852,7 +2800,7 @@ class AdsorptionApp:
             self._settings_baseline = dict(self._run_settings_snapshot)
             try:
                 atomic_json(Path(result["output"]) / "task_settings.json", {
-                    "schema_version": "adsorption-task-settings-1",
+                    "schema_version": TASK_SETTINGS_VERSION,
                     "settings": self._run_settings_snapshot,
                     "effective_config": getattr(self, "_submitted_config", {}),
                     "trial_full_settings": getattr(self, "_trial_full_settings", None),
@@ -2887,7 +2835,7 @@ class AdsorptionApp:
             self.embedded_preview.restore_state(state["preview_state"])
         self._current_index = None
         saved_view = state.get("result_view", result.get("default_view", "all"))
-        self.result_view.set(VIEWS.get(saved_view, saved_view if saved_view in VIEWS.values() else "全部结构"))
+        self.result_view.set(VIEWS.get(saved_view, VIEWS["all"]))
         self.round_combo.configure(values=("所有轮次", *(r["id"] for r in result.get("refinement_runs", []))))
         self.refinement_filter.set(state.get("refinement_filter") or "所有轮次")
         rounds = result.get("refinement_runs", [])
@@ -2968,10 +2916,11 @@ class AdsorptionApp:
         if local.is_file():
             try:
                 value = json.loads(local.read_text(encoding="utf-8"))
-                if isinstance(value, dict) and isinstance(value.get("settings"), dict):
+                if (isinstance(value, dict) and value.get("schema_version") == TASK_SETTINGS_VERSION
+                        and isinstance(value.get("settings"), dict)):
                     recorded = value["settings"]
                     full = value.get("trial_full_settings")
-                    self._trial_full_settings = ({**full, **_experiment_settings(full), "distance_policy": resolve_distance_policy(full, historical=True),
+                    self._trial_full_settings = ({**full, **_experiment_settings(full), "distance_policy": resolve_distance_policy(full),
                                                   "search_strategy": resolve_search_strategy(full)}
                                                  if isinstance(full, dict) else None)
                 else:
@@ -2982,34 +2931,21 @@ class AdsorptionApp:
             effective = metadata.get("effective_config")
             if isinstance(effective, dict) and effective:
                 recorded = dict(effective)
-            else:
-                recorded = {key: metadata[key] for key in
-                            ("poscar", "repeat", "site_types", "seed") if key in metadata}
-                if metadata.get("input") is not None:
-                    recorded["adsorbate"] = metadata["input"]
-                if isinstance(metadata.get("sampling"), dict):
-                    recorded["options"] = metadata["sampling"]
-                if recorded:
-                    self._append_log("旧任务只恢复已记录的输入与采样参数；未记录的选项采用当前版本默认值。")
         if not recorded:
-            self._append_log("此旧任务未记录可复用设置；已有结构和浏览状态仍可查看。")
+            self._append_log("任务缺少当前 effective_config，无法恢复设置。")
             return None
         restored = {**DEFAULTS, **recorded}
-        from .workflow_controls import restored_goal
-        restored["research_goal"] = restored_goal(recorded)
-        from .workflow_controls import restored_production
-        restored.update(restored_production(recorded))
+        from .workflow_controls import snapshot_goal
+        restored["research_goal"] = snapshot_goal(recorded)
+        from .workflow_controls import snapshot_production
+        restored.update(snapshot_production(recorded))
         if "backend" not in recorded and "backend_enabled" not in recorded:
             restored["backend"] = None
         options = recorded.get("options")
         if isinstance(options, dict):
             restored.update(options)
-        restored["distance_policy"] = resolve_distance_policy(recorded, historical=True)
+        restored["distance_policy"] = resolve_distance_policy(recorded)
         restored["search_strategy"] = resolve_search_strategy(recorded)
-        if "chemistry_policy" not in recorded and not (isinstance(options, dict) and "chemistry_policy" in options):
-            # Older runs used the full geometric hypothesis space. Reopening
-            # them must not silently substitute the new scientific policy.
-            restored["chemistry_policy"] = "geometry"
         restored.pop("options", None)
         return restored
 
@@ -3419,12 +3355,8 @@ class AdsorptionApp:
     def _highlight_selected_atom(self, _event=None):
         """Highlight the POSCAR atom selected in the details combobox.
 
-        Older manifests do not contain an atom list, so this handler must be
-        deliberately forgiving: an empty selection, a legacy row, or a
-        malformed index simply clears/ignores the request instead of breaking
-        construction of the results page.  Values use the human readable
-        ``POSCAR #N`` form when available, but accepting any leading integer
-        keeps this compatible with manifests written by earlier versions.
+        Validate the current human-readable POSCAR atom selection before
+        passing an atom index and optional periodic image to the renderer.
         """
         if self._current_index is None or not self.result or not hasattr(self, "atom_combo"):
             return

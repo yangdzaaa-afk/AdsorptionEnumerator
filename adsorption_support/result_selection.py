@@ -203,7 +203,7 @@ def _personal_state_path(root):
 def load_browser_state(output) -> dict:
     """Load browsing preferences without changing the scientific run metadata."""
     root = _root(output)
-    default = {"schema_version": "adsorption-browser-state-1", "checked_files": [],
+    default = {"schema_version": "adsorption-browser-state-2", "checked_files": [],
                "current_file": None}
     path = root / "browse_state.json"
     personal = _personal_state_path(root)
@@ -221,7 +221,8 @@ def load_browser_state(output) -> dict:
             return default
     try:
         state = json.loads(path.read_text(encoding="utf-8"))
-        if not isinstance(state, dict) or not isinstance(state.get("checked_files", []), list):
+        if (not isinstance(state, dict) or state.get("schema_version") != "adsorption-browser-state-2"
+                or not isinstance(state.get("checked_files", []), list)):
             raise ValueError("浏览状态必须包含勾选文件列表。")
         checked = list(dict.fromkeys(
             value for item in state.get("checked_files", []) if (value := _portable_key(root, item)) is not None
@@ -245,6 +246,7 @@ def _table_value(value):
 def export_preview(output, selected_rows):
     """Read-only source audit and size/category preview; creates no directories."""
     from .result_catalog import in_category
+    from .contact_quality import fields as contact_quality
     root, rows, seen = _root(output), [], set()
     for row in selected_rows:
         path = safe_candidate_path(root, row.get("file", ""))
@@ -258,7 +260,7 @@ def export_preview(output, selected_rows):
             expected = row.get("source_file_sha256")
         if expected and digest != expected:
             raise ValueError(f"候选源结构散列已改变：{path.name}；请重新核对构型。")
-        rows.append({"candidate_id": row.get("candidate_id"), "source_file": path.relative_to(root).as_posix(),
+        rows.append({**contact_quality(row), "candidate_id": row.get("candidate_id"), "source_file": path.relative_to(root).as_posix(),
                      "source_sha256": digest, "previous_digest_verified": bool(expected), "bytes": len(data),
                      "structure_state": row.get("structure_state", "original"),
                      "research_goal": row.get("research_goal", "structure_search"),
@@ -335,7 +337,8 @@ def export_selected(output, selected_rows, destination, *, layout="flat") -> dic
                             "source_structure_id": record.get("structure_id"),
                             "source_sha256": source_digest,
                             "sha256": target_digest})
-            selections.append({"candidate_id": record.get("candidate_id"),
+            from .contact_quality import fields as contact_quality
+            selections.append({**contact_quality(record), "candidate_id": record.get("candidate_id"),
                                "research_goal": record.get("research_goal", "structure_search"),
                                "vasp_task": record.get("vasp_task", "geometry_optimization"),
                                "structure_id": record.get("structure_id"),

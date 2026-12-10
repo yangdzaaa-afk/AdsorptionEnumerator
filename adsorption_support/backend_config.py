@@ -15,7 +15,7 @@ TRAINING_OUTPUTS = {"all": "全部有效构型", "representative": "代表性选
 
 @dataclass
 class BackendOptions:
-    site_backends: tuple = ("native", "voronoi", "catkit")
+    site_backends: tuple = ("native", "pymatgen")
     catkit_python: str | None = None
     catkit_path: str | None = None
     max_image_extent: int = 4
@@ -28,7 +28,7 @@ class BackendOptions:
     models: tuple = ()
     relaxation: dict = field(default_factory=lambda: {"max_steps": 50, "fmax": .1, "maxstep": .1})
     postprocess: bool = True
-    model_mode: str = "relax"
+    model_mode: str = "screen_relax"
     research_goal: str = "structure_search"
     screening_strategy: str = "full_ml"
     model_evaluation_budget: int | None = None
@@ -52,8 +52,8 @@ class BackendOptions:
             raise ValueError("model_evaluation_budget 必须为非负整数或留空。")
         if not isinstance(result.research_goal, str) or result.research_goal not in RESEARCH_GOALS:
             raise ValueError("research_goal 必须为 structure_search 或 training_data。")
-        if result.model_mode not in {"single_point", "screen_relax", "relax"}:
-            raise ValueError("model_mode 必须为 single_point、screen_relax 或 relax。")
+        if result.model_mode not in {"single_point", "screen_relax", "direct_relax"}:
+            raise ValueError("model_mode 必须为 single_point、screen_relax 或 direct_relax。")
         defaults = cls().admission
         if not isinstance(result.admission, dict) or set(result.admission) - set(defaults):
             raise ValueError("未知的终点审核参数。")
@@ -94,7 +94,7 @@ class BackendOptions:
         if result.max_image_extent < 2:
             raise ValueError("max_image_extent 必须至少为 2。")
         flexible_output = result.research_goal == "training_data" and result.training_output in {"all", "custom"}
-        if not flexible_output and result.descriptor_budget < max(result.selection_budget, result.relaxation_budget if result.effective_model_mode in {"relax", "screen_relax"} else 1):
+        if not flexible_output and result.descriptor_budget < max(result.selection_budget, result.relaxation_budget if result.effective_model_mode in {"direct_relax", "screen_relax"} else 1):
             raise ValueError("descriptor_budget 不能小于选样或预弛豫预算。")
         if isinstance(result.adaptive_rounds, bool) or int(result.adaptive_rounds) != result.adaptive_rounds or not 0 <= result.adaptive_rounds <= 3:
             raise ValueError("adaptive_rounds 必须为 0–3 的整数。")
@@ -195,8 +195,6 @@ class BackendOptions:
         """The goal selects computation without overwriting the saved search preference."""
         if self.research_goal == "training_data" or self.screening_strategy == "geometry":
             return "single_point"
-        if self.model_mode == "relax" and self.screening_strategy == "geometry_ml":
-            return "screen_relax"
         return self.model_mode
 
     def validate_sampling(self, sampling):

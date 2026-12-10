@@ -6,12 +6,12 @@ from pymatgen.core import Lattice, Molecule, Structure
 from scipy.spatial.transform import Rotation
 
 from adsorption_support.geometry import (
-    GeometryFilter,
     SamplingOptions,
     SurfaceDeduplicator,
     orient_coordinates,
     surface_frame,
 )
+from adsorption_support.screening import ContactScreen
 
 
 @pytest.fixture
@@ -126,27 +126,21 @@ def test_directional_constraints_follow_lattice_axes_in_tilted_cell(slab):
 
 
 def test_collision_with_slab_across_periodic_boundary(slab):
-    screen = GeometryFilter(slab, SamplingOptions.from_dict({}, height=2.0))
+    screen = ContactScreen(slab, SamplingOptions.from_dict({}))
     coords = np.array([[5.95, 0.0, 7.02]])
-    reason, _ = screen.check(coords, ["C"], np.array([0.0, 0.0, 9.0]))
-    assert reason in {"collision", "below_surface"}
+    reason, _, _ = screen.evaluate(coords, ["C"], [])
+    assert reason == "extreme_interface_overlap"
 
 
 def test_noncolliding_adsorbate_is_retained(slab):
-    screen = GeometryFilter(slab, SamplingOptions.from_dict({}, height=2.0))
+    screen = ContactScreen(slab, SamplingOptions.from_dict({}))
     coords = np.array([[0.0, 0.0, 9.0]])
-    reason, _ = screen.check(coords, ["C"], coords[0])
+    reason, _, _ = screen.evaluate(coords, ["C"], [])
     assert reason is None
 
 
 def test_periodic_self_overlap_is_rejected(slab):
-    screen = GeometryFilter(slab, SamplingOptions.from_dict({}, height=2.0))
+    screen = ContactScreen(slab, SamplingOptions.from_dict({}))
     coords = np.array([[0.0, 0.0, 10.0], [5.98, 0.0, 10.0]])
-    reason, _ = screen.check(coords, ["C", "C"], coords[0])
+    reason, _, _ = screen.evaluate(coords, ["C", "C"], [])
     assert reason == "periodic_collision"
-
-
-@pytest.mark.parametrize("height", [float("nan"), float("inf"), 0.0, -1.0])
-def test_sampling_rejects_invalid_heights(height):
-    with pytest.raises(ValueError):
-        SamplingOptions.from_dict({}, height=height)

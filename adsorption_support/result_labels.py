@@ -51,6 +51,7 @@ LABELS = {
     "single_candidate_no_ranking_evidence": "仅一个合格候选，缺少候选间排序证据",
     "multiple_reviewed_candidates": "已比较多个审核通过的候选",
     "group_global_minimum": "全库最低单点能量所在组的代表",
+    "group_target_contact_minimum": "优先接触等级中的最低模型能量代表",
     "group_low_energy_diversity": "能量窗口内的不同构型组代表",
     "group_exploration": "较高能量窗口内的不同构型组探索代表",
     "primary": "主要推荐", "exploration": "探索补充",

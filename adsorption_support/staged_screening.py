@@ -448,6 +448,8 @@ def screen_relax(run, settings, *, cancel_event=None, log=None, calculator_facto
                 plan = search_plan([{**row, "status": "evaluated"} for row in endpoints], features,
                                     settings.selection_budget, settings.bypass_fraction,
                                     model_tables=tables, thresholds=settings.grouping, permutations=permutations, cancel_event=cancel_event)
+            from .contact_quality import annotate_plan
+            annotate_plan(plan, endpoints)
             record["final_selection"] = plan
             record["endpoint_groups"] = [[m["candidate_id"] for m in g["members"]] for g in plan["groups"]]
             for number, i in enumerate(plan["indices"], 1):

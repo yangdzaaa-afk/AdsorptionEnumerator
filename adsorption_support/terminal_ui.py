@@ -224,24 +224,27 @@ class TerminalApp:
 
     def adopt(self, settings):
         """Restore only public generator fields, never old graphical/runtime objects."""
+        from .workflow_controls import validate_snapshot_keys
+        validate_snapshot_keys(settings)
+        candidate = deepcopy(self.config)
         resolve_search_strategy(settings)
-        for key in self.config:
+        for key in candidate:
             if key in settings:
-                self.config[key] = deepcopy(settings[key])
+                candidate[key] = deepcopy(settings[key])
         if "backend" in settings:
-            self.config["backend"] = deepcopy(settings["backend"])
+            candidate["backend"] = deepcopy(settings["backend"])
         elif "backend_enabled" in settings:
             from .workflow_controls import from_values
-            self.config["backend"] = from_values(settings)
-        self.config.update(offline=True, make_plot=False)
+            candidate["backend"] = from_values(settings)
+        candidate.update(offline=True, make_plot=False)
         # Desktop recent-task snapshots are flat, while terminal drafts and
         # generated effective_config use nested options. Restore both forms.
         sampling_names = {field.name for field in fields(SamplingOptions)}
         incoming = {name: deepcopy(value) for name, value in settings.items() if name in sampling_names}
         incoming.update(deepcopy(settings.get("options") or {}))
-        incoming["distance_policy"] = resolve_distance_policy(incoming, historical=True)
+        incoming["distance_policy"] = resolve_distance_policy(incoming)
         for name, labels in (
-            ("pipeline", {"周期接触与分层采样 v3": "periodic_contact_v3", "固定高度与角度网格 v2": "legacy_grid_v2"}),
+            ("pipeline", {"周期接触与分层采样 v3": "periodic_contact_v3"}),
             ("surface_side", {"上表面": "top", "下表面": "bottom", "双面": "both"}),
             ("geometry_mode", {"自动检查真空表面": "slab", "手动指定表面模式（记录判断依据）": "manual"}),
             ("chemistry_policy", {"CHON 完整分子化学分析": "chon", "保留全部几何假设": "geometry"}),
@@ -249,16 +252,17 @@ class TerminalApp:
         ):
             if name in incoming:
                 incoming[name] = labels.get(incoming[name], incoming[name])
-        for name in ("heights", "molecular_charge", "molecular_multiplicity"):
+        for name in ("molecular_charge", "molecular_multiplicity"):
             if incoming.get(name) == "":
                 incoming[name] = None
-        for name, cast in (("height", float), ("seed", int)):
-            if name in self.config:
-                self.config[name] = cast(self.config[name])
-        if isinstance(self.config.get("repeat"), str):
-            self.config["repeat"] = [int(item) for item in re.split(r"[,，;；\s]+", self.config["repeat"].strip()) if item]
-        options = SamplingOptions.from_dict(incoming, height=self.config.get("height", 2.))
-        self.config["options"] = asdict(options)
+        for name, cast in (("seed", int),):
+            if name in candidate:
+                candidate[name] = cast(candidate[name])
+        if isinstance(candidate.get("repeat"), str):
+            candidate["repeat"] = [int(item) for item in re.split(r"[,，;；\s]+", candidate["repeat"].strip()) if item]
+        options = SamplingOptions.from_dict(incoming)
+        candidate["options"] = asdict(options)
+        self.config = candidate
         self.slab = self.molecule = None
 
     def atom_table(self, structure, molecule=False):
@@ -345,7 +349,7 @@ class TerminalApp:
         molecule, source = with_identity(molecule, source, charge=options["molecular_charge"],
                                          multiplicity=options["molecular_multiplicity"])
         prepared, _ = build_conformers(molecule, source.get("smiles"), count=1, seed=self.config["seed"],
-                                        optimize=False, preserve_reference=True)
+                                        optimize=False, reference_policy="reference_only")
         molecule = prepared[0]
         if edit:
             self.atom_table(molecule, molecule=True)
@@ -395,8 +399,8 @@ class TerminalApp:
                 options.update(novelty_policy="retention", novelty_archive="bounded", local_refinement=False,
                                local_search_policy="fixed", local_max_depth=3)
         elif advanced == "i":
-            options["conformer_policy"] = self.choice("参考策略：auto_ensemble 按柔性分配；legacy 兼容；reference_only 仅参考；reference_ensemble 参考＋集合；resample 重采样",
-                tuple(CONFORMER_POLICIES), options.get("conformer_policy", "legacy"))
+            options["conformer_policy"] = self.choice("参考策略：auto_ensemble 按柔性分配；reference_only 仅参考；reference_ensemble 参考＋集合；resample 重采样",
+                tuple(CONFORMER_POLICIES), options.get("conformer_policy", SamplingOptions().conformer_policy))
             options["terminal_hydrogen_rotations"] = self.number("表面末端氢取向份数（0 关闭；2/3/4/6）", options.get("terminal_hydrogen_rotations", 0), minimum=0)
             options["constrained_internal_samples"] = self.number("固定接触锚点的内部构象数（0–8；0 关闭）", options.get("constrained_internal_samples", 0), minimum=0)
             options["chemical_exploration_fraction"] = float(self.ask("弱接触探索份额（0–0.25；正数启用自适应调度）", str(options.get("chemical_exploration_fraction", 0.))))
@@ -407,16 +411,12 @@ class TerminalApp:
             if not kinds or set(kinds) - {"ontop", "bridge", "hollow"}:
                 raise ValueError("位点类型需要从 ontop bridge hollow 中选择。")
             self.config["site_types"] = kinds
-            options["distance_policy"] = self.choice("距离策略 auto 自动机制／legacy 旧版", ("auto", "legacy"),
-                                                      options.get("distance_policy", "legacy"))
             for key, label in (("distance_scales", "接触距离倍率"), ("azimuths", "方位角/°"),
                                ("tilts", "倾角/°"), ("rolls", "自转角/°")):
                 options[key] = self.ask(label, " ".join(map(str, options[key]))).split()
             for key, label in (("off_symmetry", "偏心点数"), ("free_orientations", "自由取向数")):
                 options[key] = self.number(label, options[key], minimum=0)
             self.config["seed"] = self.number("随机种子", self.config["seed"], minimum=0)
-            options["reference_geometry"] = self.choice("保留输入参考几何", ("y", "n"),
-                "y" if options["reference_geometry"] else "n") == "y"
             self.config["optimize"] = self.choice("优化孤立分子构象（不是表面弛豫）", ("y", "n"),
                 "y" if self.config["optimize"] else "n") == "y"
         self.config["options"] = asdict(SamplingOptions.from_dict(options))
@@ -479,13 +479,13 @@ class TerminalApp:
                         scales = options.get("perturbation_scales", SamplingOptions().perturbation_scales)
                         options["perturbation_scales"] = json.loads(self.ask("无量纲扰动比例 JSON（contact/position/rotation/internal）", json.dumps(scales)))
             if backend.get("models") and backend["research_goal"] == "structure_search":
-                backend["model_mode"] = self.choice("模型模式：screen_relax 单点初筛＋代表预优化；single_point 仅单点；relax 旧预优化", ("screen_relax", "single_point", "relax"), backend.get("model_mode", "relax"))
-                if backend["model_mode"] in {"relax", "screen_relax"}:
+                backend["model_mode"] = self.choice("模型模式：screen_relax 单点初筛＋代表预优化；single_point 仅单点；direct_relax 直接预优化", ("screen_relax", "single_point", "direct_relax"), backend.get("model_mode", "direct_relax"))
+                if backend["model_mode"] in {"direct_relax", "screen_relax"}:
                     backend["relaxation_budget"] = self.number("模型预弛豫总起点上限", backend["relaxation_budget"])
                     backend["relaxation"]["max_steps"] = self.number("每个起点模型预弛豫最大步数", backend["relaxation"].get("max_steps", 50), minimum=0)
                     backend["relaxation"]["identity_guard"] = self.choice("持续断键或氢转移时提前停止并保留（实验）", ("y", "n"),
                         "y" if backend["relaxation"].get("identity_guard", False) else "n") == "y"
-                    if backend["model_mode"] == "relax":
+                    if backend["model_mode"] == "direct_relax":
                         backend["adaptive_rounds"] = self.number("反馈补采轮数（0 关闭；计入总预算）", backend["adaptive_rounds"], minimum=0)
             self.config["backend"] = BackendOptions.from_dict(backend).as_dict()
         options = self.config["options"]
@@ -826,6 +826,8 @@ class TerminalApp:
                             self.new_task(batch=detail == "2")
                         elif detail == "3":
                             draft = json.loads(self.draft_path.read_text(encoding="utf-8"))
+                            if draft.get("schema_version") != "adsorption-terminal-draft-2":
+                                raise ValueError("草稿不是当前格式，不执行旧版本迁移。")
                             self.adopt(draft["settings"])
                             if draft.get("mode") == "directory" and draft.get("inputs"):
                                 self._directory_inputs = list(draft["inputs"])

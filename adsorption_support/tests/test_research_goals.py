@@ -81,7 +81,7 @@ def test_goal_preserves_saved_search_mode_and_disables_pruning_and_relaxation():
     old = BackendOptions.from_dict({})
     train = BackendOptions.from_dict({"research_goal": "training_data", "model_mode": "screen_relax",
                                      "descriptor_budget": 20, "selection_budget": 20})
-    assert old.research_goal == "structure_search" and old.effective_model_mode == "relax"
+    assert old.research_goal == "structure_search" and old.effective_model_mode == "screen_relax"
     assert train.model_mode == "screen_relax" and train.effective_model_mode == "single_point"
     values = fields(train.as_dict(), enabled=True)
     assert from_values(values)["research_goal"] == "training_data"
@@ -196,7 +196,7 @@ def test_explicit_cli_goal_and_terminal_summary_use_the_same_task_contract():
     spec.loader.exec_module(program)
     config = program.cli_settings(program.parser().parse_args(["--cli", "--research-goal", "training_data"]))
     assert config["backend"]["research_goal"] == "training_data"
-    assert config["backend"]["site_backends"] == ("native",)
+    assert config["backend"]["site_backends"] == ("native", "pymatgen")
     replay = program.cli_settings(program.parser().parse_args(cli_argv(config)[2:]))
     assert replay["backend"]["research_goal"] == "training_data"
     assert "单点能量/力标注" in TerminalApp.brief_plan(replay)

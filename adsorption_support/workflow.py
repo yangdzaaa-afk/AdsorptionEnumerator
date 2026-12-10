@@ -9,7 +9,7 @@ from .backend_config import BackendOptions, load_backend_config
 from .geometry import resolve_search_strategy
 
 
-PRESET_VERSION = "balanced-offline-3.9.3"
+PRESET_VERSION = "unified-science-4.0"
 STARTUP_NOTICE = (f"推荐基线：{PRESET_VERSION}。所有参数和流程开关都可以修改，并非固定不变；"
                   "加载或修改设置后，以开始前显示的实际步骤、预算与输出位置为准。")
 
@@ -22,7 +22,7 @@ def recommended_backend():
     installed = Path(__file__).resolve().parents[1] / ".backends/default-backend.json"
     if installed.is_file():
         return load_backend_config(installed).as_dict()
-    options = BackendOptions(model_mode="screen_relax", screening_strategy="geometry_ml", model_evaluation_budget=2000).as_dict()
+    options = BackendOptions().as_dict()
     catkit = Path(__file__).resolve().parents[1] / ".backends/catkit"
     if catkit.is_dir():
         options["catkit_path"] = str(catkit)
@@ -31,11 +31,12 @@ def recommended_backend():
 
 def recommended_settings(config):
     result = deepcopy(config)
-    result.update(offline=True)
+    result.setdefault("offline", True)
     result.setdefault("options", {})["workflow_preset"] = PRESET_VERSION
     result["options"]["search_strategy"] = resolve_search_strategy(result)
-    if "backend" not in result:
-        result["backend"] = recommended_backend()
+    configured = os.environ.get("ADSORPTION_BACKEND_CONFIG")
+    if "backend" not in result and configured:
+        result["backend"] = load_backend_config(configured).as_dict()
     return result
 
 
@@ -44,9 +45,8 @@ def workflow_text(config):
     backend = config.get("backend")
     steps = ["周期几何", "CHON 匹配" if options.get("chemistry_policy", "chon") == "chon" else "全部几何假设",
              "严格去重"]
-    if options.get("conformer_policy", "legacy") != "legacy":
-        from .geometry import CONFORMER_POLICIES
-        steps.insert(0, CONFORMER_POLICIES[options["conformer_policy"]])
+    from .geometry import CONFORMER_POLICIES, SamplingOptions
+    steps.insert(0, CONFORMER_POLICIES[options.get("conformer_policy", SamplingOptions().conformer_policy)])
     if options.get("terminal_hydrogen_rotations"):
         steps.append("表面末端氢取向搜索（共用原始起点预算）")
     if options.get("constrained_internal_samples"):
@@ -82,7 +82,7 @@ def workflow_text(config):
             steps.append(f"SOAP 多样性选样（推荐上限 {settings.selection_budget}）" if settings.postprocess else "SOAP/模型后处理：未启用")
         if settings.models:
             steps.append("按输入核对模型适用域（无匹配则几何选样）")
-            if settings.effective_model_mode in {"relax", "screen_relax"} and settings.relaxation.get("identity_guard"):
+            if settings.effective_model_mode in {"direct_relax", "screen_relax"} and settings.relaxation.get("identity_guard"):
                 steps.append("持续断键/氢转移提前停止并保留（实验；未核实分子图时只记录）")
             steps.append(("预算内几何预选单点" if settings.screening_strategy == "geometry_ml" else "全库单点初筛") + " → 不同组代表预优化 → 身份/接触审核 → 终点分组推荐" if staged else
                          "ML 全库单点能量/力筛选（坐标不变）" if settings.model_mode == "single_point" else
@@ -91,7 +91,7 @@ def workflow_text(config):
                 steps.append(f"实际几何分组＋组内低能代表（上限 {settings.selection_budget}，不凑满）")
             if len(settings.models) > 1:
                 steps.append(f"注册 {len(settings.models)} 个模型，适用者才参与复核")
-            if settings.adaptive_rounds and settings.model_mode == "relax":
+            if settings.adaptive_rounds and settings.model_mode == "direct_relax":
                 steps.append(f"反馈补采 {settings.adaptive_rounds} 轮（计入总预算）")
         else:
             steps.append("模型预弛豫/复核：未启用")

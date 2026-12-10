@@ -1,16 +1,14 @@
-"""Distance policy can be selected in Chinese and old settings retain legacy."""
+"""The current distance policy roundtrips through desktop and CLI."""
 
-from types import SimpleNamespace
-from unittest.mock import Mock
 
 import pytest
 
 from adsorption_support.contact_distances import POLICIES
-from adsorption_support.gui import AdsorptionApp, DEFAULTS, InputError, parse_settings
+from adsorption_support.gui import DEFAULTS, InputError, parse_settings
 from adsorption_support.task_store import cli_argv
 
 
-@pytest.mark.parametrize("policy", ["auto", "legacy"])
+@pytest.mark.parametrize("policy", ["auto"])
 def test_chinese_distance_choice_parses_and_replays_as_machine_value(tmp_path, policy):
     source = tmp_path / "POSCAR"
     source.write_text("input existence is enough for settings validation", encoding="utf-8")
@@ -20,16 +18,6 @@ def test_chinese_distance_choice_parses_and_replays_as_machine_value(tmp_path, p
     assert config["options"]["distance_policy"] == policy
     args = cli_argv(values)
     assert args[args.index("--distance-policy") + 1] == policy
-
-
-def test_old_snapshot_selects_legacy_instead_of_leaving_new_ui_default():
-    variable = Mock()
-    app = SimpleNamespace(values={"distance_policy": variable}, site_values={}, binding_values={}, result=True)
-    AdsorptionApp._apply_settings_values(app, {"distance_scales": [1.]})
-    variable.set.assert_called_once_with(POLICIES["legacy"])
-    variable.reset_mock()
-    AdsorptionApp._apply_settings_values(app, {"distance_policy": "auto"})
-    variable.set.assert_called_once_with(POLICIES["auto"])
 
 
 def test_invalid_distance_policy_cannot_silently_use_another_rule(tmp_path):

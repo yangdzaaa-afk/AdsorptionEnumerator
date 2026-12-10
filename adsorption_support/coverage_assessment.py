@@ -43,7 +43,7 @@ def assess_search(sites, streams, coverage, stats, conformers, chemistry, *, che
             "unsampled_sites": [list(key) for key in sorted(planned_sites-observed_sites)],
             "dimensions": dimensions, "independent_energy_basin_count": None},
         "internal_conformers": {"requested": conformers["requested_count"], "generated": conformers["generated_count"],
-            "retained": conformers["kept_count"], "policy": conformers.get("reference_policy", "legacy"),
+            "retained": conformers["kept_count"], "policy": conformers.get("reference_policy"),
             "reason": conformers.get("reason"), "internal_space_coverage_fraction": None},
         "chemical_rules": {"excluded_mode_count": chemistry["excluded_mode_count"],
             "weak_exploration_modes": chemistry.get("weak_rule_exploration_count", 0),
@@ -67,7 +67,7 @@ def coverage_text(assessment):
 
 
 def coverage_details(assessment):
-    """Readable desktop report; missing historical evidence stays unknown."""
+    """Readable desktop report; missing evidence stays unknown."""
     if not assessment:
         return "此任务没有记录搜索覆盖审计。可以继续浏览和导出，无法据此推断已搜索范围。"
     from collections import Counter

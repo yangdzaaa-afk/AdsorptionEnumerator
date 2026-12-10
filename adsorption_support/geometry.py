@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field as dataclass_field
-from itertools import product
 
 import numpy as np
 from ase.data import atomic_numbers, covalent_radii
@@ -12,7 +11,10 @@ from pymatgen.symmetry.analyzer import SpacegroupAnalyzer
 from scipy.optimize import linear_sum_assignment
 from .contact_distances import resolve_distance_policy
 
-CONFORMER_POLICIES = {"legacy": "兼容原参考策略", "auto_ensemble": "按柔性分配（保留参考）", "reference_only": "仅参考结构",
+EXACT_SUBSTRATE_TOLERANCE = 1e-5
+APPROXIMATE_SUBSTRATE_TOLERANCE = .06
+
+CONFORMER_POLICIES = {"auto_ensemble": "按柔性分配（保留参考）", "reference_only": "仅参考结构",
                       "reference_ensemble": "参考结构＋构象集合", "resample": "重新生成构象集合"}
 
 SEARCH_STRATEGIES = {"stratified": "稳定分层采样", "adaptive": "渐进自适应采样（实验）"}
@@ -38,7 +40,7 @@ def normalize_experiment_choices(values):
 
 
 def resolve_search_strategy(values=None):
-    """Keep missing historical choices stable and reject unsupported combinations."""
+    """Resolve the current sampling algorithm independently of the interface."""
     values = dict(values or {})
     values.update(values.get("options") or {})
     value = values.get("search_strategy", "stratified")
@@ -47,35 +49,29 @@ def resolve_search_strategy(values=None):
     value = {label: key for key, label in SEARCH_STRATEGIES.items()}.get(value, value)
     if value not in SEARCH_STRATEGIES:
         raise ValueError("search_strategy 必须为 stratified 或 adaptive。")
-    if value == "adaptive" and values.get("pipeline") in ("legacy_grid_v2", "固定高度与角度网格 v2"):
-        raise ValueError("legacy_grid_v2 不支持 search_strategy=adaptive；请使用周期接触 v3 或稳定分层采样。")
     return value
 
 
 @dataclass
 class SamplingOptions:
     pipeline: str = "periodic_contact_v3"
-    conformers: int = 12
+    conformers: int = 64
     conformer_rmsd: float = 0.25
     energy_window: float = 20.0
     anchors: str = "heavy"
     azimuths: tuple = (0.0, 90.0, 180.0, 270.0)
     tilts: tuple = (0.0, 45.0, 90.0, 135.0, 180.0)
     rolls: tuple = (0.0, 90.0, 180.0, 270.0)
-    heights: tuple = (2.0,)
     dedup_tol: float = 0.002
     similarity_tol: float = 0.0
     collision_scale: float = 0.65
     max_candidates: int = 200000
-    site_symmetry: bool = False
-    penetration_tolerance: float = 0.5
     distance_scales: tuple = (0.85, 1.0, 1.15)
     distance_policy: str = "auto"
     free_orientations: int = 4
     off_symmetry: int = 2
     max_denticity: int = 2
     budget_per_stratum: int = 24
-    reference_geometry: bool = True
     energy_prune: bool = False
     surface_side: str = "top"
     geometry_mode: str = "slab"
@@ -100,7 +96,7 @@ class SamplingOptions:
     perturbation_scales: dict = dataclass_field(default_factory=lambda: {
         "contact": .08, "position": .06, "rotation": .10, "internal": .025})
     fit_evaluation_budget: int | None = None
-    conformer_policy: str = "legacy"
+    conformer_policy: str = "auto_ensemble"
     terminal_hydrogen_rotations: int = 0
     chemical_exploration_fraction: float = 0.
     constrained_internal_samples: int = 0
@@ -111,17 +107,18 @@ class SamplingOptions:
     site_sampling_policy: str = "all"
 
     @classmethod
-    def from_dict(cls, data=None, height=2.0):
+    def from_dict(cls, data=None):
         values = dict(data or {})
-        value = values.get("conformer_policy", "legacy")
+        unsupported = set(values) - set(cls.__dataclass_fields__)
+        if unsupported:
+            raise ValueError("不支持的采样参数：" + ", ".join(sorted(unsupported)))
+        value = values.get("conformer_policy", cls().conformer_policy)
         if not isinstance(value, str):
             raise ValueError("conformer_policy 必须为明确的参考构象策略。")
         values["conformer_policy"] = {title: key for key, title in CONFORMER_POLICIES.items()}.get(value, value)
         values["distance_policy"] = resolve_distance_policy(values)
         values["search_strategy"] = resolve_search_strategy(values)
         values.update(normalize_experiment_choices(values))
-        if values.get("heights") is None:
-            values["heights"] = (height,)
         result = cls(**values)
         if result.site_catalog is not None and (not isinstance(result.site_catalog, str) or not result.site_catalog.strip()):
             raise ValueError("site_catalog 必须为位点库路径或留空。")
@@ -145,8 +142,6 @@ class SamplingOptions:
             raise ValueError("指定组合需要位点库、已选位点和明确的多齿组合。")
         if result.site_sampling_policy not in {"all", "representative_first_v1"}:
             raise ValueError("site_sampling_policy 必须为 all 或 representative_first_v1。")
-        if result.pipeline == "legacy_grid_v2" and (result.conformer_policy != "legacy" or result.terminal_hydrogen_rotations or result.chemical_exploration_fraction or result.constrained_internal_samples):
-            raise ValueError("通用内部搜索需要 periodic_contact_v3；legacy_grid_v2 保留原有策略。")
         if (isinstance(result.constrained_internal_samples, bool) or not isinstance(result.constrained_internal_samples, int)
                 or not 0 <= result.constrained_internal_samples <= 8):
             raise ValueError("constrained_internal_samples 必须为 0–8 的整数。")
@@ -190,8 +185,8 @@ class SamplingOptions:
         if (isinstance(result.local_max_depth, bool) or not isinstance(result.local_max_depth, int)
                 or not 1 <= result.local_max_depth <= 4):
             raise ValueError("local_max_depth 必须为 1–4 的整数。")
-        if result.distance_policy not in {"auto", "legacy"}:
-            raise ValueError("distance_policy 必须为 auto 或 legacy。")
+        if result.distance_policy != "auto":
+            raise ValueError("distance_policy 必须为 auto。")
         if result.workflow_preset is not None and (not isinstance(result.workflow_preset, str) or not result.workflow_preset.strip()):
             raise ValueError("workflow_preset 必须为非空版本名称，或留空。")
         for name in ("joint_torsions", "experimental_multidentate"):
@@ -236,7 +231,7 @@ class SamplingOptions:
                 if name == "molecular_multiplicity" and int(value) < 1:
                     raise ValueError("分子多重度必须为正整数。")
                 setattr(result, name, int(value))
-        for field in ("azimuths", "tilts", "rolls", "heights", "distance_scales"):
+        for field in ("azimuths", "tilts", "rolls", "distance_scales"):
             value = getattr(result, field)
             if isinstance(value, str):
                 value = value.replace("，", ",").replace(";", ",").replace(" ", ",")
@@ -244,11 +239,11 @@ class SamplingOptions:
             numbers = tuple(float(x) for x in value)
             if not numbers or not np.all(np.isfinite(numbers)):
                 raise ValueError(f"{field} 需要至少一个有限数值。")
-            if field in ("heights", "distance_scales") and min(numbers) <= 0:
+            if field == "distance_scales" and min(numbers) <= 0:
                 raise ValueError(f"{field} 必须全部大于 0。")
             if field == "tilts" and (min(numbers) < 0 or max(numbers) > 180):
                 raise ValueError("倾角范围为 0–180°。")
-            if field not in ("heights", "distance_scales"):
+            if field != "distance_scales":
                 numbers = tuple(x % 360 for x in numbers)
             setattr(result, field, tuple(dict.fromkeys(numbers)))
         for name in ("conformers", "max_candidates", "budget_per_stratum", "max_denticity", "torsion_max_evaluations"):
@@ -267,17 +262,13 @@ class SamplingOptions:
             raise ValueError("torsion_max_evaluations 不得超过 500。")
         if len(result.required_anchor_indices) > result.max_denticity:
             raise ValueError("必需同时结合的锚点数超过当前最大结合齿数。")
-        if result.pipeline not in ("periodic_contact_v3", "legacy_grid_v2"):
+        if result.pipeline != "periodic_contact_v3":
             raise ValueError("未知候选生成算法。")
-        if result.pipeline == "legacy_grid_v2" and (result.surface_region_indices or result.required_anchor_indices
-                or set(result.binding_kinds) != known):
-            raise ValueError("表面选区、指定必需锚点及结合方式选择仅适用于周期接触 v3。")
         if result.surface_side not in ("top", "bottom", "both"):
             raise ValueError("吸附面必须为 top / bottom / both。")
         if result.geometry_mode not in ("slab", "manual"):
             raise ValueError("基底适用模式必须为 slab / manual。")
-        for name in ("conformer_rmsd", "dedup_tol", "collision_scale", "energy_window",
-                     "penetration_tolerance", "similarity_tol"):
+        for name in ("conformer_rmsd", "dedup_tol", "collision_scale", "energy_window", "similarity_tol"):
             value = float(getattr(result, name))
             if not np.isfinite(value) or value < 0:
                 raise ValueError(f"{name} 必须是非负有限数。")
@@ -287,9 +278,6 @@ class SamplingOptions:
         if result.collision_scale > 1:
             raise ValueError("碰撞半径系数范围为 (0, 1]。")
         return result
-
-    def angle_grid(self):
-        return product(self.azimuths, self.tilts, self.rolls)
 
 
 def boundary_conditions(slab):
@@ -391,70 +379,6 @@ def _radii(species):
     return np.array([covalent_radii[atomic_numbers[str(symbol)]] for symbol in species])
 
 
-class GeometryFilter:
-    def __init__(self, slab, options):
-        self.slab = slab
-        self.options = options
-        self.normal, _ = surface_frame(slab)
-        self.height = float(np.dot(slab.lattice.matrix[2], self.normal))
-        self.bottom = float(np.min(slab.cart_coords @ self.normal))
-        self.base_radii = _radii([s.specie.symbol for s in slab])
-
-    def check(self, coords, species, site_coordinate):
-        coords = np.asarray(coords, dtype=float)
-        metrics = {"min_surface_distance": None, "min_image_distance": None}
-        if coords.shape != (len(species), 3) or not np.all(np.isfinite(coords)):
-            return "invalid", metrics
-        radii = _radii(species)
-        fractions = self.slab.lattice.get_fractional_coords(coords)
-        distances = self.slab.lattice.get_all_distances(fractions, self.slab.frac_coords)
-        metrics["min_surface_distance"] = float(np.min(distances))
-        contact_limits = self.options.collision_scale * (radii[:, None] + self.base_radii)
-        if np.any(distances < contact_limits - 1e-8):
-            return "collision", metrics
-        heights = coords @ self.normal
-        plane = float(np.dot(site_coordinate, self.normal))
-        if np.min(heights) < plane - self.options.penetration_tolerance:
-            return "below_surface", metrics
-        if np.max(heights) >= self.bottom + self.height - 0.3:
-            return "outside_cell", metrics
-        # Same-image bonded atoms are never tested against the intermolecular
-        # cutoff. Only a severe collapse (<45% sum of covalent radii) is invalid.
-        internal = np.linalg.norm(coords[:, None] - coords[None, :], axis=-1)
-        severe = .45 * (radii[:, None] + radii[None, :])
-        np.fill_diagonal(severe, -1)
-        if np.any(internal < severe):
-            return "invalid", metrics
-        # Pymatgen's neighbor search covers ALL periodic translations, even
-        # for skew cells/long molecules; jimage!=0 identifies a distinct copy.
-        cutoff = float(2 * radii.max() * self.options.collision_scale)
-        minimum_image = float("inf")
-        for i, center in enumerate(coords):
-            for _, distance, j, image in self.slab.lattice.get_points_in_sphere(
-                fractions, center, cutoff + 1e-6
-            ):
-                if np.any(np.asarray(image, dtype=int) != 0):
-                    minimum_image = min(minimum_image, float(distance))
-                    if distance < self.options.collision_scale * (radii[i] + radii[j]) - 1e-8:
-                        metrics["min_image_distance"] = minimum_image
-                        return "periodic_collision", metrics
-        metrics["min_image_distance"] = minimum_image if np.isfinite(minimum_image) else None
-        return None, metrics
-
-
-def _assignment_match(lattice, first, second, groups, tolerance):
-    for indices in groups:
-        a = lattice.get_fractional_coords(first[indices])
-        b = lattice.get_fractional_coords(second[indices])
-        costs = lattice.get_all_distances(a, b)
-        # Hungarian assignment on boolean feasibility avoids a min-total-cost
-        # solution that violates max-distance tolerance despite a valid match.
-        rows, cols = linear_sum_assignment((costs > tolerance + 1e-8).astype(int))
-        if np.any(costs[rows, cols] > tolerance + 1e-8):
-            return False
-    return True
-
-
 def _assignment_displacement(lattice, first, second, groups, tolerance):
     maximum = 0.0
     for indices in groups:
@@ -500,7 +424,7 @@ class SubstrateSymmetry:
     """Verified fixed-substrate operations with explicit atom/image mappings."""
     def __init__(self, slab, *, slab_tolerance=None, proposal_tolerance=None):
         self.slab = slab
-        self.slab_tolerance = 2e-3 if slab_tolerance is None else float(slab_tolerance)
+        self.slab_tolerance = EXACT_SUBSTRATE_TOLERANCE if slab_tolerance is None else float(slab_tolerance)
         if not np.isfinite(self.slab_tolerance) or self.slab_tolerance <= 0:
             raise ValueError("表面近似对称容差必须大于0且有限。")
         self.normal, _ = surface_frame(slab)
@@ -516,7 +440,7 @@ class SubstrateSymmetry:
         try:
             operations = SpacegroupAnalyzer(
                 slab, symprec=proposal_tolerance if proposal_tolerance is not None else
-                (1e-3 if slab_tolerance is None else self.slab_tolerance)
+                self.slab_tolerance
             ).get_symmetry_operations(cartesian=True)
         except (ValueError, TypeError, RuntimeError):
             operations = []
@@ -551,6 +475,57 @@ class SubstrateSymmetry:
                             _, images[source] = self.lattice.get_distance_and_image(
                                 slab.frac_coords[target], self.lattice.get_fractional_coords(transformed[source]))
                     self.atom_mappings.append({"indices": indices.tolist(), "images": images.tolist()})
+
+    def as_dict(self):
+        return {"version": "verified-substrate-operations-1", "tolerance_A": self.slab_tolerance,
+                "operations": [{"rotation": rotation.tolist(), "translation_A": translation.tolist(),
+                                "mapping": mapping}
+                               for (rotation, translation), mapping in zip(self.operations, self.atom_mappings, strict=True)]}
+
+    @classmethod
+    def from_dict(cls, slab, record):
+        """Verify persisted operations against actual atoms, without proposing new ones."""
+        if record.get("version") != "verified-substrate-operations-1":
+            raise ValueError("基底对称操作缓存版本不支持。")
+        obj = cls.__new__(cls)
+        obj.slab, obj.slab_tolerance = slab, float(record["tolerance_A"])
+        if not np.isfinite(obj.slab_tolerance) or obj.slab_tolerance <= 0:
+            raise ValueError("基底对称操作容差无效。")
+        obj.normal, _ = surface_frame(slab)
+        obj.boundaries = boundary_conditions(slab)
+        obj.lattice = Lattice(slab.lattice.matrix, pbc=tuple(obj.boundaries["equivalence_pbc"]))
+        projectors = _constraint_projectors(slab)
+        labels = [(str(site.specie), repr(sorted((k, v) for k, v in site.properties.items()
+                                               if k != "surface_properties"))) for site in slab]
+        obj.operations, obj.operation_residuals, obj.atom_mappings = [], [], []
+        for operation in record["operations"]:
+            rotation = np.asarray(operation["rotation"], dtype=float)
+            translation = np.asarray(operation["translation_A"], dtype=float)
+            mapping = operation["mapping"]
+            indices, images = np.asarray(mapping["indices"]), np.asarray(mapping["images"])
+            if (rotation.shape != (3, 3) or translation.shape != (3,) or not np.isfinite(rotation).all()
+                    or not np.isfinite(translation).all() or not np.allclose(rotation @ rotation.T, np.eye(3), atol=1e-6)
+                    or not np.allclose(rotation @ obj.normal, obj.normal, atol=1e-5)
+                    or indices.shape != (len(slab),) or indices.dtype.kind not in "iu"
+                    or sorted(indices.tolist()) != list(range(len(slab)))
+                    or images.shape != (len(slab), 3) or images.dtype.kind not in "iu"
+                    or np.any(images[:, 2])):
+                raise ValueError("基底对称操作或周期映射无效。")
+            lattice_rotation = slab.lattice.matrix @ rotation.T @ np.linalg.inv(slab.lattice.matrix)
+            if (not np.allclose(lattice_rotation, np.rint(lattice_rotation), atol=1e-5)
+                    or any(labels[i] != labels[j] for i, j in enumerate(indices))
+                    or any(not np.allclose(rotation @ p @ rotation.T, p, atol=1e-5) for p in projectors)):
+                raise ValueError("基底对称操作不保持晶格、元素、属性或固定约束。")
+            delta = slab.cart_coords @ rotation.T + translation + images @ slab.lattice.matrix - slab.cart_coords[indices]
+            residual = float(np.linalg.norm(delta, axis=1).max())
+            if residual > obj.slab_tolerance + 1e-8:
+                raise ValueError("基底对称操作残差超出当前容差。")
+            obj.operations.append((rotation, translation))
+            obj.operation_residuals.append(residual)
+            obj.atom_mappings.append({"indices": indices.tolist(), "images": images.tolist()})
+        if not obj.operations or not any(np.allclose(r, np.eye(3)) and np.allclose(t, 0) for r, t in obj.operations):
+            raise ValueError("基底对称操作缓存缺少恒等操作。")
+        return obj
 
 
 class SurfaceDeduplicator:

@@ -24,8 +24,8 @@ def from_smiles(smiles):
 
 def test_butane_has_multiple_distinct_optimized_conformers_and_is_reproducible():
     molecule = from_smiles("CCCC")
-    output, metadata = build_conformers(molecule, "CCCC", count=24)
-    repeated, repeated_metadata = build_conformers(molecule, "CCCC", count=24)
+    output, metadata = build_conformers(molecule, "CCCC", reference_policy="resample", count=24)
+    repeated, repeated_metadata = build_conformers(molecule, "CCCC", reference_policy="resample", count=24)
     assert len(output) >= 2
     assert metadata["generated_count"] == 24
     assert metadata["kept_count"] == len(output)
@@ -42,7 +42,7 @@ def test_butane_has_multiple_distinct_optimized_conformers_and_is_reproducible()
 
 
 def test_energy_window_filters_higher_minima():
-    _, metadata = build_conformers(from_smiles("CCCC"), "CCCC", count=24, energy_window=0.1, prune_energy=True)
+    _, metadata = build_conformers(from_smiles("CCCC"), "CCCC", count=24, energy_window=0.1, prune_energy=True, reference_policy="resample")
     assert metadata["energy_window_applied"]
     assert any(r.get("rejection_reason") == "outside_energy_window" for r in metadata["conformers"])
     minimum = metadata["minimum_energy_kcal_mol"]
@@ -50,7 +50,7 @@ def test_energy_window_filters_higher_minima():
 
 
 def test_default_energy_window_annotates_without_discarding_higher_minima():
-    output, metadata = build_conformers(from_smiles("CCCC"), "CCCC", count=24, energy_window=0.1)
+    output, metadata = build_conformers(from_smiles("CCCC"), "CCCC", count=24, energy_window=0.1, reference_policy="resample")
     assert not metadata["energy_window_applied"]
     assert not metadata["energy_pruning_requested"]
     assert any(r.get("outside_energy_window") for r in metadata["conformers"])
@@ -101,7 +101,7 @@ def test_reference_marker_requires_graph_to_match_coordinate_atom_order():
 
 def test_local_coordinates_use_inferred_bond_orders_without_changing_atoms():
     molecule = from_smiles("CCO")
-    output, metadata = build_conformers(molecule, None, count=8, preserve_reference=False)
+    output, metadata = build_conformers(molecule, None, count=8, reference_policy="resample")
     assert metadata["graph_status"] == "inferred_from_coordinates"
     assert metadata["generated_count"] == 8
     assert output
@@ -199,12 +199,12 @@ def test_single_atom_is_stable():
 
 def test_no_optimization_and_force_field_failure_are_distinguished():
     molecule = from_smiles("O=C=O")
-    output, metadata = build_conformers(molecule, "O=C=O", optimize=False, preserve_reference=False)
+    output, metadata = build_conformers(molecule, "O=C=O", count=12, reference_policy="resample", optimize=False)
     assert len(output) == 1
     assert metadata["optimization_summary"] == {"not_requested": 12}
     assert not metadata["energy_window_applied"]
     with patch("adsorption_support.conformers._force_field", return_value=(None, None)):
-        output, metadata = build_conformers(molecule, "O=C=O", preserve_reference=False)
+        output, metadata = build_conformers(molecule, "O=C=O", count=12, reference_policy="resample")
     assert output
     assert metadata["optimization_summary"] == {"unsupported": 12}
     assert all(e is None for e in metadata["energies_kcal_mol"])
@@ -213,7 +213,7 @@ def test_no_optimization_and_force_field_failure_are_distinguished():
 def test_uff_fallback_is_used_when_mmff_has_no_parameters():
     smiles = "CC"
     with patch("adsorption_support.conformers.AllChem.MMFFHasAllMoleculeParams", return_value=False):
-        output, metadata = build_conformers(from_smiles(smiles), smiles, count=4)
+        output, metadata = build_conformers(from_smiles(smiles), smiles, count=4, reference_policy="resample")
     assert metadata["force_field"] == "UFF"
     assert metadata["optimization_summary"] == {"converged": 4}
     assert len(output) == 1
@@ -222,8 +222,8 @@ def test_uff_fallback_is_used_when_mmff_has_no_parameters():
 
 def test_all_atom_default_keeps_oh_rotamers_that_heavy_atom_rmsd_merges():
     molecule = from_smiles("CCO")
-    output, metadata = build_conformers(molecule, "CCO", count=24)
-    heavy, heavy_metadata = build_conformers(molecule, "CCO", count=24, rmsd_atoms="heavy")
+    output, metadata = build_conformers(molecule, "CCO", reference_policy="resample", count=24)
+    heavy, heavy_metadata = build_conformers(molecule, "CCO", reference_policy="resample", count=24, rmsd_atoms="heavy")
     assert len(output) > len(heavy)
     assert len(heavy) == 1
     assert metadata["rmsd_atoms"] == "all_atoms"
@@ -237,7 +237,7 @@ def test_rmsd_uses_finite_symmetry_mapping_limit():
     from adsorption_support import conformers
 
     with patch("adsorption_support.conformers.rdMolAlign.GetBestRMS", wraps=conformers.rdMolAlign.GetBestRMS) as alignment:
-        build_conformers(from_smiles("O=C=O"), "O=C=O", count=2, preserve_reference=False)
+        build_conformers(from_smiles("O=C=O"), "O=C=O", count=2, reference_policy="resample")
     assert alignment.call_count == 1
     assert alignment.call_args.kwargs["maxMatches"] == 10000
 
@@ -245,7 +245,7 @@ def test_rmsd_uses_finite_symmetry_mapping_limit():
 def test_stereochemistry_is_preserved():
     smiles = "F[C@](Cl)(Br)C"
     molecule = from_smiles(smiles)
-    output, metadata = build_conformers(molecule, smiles, count=6)
+    output, metadata = build_conformers(molecule, smiles, reference_policy="resample", count=6)
     assert "@" in metadata["canonical_smiles"]
     reference = Chem.AddHs(Chem.MolFromSmiles(smiles))
     expected = Chem.FindMolChiralCenters(reference, includeUnassigned=False)
@@ -271,7 +271,7 @@ def test_optimizer_nonconvergence_and_failure_are_not_reported_as_success():
         "kept": False,
     }
     with patch("adsorption_support.conformers._optimize", return_value=fake):
-        _, metadata = build_conformers(molecule, "CCCC", count=1)
+        _, metadata = build_conformers(molecule, "CCCC", reference_policy="resample", count=1)
     assert metadata["optimization_summary"] == {"not_converged": 1}
     assert not metadata["energy_window_applied"]
 

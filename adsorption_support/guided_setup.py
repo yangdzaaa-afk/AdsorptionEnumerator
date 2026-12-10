@@ -89,12 +89,6 @@ def refresh_input_context(app):
         if required:
             anchor_label += f"；必须同时结合 {required}"
         _set_text(app.selection_scope_text, f"搜索区域：{region_label}\n结合原子：{anchor_label}")
-    if hasattr(app, "legacy_input_group"):
-        pipeline = str(app.values["pipeline"].get())
-        if pipeline in {"legacy_grid_v2", "固定高度与角度网格 v2"}:
-            app.legacy_input_group.grid()
-        else:
-            app.legacy_input_group.grid_remove()
 
 
 def build_preparation(app):
@@ -302,11 +296,12 @@ def build_advanced_inputs(app, parent, start_row=4):
 
     reference = ttk.LabelFrame(frame, text="本地文件中的参考分子几何", padding=10)
     reference.grid(row=9, column=0, columnspan=2, sticky="ew", pady=(0, 10))
-    for row, label, value in ((0, "保留输入文件的分子几何", True), (1, "允许重新采样内部构象", False)):
-        widget = ttk.Radiobutton(reference, text=label, variable=app.values["reference_geometry"], value=value)
+    from .geometry import CONFORMER_POLICIES
+    for row, (value, label) in enumerate(CONFORMER_POLICIES.items()):
+        widget = ttk.Radiobutton(reference, text=label, variable=app.values["conformer_policy"], value=value)
         widget.grid(row=row, column=0, sticky="w", pady=3)
         app._editable.append(widget)
-    _wrap(ttk.Label(reference, text="名称或 SMILES 仍需生成三维结构。这里只控制本地参考文件的处理方式。", wraplength=650)).grid(row=2, column=0, sticky="ew", pady=(4, 0))
+    _wrap(ttk.Label(reference, text="所有输入共用同一参考与构象策略；按柔性分配保留参考结构。", wraplength=650)).grid(row=4, column=0, sticky="ew", pady=(4, 0))
 
     sites = ttk.LabelFrame(frame, text="候选位点", padding=10)
     sites.grid(row=10, column=0, columnspan=2, sticky="ew", pady=(0, 10))
@@ -315,10 +310,6 @@ def build_advanced_inputs(app, parent, start_row=4):
         widget.grid(row=0, column=column, sticky="w", padx=(0, 18))
         app._editable.append(widget)
 
-    app.legacy_input_group = ttk.LabelFrame(frame, text="固定高度 v2 兼容设置", padding=10)
-    app.legacy_input_group.grid(row=11, column=0, columnspan=2, sticky="ew", pady=(0, 10))
-    app.legacy_input_group.columnconfigure(1, weight=1)
-    app._legacy_widgets.append(app._entry(app.legacy_input_group, 0, "height", "初始高度 / Å", "仅固定高度 v2 使用。"))
 
     switches = ttk.LabelFrame(frame, text="运行选项", padding=10)
     switches.grid(row=12, column=0, columnspan=2, sticky="ew", pady=(0, 10))

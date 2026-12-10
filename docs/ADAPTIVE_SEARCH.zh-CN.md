@@ -1,14 +1,15 @@
 # 渐进搜索：有限预算、参考姿态与 Sobol 扩展
 
-本轮将预算分配与取向生成接入同一条候选流水线。稳定检查点为 `73242ea`，标记 `v3.9.2-stable`；新功能使用显式选项 `search_strategy=adaptive`。`fa43592` 对应 `periodic-adaptive-search-1.0`；交错预算修复升级为 `periodic-adaptive-search-1.1`、`adaptive-geometry-budget-2`。推荐基线 `balanced-offline-3.9.2`、默认 `stratified`、距离策略 `contact-distance-2.1` 保持原配置。
+当前默认值与支持格式以[当前计算规范](CURRENT_STANDARD.zh-CN.md)为准。
+预算分配与取向生成共用候选流水线。当前科学默认为 unified-science-4.0，稳定策略 stratified；adaptive 为显式实验选择，搜索算法版本单独记录。
 
 ## 启用与恢复
 
 - GUI：高级接触设置 → 采样策略 → 渐进自适应采样（实验）。
 - 终端：高级采样参数中，在“编辑距离/角度/偏心等高级参数”提示输入 `s`，再选择策略。原有 `y/n` 答案序列不变。
 - CLI：在现有命令添加 `--search-strategy adaptive`。
-- 设置、历史任务、中文 GUI 快照和重放命令都保存这个字段；旧任务缺字段时固定恢复 `stratified`。
-- `legacy_grid_v2` 不支持 adaptive，需显式选择周期接触 v3。非法组合会提示错误。
+- 当前设置、任务快照、桌面与 CLI 重放保存同一采样字段，默认 stratified。
+- 仅支持正式周期接触引擎；已删除固定高度兼容引擎。
 
 例如对已有洁净表面运行纯几何搜索：
 

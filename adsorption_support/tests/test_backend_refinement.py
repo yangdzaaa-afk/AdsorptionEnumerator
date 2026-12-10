@@ -119,7 +119,7 @@ def test_pre_relaxation_records_actual_contacts_trajectory_and_fixed_substrate(p
     pytest.importorskip("dscribe")
     result = small_run(program, tmp_path, slab)
     settings = {"site_backends": ["native"], "models": [{"kind": "mace", "path": "test-injection-only"}],
-                "selection_budget": 2, "relaxation_budget": 3, "relaxation": {"max_steps": 1, "fmax": .2}}
+                "model_mode": "direct_relax", "selection_budget": 2, "relaxation_budget": 3, "relaxation": {"max_steps": 1, "fmax": .2}}
     log = []
     refined = refine_result(result["output"], settings, calculator_factory=factory, log=log.append)
     assert refined["status"] == "completed", refined.get("error")
@@ -165,7 +165,7 @@ def test_model_feedback_respects_total_budget_and_keeps_parent_lineage(program, 
     pytest.importorskip("dscribe")
     result = small_run(program, tmp_path, slab)
     settings = {"site_backends": ["native"], "models": [{"kind": "mace", "path": "injected"}],
-                "selection_budget": 3, "relaxation_budget": 8, "adaptive_rounds": 1,
+                "selection_budget": 3, "model_mode": "direct_relax", "relaxation_budget": 8, "adaptive_rounds": 1,
                 "relaxation": {"max_steps": 0, "fmax": .2}}
     refined = refine_result(result["output"], settings, calculator_factory=factory)
     assert refined["status"] == "completed", refined.get("error")
@@ -243,7 +243,7 @@ def test_experimental_three_anchor_mapping_reaches_written_poscar(program, tmp_p
                                        "free_orientations": 0, "distance_scales": [1.],
                                        "budget_per_stratum": 4, "max_candidates": 100})
     meta = json.loads(Path(result["metadata"]).read_text(encoding="utf-8"))
-    assert meta["scientific_defaults_version"] == "periodic-contact-joint-3.6.0+quality-1"
+    assert meta["scientific_defaults_version"] == "unified-science-4.0"
     ledger = [json.loads(line) for line in Path(meta["candidate_ledger"]).read_text(encoding="utf-8").splitlines()]
     retained = [row for row in ledger if row["file"]]
     assert retained

@@ -13,7 +13,7 @@ def loader():
 
 def test_run_local_settings_take_precedence_and_do_not_import_old_atom_ids(tmp_path):
     app, messages = loader()
-    atomic_json(tmp_path / "task_settings.json", {
+    atomic_json(tmp_path / "task_settings.json", {"schema_version": "adsorption-task-settings-2",
         "settings": {"poscar": "old/POSCAR", "adsorbate": "name:CO2",
                      "anchors": "1,3", "surface_region_indices": [8, 9]},
     })
@@ -40,15 +40,6 @@ def test_core_effective_config_flattens_options_without_losing_inputs(tmp_path):
     assert "options" not in value
 
 
-def test_pre_chemistry_run_keeps_its_original_geometric_search_policy(tmp_path):
-    app, _ = loader()
-    value = AdsorptionApp._load_run_settings(app, {"output": str(tmp_path)}, {
-        "software": {"version": "3.2"},
-        "effective_config": {"adsorbate": "smiles:CO", "options": {"anchors": "heavy"}},
-    })
-    assert value["chemistry_policy"] == "geometry"
-
-
 def test_chemical_run_keeps_its_explicit_policy_on_reopen(tmp_path):
     app, _ = loader()
     value = AdsorptionApp._load_run_settings(app, {"output": str(tmp_path)}, {
@@ -57,21 +48,9 @@ def test_chemical_run_keeps_its_explicit_policy_on_reopen(tmp_path):
     assert value["chemistry_policy"] == "chon"
 
 
-def test_legacy_metadata_uses_input_as_molecule_and_reports_unknown_settings(tmp_path):
-    app, messages = loader()
-    value = AdsorptionApp._load_run_settings(app, {"output": str(tmp_path)}, {
-        "input": "smiles:O", "source": "PubChem", "poscar": "legacy/POSCAR",
-        "repeat": [1, 1, 1], "sampling": {"anchors": "all", "surface_side": "top"},
-    })
-    assert value["adsorbate"] == "smiles:O"
-    assert value["poscar"] == "legacy/POSCAR"
-    assert value["anchors"] == "all"
-    assert messages and "未记录" in messages[0]
-
-
 def test_malformed_task_settings_fall_back_to_core_metadata(tmp_path):
     app, messages = loader()
-    atomic_json(tmp_path / "task_settings.json", {"settings": ["invalid"]})
+    atomic_json(tmp_path / "task_settings.json", {"schema_version": "adsorption-task-settings-2", "settings": ["invalid"]})
     value = AdsorptionApp._load_run_settings(app, {"output": str(tmp_path)}, {
         "effective_config": {"adsorbate": "name:H2", "poscar": "POSCAR"},
     })
@@ -82,7 +61,7 @@ def test_malformed_task_settings_fall_back_to_core_metadata(tmp_path):
 def test_unrecorded_legacy_settings_do_not_pretend_current_settings_are_run_inputs(tmp_path):
     app, messages = loader()
     assert AdsorptionApp._load_run_settings(app, {"output": str(tmp_path)}, {}) is None
-    assert "未记录可复用设置" in messages[0]
+    assert "缺少当前 effective_config" in messages[0]
 
 
 def test_recent_transition_flushes_pending_browser_state_before_open(tmp_path):

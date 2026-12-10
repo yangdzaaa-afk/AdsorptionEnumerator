@@ -104,7 +104,7 @@ def test_per_model_routing_excludes_duplicates_checks_hashes_and_references(tmp_
     assert "参考方法" in str(report["decisions"][4]["reasons"])
 
 
-@pytest.mark.parametrize("mode", ["single_point", "screen_relax", "relax"])
+@pytest.mark.parametrize("mode", ["single_point", "screen_relax", "direct_relax"])
 @pytest.mark.usefixtures("requires_real_soap")
 def test_no_applicable_model_preserves_sources_and_publishes_chinese_fallback(tmp_path, monkeypatch, mode):
     result = geometric_run(tmp_path / "source")
@@ -148,9 +148,10 @@ def test_reselection_rejects_replaced_weights_even_without_expected_checksum(tmp
     checkpoint.write_bytes(b"independent mechanics fixture")
     @contextmanager
     def engine(config, **kwargs):
+        from adsorption_support.model_identity import model_identity
         calculator = CoordinateScore()
         calculator.model_info = {"name": "nonphysical-test", "checkpoint_sha256": checkpoint_digest(checkpoint),
-            "head_or_task": "oc20_usemppbe"}
+            "head_or_task": "oc20_usemppbe", "identity": model_identity(config, checkpoint_digest(checkpoint))}
         yield calculator
     monkeypatch.setattr("adsorption_support.single_point.LocalModelCalculator", engine)
     record = refine_result(result["output"], {"site_backends": ["native"], "model_mode": "single_point",

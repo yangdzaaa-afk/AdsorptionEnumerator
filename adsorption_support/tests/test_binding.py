@@ -145,13 +145,13 @@ def test_free_orientations_are_reproducible_rigid_and_not_anchored():
 
 
 def test_free_pose_uses_each_atoms_own_weak_clearance_instead_of_largest_radius():
-    from ase.data import atomic_numbers, covalent_radii
+    from ase.data import atomic_numbers, vdw_radii
     molecule = Molecule(["C", "H"], [[0, 0, 1.1], [0, 0, 0]])
     mode = {"kind": "free", "anchors": (), "priority": 1, "denticity": 0}
     surface_site = site([atom(0, [0, 0, 0])])
     surface_site["surface_atoms"][0].pop("target_distance")
     poses = list(iter_binding_poses(molecule, [surface_site], [mode], options(free_orientations=16), seed=9))
-    targets = np.array([(covalent_radii[atomic_numbers[symbol]] + covalent_radii[29]) * 1.45
+    targets = np.array([(vdw_radii[atomic_numbers[symbol]] + vdw_radii[29])
                         for symbol in ("C", "H")])
     for pose in poses:
         residuals = np.linalg.norm(pose["coords"], axis=1) - targets

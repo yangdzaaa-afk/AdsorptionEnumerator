@@ -237,6 +237,7 @@ def screen_single_points(run, settings, *, cancel_event=None, log=None, calculat
             for row in accepted_rows(ledger):
                 check_cancel()
                 geometry_rows.append({"candidate_id": row["candidate_id"], "contact_class": contact_class(row),
+                    "contact_status": row.get("contact_status", "unknown"),
                     "conformer_id": row.get("conformer_id"), "status": "not_evaluated",
                     "geometry_summary": pose_summary(row["coords"], first_slab, first_symbols, row.get("surface_side", "top")),
                     "training_environment": training_environment(row, first_symbols, first_slab)})
@@ -294,7 +295,8 @@ def screen_single_points(run, settings, *, cancel_event=None, log=None, calculat
                     saved = cached_by_id.get(row["candidate_id"])
                     if not saved or saved.get("source_file") != row["file"] or saved.get("input_sha256") != digest:
                         raise ValueError(f"候选 {row['candidate_id']} 缺少匹配分数或源文件已改变；拒绝复用。")
-                item = {"candidate_id": row["candidate_id"], "source_file": row["file"],
+                from .contact_quality import fields as contact_quality
+                item = {**contact_quality(row), "candidate_id": row["candidate_id"], "source_file": row["file"],
                         "contact_class": contact_class(row), "input_sha256": digest,
                         "conformer_id": row.get("conformer_id"), "geometry_valid": False,
                         "status": "failed", "state": "original_scored", "coordinates_changed": False}
@@ -498,6 +500,8 @@ def screen_single_points(run, settings, *, cancel_event=None, log=None, calculat
                     model_tables=selection_tables,
                     thresholds=settings.grouping, permutations=permutations, cancel_event=cancel_event,
                     progress=lambda n,t,g:say(f"相似分组 {n}/{t}；当前 {g} 组"))
+            from .contact_quality import annotate_plan
+            annotate_plan(plan, candidates)
             record["final_selection"] = plan
             atomic_json(directory/("training_selection.json" if training else "similarity_groups.json"), plan)
             say(f"训练数据选样：推荐 {len(plan['indices'])} 个原始构型供 VASP 能量和力标注，未应用低能窗口。" if training else

@@ -43,8 +43,8 @@ def test_exact_reference_coexists_with_independent_atom_mapped_ensemble(smiles):
     assert metadata == repeat_metadata
     for first, second in zip(output, repeated, strict=True):
         np.testing.assert_array_equal(first.cart_coords, second.cart_coords)
-    legacy, _ = build_conformers(original, None, count=10)
-    assert len(legacy) == 1
+    reference, _ = build_conformers(original, None, count=10, reference_policy="reference_only")
+    assert len(reference) == 1
 
 
 def test_terminal_oh_hydrogen_moves_while_heavy_atoms_and_anchor_stay_fixed():

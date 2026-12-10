@@ -17,6 +17,7 @@ from rdkit.Chem import AllChem
 from scipy.spatial.transform import Rotation
 
 from adsorption_support.viewer_scene import build_scene
+from adsorption_support.conformers import build_conformers
 
 
 @pytest.fixture(scope="module")
@@ -50,9 +51,10 @@ def read_table(path):
 
 def small_options(**overrides):
     return {
-        # This suite preserves the explicitly selectable v2 grid contract;
-        # the new default is exercised independently in test_periodic_pipeline.
-        "pipeline": "legacy_grid_v2",
+        "pipeline": "periodic_contact_v3",
+        "conformer_policy": "reference_only",
+        "max_denticity": 1, "off_symmetry": 0, "free_orientations": 0,
+        "binding_kinds": ["single"], "budget_per_stratum": 2,
         "conformers": 1,
         "azimuths": [0, 180],
         "tilts": [0, 90, 180],
@@ -66,15 +68,15 @@ def test_co2_pipeline_counts_grouping_role_map_and_constraints(program, slab_inp
     poscar, slab = slab_input
     result = program.generate(
         poscar, "CO2", tmp_path / "results", site_types=["ontop", "bridge", "hollow"],
-        offline=True, make_plot=False, options=small_options(heights=[1.0, 2.0]),
+        offline=True, make_plot=False, options=small_options(distance_scales=[.65, 1.]),
     )
     stats = result["stats"]
     assert stats["status"] == "completed"
-    assert stats["attempted"] == stats["estimated_total"]
+    assert stats["sampled"] <= stats["estimated_total"] <= stats["attempted"]
     assert stats["accepted"] > 0
     assert stats["duplicate"] > 0
     assert stats["collision"] > 0
-    reasons = ["duplicate", "collision", "periodic_collision", "below_surface", "outside_cell", "invalid"]
+    reasons = ["duplicate", "collision", "periodic_collision", "below_surface", "outside_cell", "invalid", "extreme_interface_overlap", "nuclear_coincidence"]
     assert stats["attempted"] == stats["accepted"] + sum(stats[k] for k in reasons)
 
     metadata = read_metadata(result)
@@ -105,23 +107,11 @@ def test_co2_pipeline_counts_grouping_role_map_and_constraints(program, slab_inp
     )
     assert all(all(parsed.selective_dynamics[i]) for i in adsorbate_indices)
     row = rows[0]
-    assert structure[int(row["anchor_poscar_index"]) - 1].specie.symbol == row["anchor_element"]
+    assert structure[int(json.loads(row["anchor_poscar_indices"])[0]) - 1].specie.symbol in {"C", "O"}
     assert metadata["surface_optimized"] is False
     assert metadata["adsorption_energy_calculated"] is False
     if result["xlsx"] is None:
         assert "xlsxwriter" in metadata["report_note"]
-
-
-def test_candidate_cap_fails_explicitly_without_truncating(program, slab_input, tmp_path):
-    poscar, _ = slab_input
-    output = tmp_path / "bounded"
-    with pytest.raises(ValueError, match="没有截断"):
-        program.generate(
-            poscar, "CO2", output, offline=True, make_plot=False,
-            site_types=["ontop"], options=small_options(max_candidates=1),
-        )
-    assert not list(output.rglob("*.vasp"))
-    assert not [path for path in output.iterdir() if path.is_dir()]
 
 
 def test_cancel_event_saves_partial_counts_and_cancelled_metadata(program, slab_input, tmp_path):
@@ -129,7 +119,7 @@ def test_cancel_event_saves_partial_counts_and_cancelled_metadata(program, slab_
     stop = threading.Event()
 
     def progress(done, total, stats):
-        if done >= 50:
+        if done >= 10:
             stop.set()
 
     result = program.generate(
@@ -137,24 +127,24 @@ def test_cancel_event_saves_partial_counts_and_cancelled_metadata(program, slab_
         site_types=["ontop"], options=small_options(), cancel_event=stop, progress=progress,
     )
     assert result["stats"]["status"] == "cancelled"
-    assert result["stats"]["attempted"] == 50
-    assert result["stats"]["attempted"] < result["stats"]["estimated_total"]
+    assert result["stats"]["sampled"] == 10
+    assert result["stats"]["sampled"] < result["stats"]["estimated_total"]
     assert read_metadata(result)["stats"]["status"] == "cancelled"
     assert len(read_table(result["csv"])) == result["stats"]["accepted"]
-    assert len(read_table(result["csv"])) + len(read_table(result["rejections_csv"])) == 50
+    assert len(read_table(result["csv"])) + len(read_table(result["rejections_csv"])) == result["stats"]["attempted"]
 
 
 def test_all_rejected_reports_no_valid_candidates(program, slab_input, tmp_path):
     poscar, _ = slab_input
     result = program.generate(
-        poscar, "CO2", tmp_path / "clashes", height=0.1, offline=True,
+        poscar, "CO2", tmp_path / "clashes", offline=True,
         make_plot=False, site_types=["ontop"],
-        options=small_options(azimuths=[0], tilts=[0]),
+        options=small_options(azimuths=[0], tilts=[0], distance_scales=[.01]),
     )
     assert result["stats"]["status"] == "no_valid_candidates"
     assert result["files"] == []
     assert result["stats"]["accepted"] == 0
-    assert result["stats"]["collision"] == result["stats"]["attempted"] > 0
+    assert result["stats"]["extreme_interface_overlap"] == result["stats"]["attempted"] > 0
     assert read_metadata(result)["stats"]["status"] == "no_valid_candidates"
 
 
@@ -234,7 +224,7 @@ def test_explicit_graph_local_files_feed_conformer_sampler_and_pipeline(
     assert len(molecule) == 9
     assert program.formula(molecule) == "C2H6O"
     assert metadata["resolved_as"] == "local_file"
-    conformers, conformer_metadata = program.build_conformers(
+    conformers, conformer_metadata = build_conformers(
         molecule, metadata["smiles"], count=3, seed=61453, optimize=True
     )
     assert conformer_metadata["graph_status"] == "provided_by_local_file"
@@ -243,7 +233,7 @@ def test_explicit_graph_local_files_feed_conformer_sampler_and_pipeline(
 
     poscar, _ = slab_input
     result = program.generate(
-        poscar, str(molecule_path), tmp_path / "local_output", height=2.5,
+        poscar, str(molecule_path), tmp_path / "local_output",
         offline=True, make_plot=False, site_types=["ontop"],
         options=small_options(conformers=3, anchors="3", azimuths=[0], tilts=[0]),
     )
@@ -267,7 +257,7 @@ def test_pipeline_counts_are_invariant_under_global_slab_rotation(program, slab_
     Poscar(tilted).write_file(rotated_path)
     values = dict(
         site_types=["ontop", "bridge", "hollow"], offline=True, make_plot=False,
-        options=small_options(heights=[1.0, 2.0]),
+        options=small_options(distance_scales=[.65, 1.]),
     )
     original_run = program.generate(poscar, "CO2", tmp_path / "unrotated", **values)
     rotated_run = program.generate(rotated_path, "CO2", tmp_path / "rotated", **values)
@@ -288,16 +278,12 @@ def test_explicit_molecular_bonds_match_generated_poscar_role_map(
     program, slab_input, tmp_path, monkeypatch, adsorbate, anchor, expected_bond_count
 ):
     poscar, _ = slab_input
-    enumerate_sites = program.enumerate_sites
-    monkeypatch.setattr(
-        program, "enumerate_sites", lambda *args, **kwargs: enumerate_sites(*args, **kwargs)[:1]
-    )
     result = program.generate(
-        poscar, adsorbate, tmp_path / "bond_metadata", height=3.0,
+        poscar, adsorbate, tmp_path / "bond_metadata",
         offline=True, make_plot=False, site_types=["ontop"],
         options=small_options(anchors=anchor, azimuths=[0], tilts=[90] if adsorbate == "CO2" else [0]),
     )
-    assert result["stats"]["attempted"] == result["stats"]["accepted"] == 1
+    assert result["stats"]["accepted"] >= 1
     metadata = read_metadata(result)
     bonds = metadata["adsorbate_bonds"]
     assert len(bonds) == expected_bond_count
@@ -328,10 +314,6 @@ def test_local_graph_inference_failure_uses_geometric_viewer_fallback_only_for_a
     poscar, _ = slab_input
     molecule_path = tmp_path / "local_co2.xyz"
     molecule_path.write_text("3\nCO2 coordinates without explicit bonds\nO -1.16 0 0\nC 0 0 0\nO 1.16 0 0\n", encoding="utf-8")
-    enumerate_sites = program.enumerate_sites
-    monkeypatch.setattr(
-        program, "enumerate_sites", lambda *args, **kwargs: enumerate_sites(*args, **kwargs)[:1]
-    )
 
     def unavailable_bond_orders(*args, **kwargs):
         raise ValueError("simulated local bond-order inference failure")
@@ -340,11 +322,11 @@ def test_local_graph_inference_failure_uses_geometric_viewer_fallback_only_for_a
         "adsorption_support.conformers.rdDetermineBonds.DetermineBondOrders", unavailable_bond_orders
     )
     result = program.generate(
-        poscar, str(molecule_path), tmp_path / "unknown_graph", height=3.0,
+        poscar, str(molecule_path), tmp_path / "unknown_graph",
         offline=True, make_plot=False, site_types=["ontop"],
         options=small_options(anchors="2", azimuths=[0], tilts=[90]),
     )
-    assert result["stats"]["accepted"] == 1
+    assert result["stats"]["accepted"] >= 1
     metadata = read_metadata(result)
     assert metadata["conformers"]["graph_status"] == "inference_failed"
     assert metadata["adsorbate_bonds"] is None

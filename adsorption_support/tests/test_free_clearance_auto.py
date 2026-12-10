@@ -112,12 +112,7 @@ def test_periodic_free_placement_finds_real_exposed_neighbours_and_cross_ab_imag
     assert limiting["image"][2] == 0
 
 
-def test_auto_skips_unconstrained_zero_height_pose_while_legacy_keeps_old_placement():
+def test_unconstrained_zero_height_pose_is_not_an_adsorption_proposal():
     mol = molecule()
     reference = site([copper(0, [0., 0., 0.])])
     assert not face_poses(mol, reference, pool=reference["surface_atoms"])
-    legacy = face_poses(mol, reference, policy="legacy", pool=reference["surface_atoms"])
-    assert len(legacy) == 1
-    np.testing.assert_allclose(legacy[0]["coords"].mean(axis=0), [0., 0., 0.], atol=1e-12)
-    np.testing.assert_allclose(pdist(legacy[0]["coords"]), pdist(mol.cart_coords), atol=1e-9)
-    assert legacy[0]["distance_plan"]["limiting_clearance"] is None

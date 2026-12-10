@@ -14,8 +14,6 @@ import os
 import re
 import sys
 from dataclasses import asdict
-from datetime import datetime, timezone
-from itertools import product
 from pathlib import Path
 from typing import Any, Callable, Iterable
 
@@ -25,22 +23,13 @@ import matplotlib
 
 matplotlib.use("Agg")
 from matplotlib import pyplot as plt
-from pymatgen.analysis.adsorption import AdsorbateSiteFinder
 from pymatgen.core import Molecule, Structure
-from pymatgen.io.vasp.inputs import Poscar
 
-from adsorption_support.conformers import build_conformers
-from adsorption_support.geometry import (
-    GeometryFilter, SamplingOptions, SurfaceDeduplicator, orient_coordinates,
-    select_anchors, surface_frame, unwrap_slab,
-)
-from adsorption_support.reporting import write_reports
-from adsorption_support.identity import identity_text, with_identity
-from adsorption_support.surface_input import inspect_surface, preflight_text, read_surface_structure
+from adsorption_support.geometry import SamplingOptions, surface_frame
+from adsorption_support.identity import with_identity
 
 
 SITE_TYPES = ("ontop", "bridge", "hollow")
-DEFAULT_HEIGHT = 2.0
 DEFAULT_REPEAT = (1, 1, 1)
 DEFAULT_SEED = 0xF00D
 
@@ -110,7 +99,8 @@ def molecule_from_smiles(smiles: str, seed: int = DEFAULT_SEED, optimize: bool =
             status = AllChem.EmbedMolecule(mol, randomSeed=int(seed), useRandomCoords=True)
         if status != 0:
             raise InputError(f"SMILES 已识别，但无法生成 3D 坐标：{smiles}")
-        if optimize:
+        from adsorption_support.conformers import force_field_qualification
+        if optimize and force_field_qualification(mol)["electronic_eligible"]:
             try:
                 if AllChem.MMFFHasAllMoleculeParams(mol):
                     AllChem.MMFFOptimizeMolecule(mol, maxIters=500)
@@ -266,7 +256,7 @@ def resolve(value: str, cache_path: Path, offline: bool = False,
             smiles = meta["smiles"]
     else:
         # A valid SMILES wins over an ambiguous formula/name. The one-letter
-        # C input remains the legacy single carbon atom; use smiles:C for CH4.
+        # Element symbols identify atoms; use smiles:C for CH4.
         Chem, _ = rdkit_modules()
         parsed = None if k == "c" else Chem.MolFromSmiles(lookup)
         if parsed is not None:
@@ -295,54 +285,6 @@ def formula(molecule: Molecule) -> str:
     return "".join(x + (str(int(counts[x])) if counts[x] != 1 else "") for x in order)
 
 
-def enumerate_sites(asf: AdsorbateSiteFinder, site_types: Iterable[str],
-                    find_args: dict[str, Any]) -> list[dict[str, Any]]:
-    found = asf.find_adsorption_sites(**find_args)
-    records = []
-    for site_type in site_types:
-        for index, coord in enumerate(found.get(site_type, []), 1):
-            records.append({"site_type": site_type, "site_index": index,
-                            "coordinate": np.asarray(coord, dtype=float)})
-    return records
-
-
-def analyze(structure: Structure, adsorbate_count: int, filename: str,
-            site_type: str, site_index: int, anchor_index: int | None = None) -> dict[str, Any]:
-    base_count = len(structure) - adsorbate_count
-    if base_count <= 0:
-        raise ValueError("吸附结构中没有基底原子。")
-    ads_indices = range(base_count, len(structure))
-    normal, _ = surface_frame(structure)
-    anchor = (base_count + anchor_index if anchor_index is not None
-              else min(ads_indices, key=lambda i: np.dot(structure[i].coords, normal)))
-    atoms = [{"index": i, "element": structure[i].specie.symbol,
-              "distance": structure.get_distance(anchor, i), "z": np.dot(structure[i].coords, normal)}
-             for i in range(base_count)]
-    atoms.sort(key=lambda atom: atom["distance"])
-    nearest, second = atoms[:3], atoms[3:6]
-    zmean = np.mean([atom["z"] for atom in nearest]) if nearest else 0
-    next_layer = sorted((a for a in atoms if a["z"] < zmean - 1.0),
-                        key=lambda a: a["distance"])[:3]
-    cos_z = "None"
-    if next_layer:
-        sub = next_layer[0]["index"]
-        _, image = structure[anchor].distance_and_image(structure[sub])
-        vector = structure[sub].coords + structure.lattice.get_cartesian_coords(image) - structure[anchor].coords
-        if np.linalg.norm(vector) > 0:
-            cos_z = float(abs(np.dot(vector, normal)) / np.linalg.norm(vector))
-    def elements(items):
-        return "-".join(item["element"] for item in items)
-
-    def distances(items):
-        return "-".join(f'{item["distance"]:.3f}' for item in items)
-    return {"original_filename": filename, "site_type": site_type, "site_index": site_index,
-            "anchor_element": structure[anchor].specie.symbol,
-            "nearest_3": elements(nearest), "nearest_3_dist": distances(nearest),
-            "second_3": elements(second), "second_3_dist": distances(second),
-            "next_layer": elements(next_layer), "next_layer_dist": distances(next_layer),
-            "subsurface_cos_normal": cos_z}
-
-
 def plot_sites(slab: Structure, records: list[dict[str, Any]], path: Path, title: str) -> None:
     fig, ax = plt.subplots(figsize=(12, 10))
     _, frame = surface_frame(slab)
@@ -368,207 +310,16 @@ def plot_sites(slab: Structure, records: list[dict[str, Any]], path: Path, title
     plt.close(fig)
 
 
-def _generate_legacy(poscar: Path, adsorbate: str, output: Path, height: float = DEFAULT_HEIGHT,
+def generate(poscar: Path, adsorbate: str, output: Path,
              site_types: Iterable[str] = SITE_TYPES, repeat: Iterable[int] = DEFAULT_REPEAT,
-             offline: bool = False, seed: int = DEFAULT_SEED, optimize: bool = True,
-             make_plot: bool = True, log: Callable[[str], None] | None = None, *,
-             options=None, cancel_event=None, progress=None) -> dict[str, Any]:
-    say = log or print
-    sampling = SamplingOptions.from_dict(options, height=height)
-    if sampling.surface_side != "top":
-        raise ValueError("旧高度网格仅支持 top；双面或下表面请使用 periodic_contact_v3。")
-    selected = tuple(dict.fromkeys(site_types))
-    if not selected or any(value not in SITE_TYPES for value in selected):
-        raise ValueError("至少选择一种 ontop/bridge/hollow 位点。")
-    if len(tuple(repeat)) != 3 or any(int(x) != float(x) or int(x) < 1 for x in repeat):
-        raise ValueError("Repeat 需要三个正整数。")
-    repeat = tuple(int(x) for x in repeat)
-    if repeat[2] != 1:
-        raise ValueError("表面模型只沿 a、b 扩胞，请将 Repeat 的第三个数设为 1。")
-    poscar, output = Path(poscar).resolve(), Path(output).resolve()
-    original = read_surface_structure(poscar)
-    surface_preflight = inspect_surface(original, mode=sampling.geometry_mode)
-    say(preflight_text(surface_preflight))
-    slab = unwrap_slab(original)
-    slab.make_supercell(repeat)
-    normal, frame = surface_frame(slab)
-    output.mkdir(parents=True, exist_ok=True)
-    # Resolve only; the multi-conformer engine owns all optional optimization.
-    molecule, meta = resolve(adsorbate, output / "molecule_cache.json", offline, seed, False)
-    molecule, meta = with_identity(molecule, meta, charge=sampling.molecular_charge,
-                                   multiplicity=sampling.molecular_multiplicity)
-    say(identity_text(molecule, meta, formula(molecule)))
-    say(f"吸附物：{formula(molecule)}，原子数 {len(molecule)}；解析方式：{meta.get('resolved_as')}")
-    say("正在采样分子内部构象……")
-    conformers, conformer_meta = build_conformers(
-        molecule, meta.get("smiles"), count=sampling.conformers, seed=seed,
-        optimize=optimize, rmsd_threshold=sampling.conformer_rmsd,
-        energy_window=sampling.energy_window,
-        preserve_reference=sampling.reference_geometry,
-        prune_energy=sampling.energy_prune,
-    )
-    if not conformers:
-        raise ValueError("没有可用的分子内部构象。")
-    if conformer_meta["status"] == "single_conformer":
-        say(f"内部构象：仅保留输入结构（{conformer_meta.get('reason')}）")
-    else:
-        say(f"内部构象：生成 {conformer_meta['generated_count']}，去重/筛选后 {len(conformers)}")
-    molecule = conformers[0]
-    symbols = [site.specie.symbol for site in molecule]
-    anchors = select_anchors(molecule, sampling.anchors)
-    say("结合原子（分子内索引从1开始）：" + ", ".join(f"{i+1}:{symbols[i]}" for i in anchors))
-    asf = AdsorbateSiteFinder(slab, mi_vec=normal.tolist())
-    records = enumerate_sites(asf, selected, {"distance": 0.0, "positions": selected,
-                                            "symm_reduce": .01 if sampling.site_symmetry else 0})
-    if not records:
-        raise ValueError(f"没有找到所选位点：{', '.join(selected)}")
-    counts = {site_type: sum(r["site_type"] == site_type for r in records) for site_type in selected}
-    say("位点枚举：" + ", ".join(f"{k}={v}" for k, v in counts.items()))
-    estimate = (len(records) * len(conformers) * len(anchors) * len(sampling.azimuths)
-                * len(sampling.tilts) * len(sampling.rolls) * len(sampling.heights))
-    if estimate > sampling.max_candidates:
-        raise ValueError(f"组合数 {estimate:,} 超过设置的上限 {sampling.max_candidates:,}。"
-                         "请降低采样密度或提高 max_candidates；本次没有截断采样。")
-    label = formula(molecule).lower()
-    run = output / f"{label}_{datetime.now(timezone.utc):%Y%m%d_%H%M%S_%f}"
-    run.mkdir(exist_ok=False)
-    rows, rejected, files = [], [], []
-    stats = dict.fromkeys(("attempted", "accepted", "duplicate", "similarity", "collision", "periodic_collision",
-                           "below_surface", "outside_cell", "invalid"), 0)
-    stats.update(estimated_total=estimate, status="running")
-    checker = GeometryFilter(slab, sampling)
-    deduplicator = SurfaceDeduplicator(slab, symbols, tolerance=sampling.dedup_tol)
-    similar = (SurfaceDeduplicator(slab, symbols, tolerance=sampling.similarity_tol,
-                                  slab_tolerance=sampling.similarity_tol)
-               if sampling.similarity_tol > 0 else None)
-    if similar:
-        say(f"实用精简：近似表面/吸附物容差 {sampling.similarity_tol:.3f} Å；"
-            "近似归组保留代表，不代表严格重复。")
-    else:
-        say("精简模式：仅严格几何去重。")
-    elements = list(dict.fromkeys([site.specie.symbol for site in slab] + symbols))
-    all_symbols = [site.specie.symbol for site in slab] + symbols
-    order = sorted(range(len(all_symbols)), key=lambda i: elements.index(all_symbols[i]))
-    index_map = {old: new + 1 for new, old in enumerate(order)}
-    say(f"将检查 {estimate:,} 个组合；每次运行写入独立目录：{run}")
-    if progress:
-        progress(0, estimate, dict(stats))
-    for site, conformer, anchor, azimuth, tilt, roll, gap in product(
-        records, conformers, anchors, sampling.azimuths, sampling.tilts,
-        sampling.rolls, sampling.heights,
-    ):
-        if cancel_event is not None and cancel_event.is_set():
-            stats["status"] = "cancelled"
-            break
-        coords = orient_coordinates(conformer, anchor, frame, azimuth, tilt, roll)
-        coords += site["coordinate"] + gap * normal
-        record = {
-            "candidate_id": stats["attempted"] + 1, "site_type": site["site_type"],
-            "site_index": site["site_index"], "anchor_index": anchor + 1,
-            "anchor_element": symbols[anchor],
-            "anchor_poscar_index": index_map[len(slab) + anchor],
-            "conformer_id": conformer.properties.get("conformer_id", 0),
-            "azimuth": azimuth, "tilt": tilt, "roll": roll, "height": gap,
-            "isolated_energy_kcal_mol": conformer.properties.get("energy_kcal_mol"),
-        }
-        reason, metrics = checker.check(coords, symbols, site["coordinate"])
-        stats["attempted"] += 1
-        record.update(metrics)
-        if reason is None and deduplicator.is_duplicate(coords):
-            reason = "duplicate"
-        if reason is None and similar is not None and similar.is_duplicate(coords):
-            reason = "similarity"
-            match = similar.last_match
-            record.update(
-                representative_file=rows[match["index"]]["file"],
-                adsorbate_max_displacement=match["max_displacement"],
-                substrate_max_displacement=match["slab_displacement"],
-            )
-        if reason:
-            stats[reason] += 1
-            rejected.append({**record, "reason": reason})
-        else:
-            stats["accepted"] += 1
-            filename = (f'{label}_{site["site_type"]}{site["site_index"]:03d}'
-                        f'_a{anchor+1:02d}_{stats["accepted"]:06d}.vasp')
-            structure = slab.copy()
-            for symbol, coordinate in zip(symbols, coords, strict=True):
-                properties = {"selective_dynamics": [True, True, True]} if (
-                    "selective_dynamics" in slab.site_properties) else None
-                structure.append(symbol, coordinate, coords_are_cartesian=True,
-                                 properties=properties)
-            grouped = Structure.from_sites([structure[i] for i in order], to_unit_cell=False)
-            Poscar(grouped, comment=f"{formula(molecule)} initial adsorption candidate").write_file(run / filename)
-            record.update(analyze(structure, len(conformer), filename, site["site_type"],
-                                  site["site_index"], anchor_index=anchor))
-            record.update(file=filename, adsorbate_formula=formula(conformer))
-            rows.append(record)
-            files.append(str(run / filename))
-        if progress and (stats["attempted"] % 50 == 0 or stats["attempted"] == estimate):
-            progress(stats["attempted"], estimate, dict(stats))
-    if stats["status"] == "running":
-        stats["status"] = "completed" if files else "no_valid_candidates"
-    plot_path = run / "adsorption_sites.png" if make_plot else None
-    if plot_path:
-        plot_sites(slab, records, plot_path, f"{label}: {len(records)} sites, {len(files)} accepted poses")
-    metadata = {
-        **meta, "schema_version": "adsorption-enumerator-2.1", "formula": formula(molecule),
-        "scientific_defaults_version": "legacy-grid-3.0.0",
-        "molecular_charge": meta["identity"]["molecular_charge"],
-        "molecular_spin_multiplicity": meta["identity"]["spin_multiplicity"],
-        "poscar": str(poscar), "surface_normal": normal.tolist(), "site_types": list(selected),
-        "site_counts": counts, "repeat": list(repeat), "seed": seed,
-        "sampling": asdict(sampling), "conformers": conformer_meta, "stats": stats,
-        "surface_preflight": surface_preflight,
-        "slab_atom_count": len(slab), "adsorbate_atom_count": len(molecule),
-        "adsorbate_poscar_indices": [index_map[i] for i in range(len(slab), len(all_symbols))],
-        "adsorbate_bonds": [
-            {"i": index_map[len(slab) + bond["i"]],
-             "j": index_map[len(slab) + bond["j"]], "order": bond["order"]}
-            for bond in molecule.properties.get("molecular_bonds", [])
-        ] if "molecular_bonds" in molecule.properties else None,
-        "adsorbate_bond_source": conformer_meta.get("graph_status", "unknown"),
-        "substrate_poscar_indices": [index_map[i] for i in range(len(slab))],
-        "symmetry_operation_count": len(deduplicator.operations),
-        "similarity_operation_count": len(similar.operations) if similar else 0,
-        "similarity_max_substrate_displacement": max(similar.operation_residuals) if similar else None,
-        "similarity_note": "Direct representative matching, no transitive chaining; approximate surface symmetry, not exact duplicates." if similar else None,
-        "surface_optimized": False, "adsorption_energy_calculated": False,
-        "sampling_scope": "Finite specified angle/height grids and ETKDG molecular conformers; top face; single-atom anchors.",
-        "deduplication": "Fixed slab symmetries preserving surface normal and constraints; in-plane PBC; element permutation; no free alignment.",
-        "min_image_distance_note": "Null means no periodic image atom within the maximum clash search radius, not an unbounded distance measurement.",
-        "output_files": files, "site_plot": str(plot_path) if plot_path else None,
-    }
-    report = write_reports(run, rows, rejected, metadata)
-    say(f"检查 {stats['attempted']:,}；保留 {len(files):,}；重复 {stats['duplicate']:,}；"
-        f"近似归组 {stats['similarity']:,}；"
-        f"几何剔除 {stats['attempted'] - len(files) - stats['duplicate'] - stats['similarity']:,}")
-    say(f"输出目录：{run}")
-    if not report.get("xlsx"):
-        say("当前环境未安装 xlsxwriter，已保存 CSV；安装 requirements 中的依赖后可同时输出 XLSX。")
-    if progress:
-        progress(stats["attempted"], estimate, dict(stats))
-    return {**report, "files": files, "plot": str(plot_path) if plot_path else None,
-            "output": str(run), "stats": stats}
-
-
-def generate(poscar: Path, adsorbate: str, output: Path, height: float = DEFAULT_HEIGHT,
-             site_types: Iterable[str] = SITE_TYPES, repeat: Iterable[int] = DEFAULT_REPEAT,
-             offline: bool = False, seed: int = DEFAULT_SEED, optimize: bool = True,
+             offline: bool = True, seed: int = DEFAULT_SEED, optimize: bool = True,
              make_plot: bool = True, log: Callable[[str], None] | None = None, *,
              options=None, cancel_event=None, progress=None, resolver_callback=None, backend=None) -> dict[str, Any]:
-    sampling = SamplingOptions.from_dict(options, height=height)
+    sampling = SamplingOptions.from_dict(options)
     if backend is not None:
         from adsorption_support.backend_config import BackendOptions
         backend = BackendOptions.from_dict(backend)
         backend.validate_sampling(asdict(sampling))
-        if sampling.pipeline != "periodic_contact_v3":
-            raise ValueError("联合科学后端仅适用于周期接触生成流程。")
-    if sampling.pipeline == "legacy_grid_v2":
-        return _generate_legacy(poscar, adsorbate, output, height, site_types, repeat,
-                                offline, seed, optimize, make_plot, log,
-                                options=asdict(sampling), cancel_event=cancel_event,
-                                progress=progress)
     from adsorption_support.pipeline import generate_periodic
     return generate_periodic(
         poscar, adsorbate, output, sampling=sampling, site_types=site_types,
@@ -595,7 +346,6 @@ def parser() -> argparse.ArgumentParser:
     p.add_argument("--poscar", default="POSCAR")
     p.add_argument("--adsorbate", dest="adsorbate_option")
     p.add_argument("--output-dir", default="adsorption_output")
-    p.add_argument("--height", type=float, default=DEFAULT_HEIGHT, help="旧高度网格的锚点高度；v3使用接触距离先验")
     p.add_argument("--site-types", nargs="+", choices=SITE_TYPES, default=list(SITE_TYPES))
     p.add_argument("--repeat", nargs=3, type=int, default=list(DEFAULT_REPEAT), metavar=("NX", "NY", "NZ"))
     p.add_argument("--seed", type=int, default=DEFAULT_SEED)
@@ -605,61 +355,59 @@ def parser() -> argparse.ArgumentParser:
     network.add_argument("--online", dest="offline", action="store_false", help="显式允许查询 PubChem")
     p.add_argument("--no-opt", action="store_true", help="不优化孤立分子的内部构象")
     p.add_argument("--no-plot", action="store_true")
-    p.add_argument("--conformers", type=int, default=12, help="ETKDG 内部构象采样数")
+    p.add_argument("--conformers", type=int,  help="ETKDG 内部构象采样数")
     p.add_argument("--workflow-preset", help="记录交互方案版本；实际参数仍由本次命令指定")
-    p.add_argument("--anchors", default="heavy", help="heavy / all / 分子原子索引，例如 1,3")
-    p.add_argument("--chemistry-policy", choices=("chon", "geometry"), default="chon",
+    p.add_argument("--anchors",  help="heavy / all / 分子原子索引，例如 1,3")
+    p.add_argument("--chemistry-policy", choices=("chon", "geometry"),
                    help="chon：离线分析完整 CHON 分子的常规配位；geometry：保留全部几何假设")
-    p.add_argument("--required-anchor-indices", nargs="*", type=int, default=[],
+    p.add_argument("--required-anchor-indices", nargs="*", type=int,
                    help="必须同时结合的分子原子编号（1–2 个，独立于允许锚点集合）")
     p.add_argument("--binding-kinds", nargs="+", choices=("single", "chelate_same_center", "cross_center", "pi", "ring", "free", "triple"),
-                   default=["single", "chelate_same_center", "cross_center", "pi", "ring", "free"],
+
                    help="选择单齿、同中心双齿、跨中心双齿、π、环面或自由取向")
-    p.add_argument("--surface-region-indices", nargs="*", type=int, default=[],
+    p.add_argument("--surface-region-indices", nargs="*", type=int,
                    help="搜索区域的输入基底原子编号；扩胞时包含其全部复制")
-    p.add_argument("--surface-region-rule", choices=("any", "all"), default="any",
+    p.add_argument("--surface-region-rule", choices=("any", "all"),
                    help="至少一个(any)或全部(all)实际配位中心位于选区")
-    p.add_argument("--azimuths", nargs="+", type=float, default=[0, 90, 180, 270])
-    p.add_argument("--tilts", nargs="+", type=float, default=[0, 45, 90, 135, 180])
-    p.add_argument("--rolls", nargs="+", type=float, default=[0, 90, 180, 270])
-    p.add_argument("--heights", nargs="+", type=float, help="旧高度网格的多个锚点高度 (Å)，覆盖 --height")
-    p.add_argument("--conformer-rmsd", type=float, default=.25, help="孤立构象全原子 RMSD 阈值 (Å)")
-    p.add_argument("--energy-window", type=float, default=20, help="孤立分子力场能量窗 (kcal/mol)")
-    p.add_argument("--dedup-tol", type=float, default=.002, help="完整构型数值去重容差 (Å)")
-    p.add_argument("--similarity-tol", type=float, default=0, help="近似归组容差 (Å)；v3保留全部组员，0关闭")
-    p.add_argument("--collision-scale", type=float, default=.65, help="共价半径和的碰撞阈值系数")
-    p.add_argument("--max-candidates", type=int, default=200000,
-                   help="v3原始起点预算；稳定分层不足每层1个时报错，adaptive记录部分覆盖；v2为组合上限")
-    p.add_argument("--site-symmetry", action="store_true", help="仅v2预缩减等价位点；v3按完整构型去重")
-    p.add_argument("--pipeline", choices=("periodic_contact_v3", "legacy_grid_v2"), default="periodic_contact_v3")
-    p.add_argument("--search-strategy", choices=("stratified", "adaptive"), default="stratified",
+    p.add_argument("--azimuths", nargs="+", type=float)
+    p.add_argument("--tilts", nargs="+", type=float)
+    p.add_argument("--rolls", nargs="+", type=float)
+    p.add_argument("--conformer-rmsd", type=float,  help="孤立构象全原子 RMSD 阈值 (Å)")
+    p.add_argument("--energy-window", type=float,  help="孤立分子力场能量窗 (kcal/mol)")
+    p.add_argument("--dedup-tol", type=float,  help="完整构型数值去重容差 (Å)")
+    p.add_argument("--similarity-tol", type=float,  help="近似归组容差 (Å)；v3保留全部组员，0关闭")
+    p.add_argument("--collision-scale", type=float,  help="共价半径和的碰撞阈值系数")
+    p.add_argument("--max-candidates", type=int,
+                   help="原始起点预算；不足覆盖全部分层时明确记录未访问分层")
+    p.add_argument("--pipeline", choices=("periodic_contact_v3",))
+    p.add_argument("--search-strategy", choices=("stratified", "adaptive"),
                    help="stratified 稳定分层采样（默认）；adaptive 渐进自适应采样（实验）")
-    p.add_argument("--novelty-policy", choices=("retention", "structural"), default="retention",
+    p.add_argument("--novelty-policy", choices=("retention", "structural"),
                    help="adaptive 实验反馈：保留产出，或固定表面对称/周期/接触拓扑分级新颖性")
     p.add_argument("--local-refinement", action="store_true",
                    help="structural 实验模式：共用原始预算，围绕父候选约束旋转/自由位移")
-    p.add_argument("--novelty-archive", choices=("bounded", "stratified"), default="bounded")
-    p.add_argument("--local-search-policy", choices=("fixed", "multiscale"), default="fixed")
-    p.add_argument("--local-max-depth", type=int, default=3)
-    p.add_argument("--distance-scales", nargs="+", type=float, default=[.85, 1., 1.15], help="元素对接触距离先验的短/中/长倍率")
-    p.add_argument("--distance-policy", choices=("auto", "legacy"), default="auto",
-                   help="auto 按接触机制选择共价/范德华/氢键先验；legacy 重放旧距离规则")
-    p.add_argument("--free-orientations", type=int, default=4, help="每局部位点的Haar均匀自由取向数")
-    p.add_argument("--off-symmetry", type=int, default=2, help="面片内偏心位置采样预算")
-    p.add_argument("--max-denticity", type=int, choices=(1, 2, 3), default=2)
+    p.add_argument("--novelty-archive", choices=("bounded", "stratified"))
+    p.add_argument("--local-search-policy", choices=("fixed", "multiscale"))
+    p.add_argument("--local-max-depth", type=int)
+    p.add_argument("--distance-scales", nargs="+", type=float,  help="元素对接触距离先验的短/中/长倍率")
+    p.add_argument("--distance-policy", choices=("auto",),
+                   help="按接触机制选择共价/范德华/氢键先验")
+    p.add_argument("--free-orientations", type=int,  help="每局部位点的Haar均匀自由取向数")
+    p.add_argument("--off-symmetry", type=int,  help="面片内偏心位置采样预算")
+    p.add_argument("--max-denticity", type=int, choices=(1, 2, 3))
     p.add_argument("--joint-torsions", action="store_true", help="联合拟合可转单键与多锚点接触距离")
     p.add_argument("--experimental-multidentate", action="store_true", help="显式启用三锚点实验通道，含2+1分配")
-    p.add_argument("--torsion-max-evaluations", type=int, default=80)
-    p.add_argument("--conformer-policy", choices=("legacy", "auto_ensemble", "reference_only", "reference_ensemble", "resample"), default="legacy")
+    p.add_argument("--torsion-max-evaluations", type=int)
+    p.add_argument("--conformer-policy", choices=("auto_ensemble", "reference_only", "reference_ensemble", "resample"))
     p.add_argument("--site-catalog", help="复用独立基底位点库；核对结构、周期拓扑、参数和算法版本")
-    p.add_argument("--site-ids", dest="selected_site_ids", nargs="+", default=(), help="仅使用位点库中选定的位点身份")
-    p.add_argument("--site-selection-mode", choices=("reference", "pool", "combination"), default="reference")
-    p.add_argument("--site-sampling-policy", choices=("all", "representative_first_v1"), default="all")
-    p.add_argument("--site-combinations", type=json.loads, default=(), help="明确的多齿位点组合 JSON 数组")
-    p.add_argument("--terminal-hydrogen-rotations", type=int, choices=(0, 2, 3, 4, 6), default=0,
+    p.add_argument("--site-ids", dest="selected_site_ids", nargs="+",  help="仅使用位点库中选定的位点身份")
+    p.add_argument("--site-selection-mode", choices=("reference", "pool", "combination"))
+    p.add_argument("--site-sampling-policy", choices=("all", "representative_first_v1"))
+    p.add_argument("--site-combinations", type=json.loads,  help="明确的多齿位点组合 JSON 数组")
+    p.add_argument("--terminal-hydrogen-rotations", type=int, choices=(0, 2, 3, 4, 6),
                    help="表面放置后采样末端显式氢朝向；与全局姿态共用起点预算")
-    p.add_argument("--chemical-exploration-fraction", type=float, default=0., help="adaptive 中弱接触软规则探索的起点份额上限（0–0.25）")
-    p.add_argument("--constrained-internal-samples", type=int, default=0,
+    p.add_argument("--chemical-exploration-fraction", type=float,  help="adaptive 中弱接触软规则探索的起点份额上限（0–0.25）")
+    p.add_argument("--constrained-internal-samples", type=int,
                    help="每父候选的锚点约束内部构象提案上限（0–8；0 关闭），共用原始起点和拟合预算")
     p.add_argument("--fit-evaluation-budget", type=int, help="独立的双齿/三齿/柔性拟合残差调用上限；0 禁用拟合")
     p.add_argument("--training-perturbations", action="store_true", help="训练用途：同原始预算内生产可重放的受约束非平衡结构")
@@ -667,14 +415,16 @@ def parser() -> argparse.ArgumentParser:
     p.add_argument("--screening-strategy", choices=("geometry", "geometry_ml", "full_ml"))
     p.add_argument("--model-evaluation-budget", type=int, help="主模型及复核模型共用的单点尝试上限，不含优化步")
     p.add_argument("--training-output", choices=("all", "representative", "custom"))
-    p.add_argument("--budget-per-stratum", type=int, default=24, help="每环境×结合模式×内部构象的有限起点预算")
-    p.add_argument("--surface-side", choices=("top", "bottom", "both"), default="top")
-    p.add_argument("--geometry-mode", choices=("slab", "manual"), default="slab",
+    p.add_argument("--budget-per-stratum", type=int,  help="每环境×结合模式×内部构象的有限起点预算")
+    p.add_argument("--surface-side", choices=("top", "bottom", "both"))
+    p.add_argument("--geometry-mode", choices=("slab", "manual"),
                    help="slab 要求法向外部平面真空；manual 显式接收特殊几何并记录预检依据")
-    p.add_argument("--resample-reference", action="store_true", help="允许重新采样本地分子参考几何")
     p.add_argument("--energy-prune", action="store_true", help="显式启用孤立分子力场能量窗筛除，默认仅标记")
     p.add_argument("--molecular-charge", type=int, help="独立指定分子电荷；未给出时采用明确来源或标记未知")
     p.add_argument("--molecular-multiplicity", type=int, help="分子自旋多重度；未给出时采用参考来源或标记未知")
+    # Typed scientific defaults have one source, shared with desktop and TUI.
+    names = {action.dest for action in p._actions}
+    p.set_defaults(**{name: value for name, value in asdict(SamplingOptions()).items() if name in names})
     return p
 
 
@@ -754,14 +504,13 @@ def cli_settings(args):
     settings = {"poscar": str(Path(args.poscar).expanduser().resolve()),
             "adsorbate": args.adsorbate_option or args.adsorbate or "",
             "output": str(Path(args.output_dir).expanduser().resolve()),
-            "height": args.height, "site_types": args.site_types, "repeat": args.repeat,
+            "site_types": args.site_types, "repeat": args.repeat,
             "offline": args.offline, "seed": args.seed, "optimize": not args.no_opt,
             "make_plot": not args.no_plot,
-            "options": {"reference_geometry": not args.resample_reference,
-                        **{name: getattr(args, name) for name in (
-                            "conformers", "anchors", "chemistry_policy", "azimuths", "tilts", "rolls", "heights",
+            "options": {**{name: getattr(args, name) for name in (
+                            "conformers", "anchors", "chemistry_policy", "azimuths", "tilts", "rolls",
                             "conformer_rmsd", "energy_window", "dedup_tol", "similarity_tol", "collision_scale",
-                            "max_candidates", "site_symmetry", "pipeline", "search_strategy", "novelty_policy", "local_refinement",
+                            "max_candidates", "pipeline", "search_strategy", "novelty_policy", "local_refinement",
                             "novelty_archive", "local_search_policy", "local_max_depth", "distance_scales", "distance_policy", "free_orientations",
                             "off_symmetry", "max_denticity", "budget_per_stratum", "surface_side", "geometry_mode",
                             "energy_prune", "molecular_charge", "molecular_multiplicity", "surface_region_indices",
@@ -779,14 +528,17 @@ def cli_settings(args):
     elif args.backend_config:
         from adsorption_support.backend_config import load_backend_config
         settings["backend"] = load_backend_config(args.backend_config).as_dict()
+    elif os.environ.get("ADSORPTION_BACKEND_CONFIG"):
+        from adsorption_support.backend_config import load_backend_config
+        settings["backend"] = load_backend_config(os.environ["ADSORPTION_BACKEND_CONFIG"]).as_dict()
     if args.research_goal:
         from adsorption_support.backend_config import BackendOptions
-        backend = settings.get("backend") or {"site_backends": ["native"]}
+        backend = settings.get("backend") or {}
         settings["backend"] = BackendOptions.from_dict({**backend, "research_goal": args.research_goal}).as_dict()
     overrides = {key: getattr(args, key) for key in ("screening_strategy", "model_evaluation_budget", "training_output") if getattr(args, key) is not None}
     if overrides:
         from adsorption_support.backend_config import BackendOptions
-        settings["backend"] = BackendOptions.from_dict({**(settings.get("backend") or {"site_backends": ["native"]}), **overrides}).as_dict()
+        settings["backend"] = BackendOptions.from_dict({**(settings.get("backend") or {}), **overrides}).as_dict()
     return settings
 
 

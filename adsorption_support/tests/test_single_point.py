@@ -194,8 +194,8 @@ def test_secondary_failure_is_recorded_without_mislabeling_primary_scores(tmp_pa
     assert all(row['status'] == 'failed' for row in record['secondary_evaluations'][0]['evaluations'])
 
 
-def test_single_point_mode_validation_and_legacy_default():
-    assert BackendOptions.from_dict({}).model_mode == 'relax'
+def test_single_point_mode_validation_and_current_default():
+    assert BackendOptions.from_dict({}).model_mode == 'screen_relax'
     assert BackendOptions.from_dict({'model_mode': 'single_point', 'descriptor_budget': 20}).model_mode == 'single_point'
     with pytest.raises(ValueError, match='model_mode'):
         BackendOptions.from_dict({'model_mode': 'unknown'})

@@ -17,12 +17,13 @@ import numpy as np
 from pymatgen.core import Structure, Lattice
 
 from .geometry import unwrap_slab
-from .site_backends import enumerate_joint_sites, topology_key
+from .site_backends import enumerate_joint_sites
+from .site_identity import topology_key
 from .surface_input import inspect_surface, read_surface_structure
 from .task_store import atomic_json
 
 
-VERSION = "substrate-site-catalog-1"
+VERSION = "substrate-site-catalog-2"
 
 
 def json_value(value):
@@ -110,11 +111,13 @@ def build_catalog(slab, parameters, *, cancel_event=None):
         site["validation_status"] = "endpoint_and_direction_checked"
         site["accessibility"] = "finite_backend_geometric_proposal;probe_connectivity_unmeasured"
     from .site_symmetry import classify_sites
-    symmetry = classify_sites(slab, sites, cancel_event=cancel_event)
+    symmetry_cache = {}
+    symmetry = classify_sites(slab, sites, cancel_event=cancel_event, symmetry_cache=symmetry_cache)
     payload = {"schema_version": VERSION, "implementation": implementation_signature(),
         "substrate_signature": structure_signature(slab), "parameters": parameters,
         "structure": json_value(slab.as_dict()), "sites": json_value(sites),
-        "diagnostics": {**diagnostics, "symmetry": symmetry},
+        "diagnostics": {**diagnostics, "symmetry": symmetry,
+            "symmetry_operations": {str(tol): value.as_dict() for tol, value in symmetry_cache.items()}},
         "summary": {"total": len(sites), "by_type": dict(Counter(s["site_type"] for s in sites)),
             "environment_groups": len({s["environment_group"] for s in sites}),
             "symmetry_groups": symmetry["groups"],
@@ -163,13 +166,15 @@ def add_manual_site(payload, atom_images, *, displacement=(0., 0., 0.), normal=N
     site["site_index"] = max((s["site_index"] for s in sites if s["site_type"] == site["site_type"]), default=0) + 1
     sites.append(site)
     from .site_symmetry import classify_sites
-    symmetry = classify_sites(slab, sites)
+    symmetry_cache = {}
+    symmetry = classify_sites(slab, sites, symmetry_cache=symmetry_cache)
     result = deepcopy(payload)
     result["sites"] = json_value(sites)
     result["summary"].update(total=len(sites), by_type=dict(Counter(s["site_type"] for s in sites)),
         environment_groups=len({s["environment_group"] for s in sites}), symmetry_groups=symmetry["groups"],
         approximate_groups=symmetry.get("approximate_groups", len(sites)))
     result["diagnostics"]["symmetry"] = symmetry
+    result["diagnostics"]["symmetry_operations"] = {str(tol): value.as_dict() for tol, value in symmetry_cache.items()}
     result["diagnostics"].setdefault("manual_edits", []).append({
         "parent_catalog_sha256": payload["content_sha256"], "site_id": site["site_id"],
         "atom_images": atom_images, "displacement_A": offset.tolist(), "normal": direction.tolist()})
@@ -179,7 +184,7 @@ def add_manual_site(payload, atom_images, *, displacement=(0., 0., 0.), normal=N
     return result
 
 
-def validate_catalog(payload, slab, *, site_types=None, side=None, off_symmetry=None, seed=None):
+def validate_catalog(payload, slab, *, site_types=None, side=None, off_symmetry=None, seed=None, symmetry_cache=None):
     if payload.get("schema_version") != VERSION:
         raise ValueError("位点库格式不支持，请重新分析基底。")
     if payload.get("content_sha256") != digest({k: v for k, v in payload.items() if k != "content_sha256"}):
@@ -217,6 +222,11 @@ def validate_catalog(payload, slab, *, site_types=None, side=None, off_symmetry=
             if (atom["element"] != slab[index].specie.symbol
                 or not np.allclose(atom["coordinate"], slab[index].coords + image @ slab.lattice.matrix, atol=1e-6, rtol=0)):
                 raise ValueError("位点库端点与原始基底原子不一致。")
+    from .site_symmetry import validate_classification
+    try:
+        validate_classification(slab, sites, payload["diagnostics"], symmetry_cache=symmetry_cache)
+    except (KeyError, TypeError, IndexError) as error:
+        raise ValueError("位点等价关系缓存缺少有效的当前格式记录。") from error
     return sites
 
 

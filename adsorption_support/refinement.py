@@ -55,13 +55,13 @@ def _endpoint(row, slab, symbols, positions):
     surface = Structure(slab.lattice, slab.species, result["slab_coords"], coords_are_cartesian=True,
                         site_properties=slab.site_properties)
     contacts = _actual_contacts(surface, result["coords"], symbols)
-    result["initial_expected_contacts"] = result.get("expected_contacts", [])
+    result["initial_expected_contacts"] = result.get("initial_expected_contacts", result.get("expected_contacts", []))
     result["expected_contacts"] = contacts
     result["surface_atoms"] = [{"index": edge["surface_index"], "image": edge["image"],
                                 "element": str(surface[edge["surface_index"]].specie)} for edge in contacts]
     anchors = {edge["molecule_index"] for edge in contacts}
     centers = {(edge["surface_index"], tuple(edge["image"])) for edge in contacts}
-    result["initial_binding_mode"] = result.get("binding_mode")
+    result["initial_binding_mode"] = result.get("initial_binding_mode", result.get("binding_mode"))
     result["binding_mode"] = f"actual_{len(anchors)}_anchors_{len(centers)}_centers"
     # Re-use geometric guards, but do not turn the inferred actual contacts
     # into claims about chemical bonds or preserve old target intervals.
@@ -69,6 +69,8 @@ def _endpoint(row, slab, symbols, positions):
     reason, flags, metrics = ContactScreen(surface, SamplingOptions()).evaluate(result["coords"], symbols, screening_contacts)
     result.update(endpoint_geometry_reason=reason, endpoint_flags=flags,
                   endpoint_metrics=metrics, actual_contact_basis="1.25_covalent_radius_sum; geometric_only")
+    from .contact_quality import target_metrics
+    metrics.update(target_metrics(surface, result["coords"], result["initial_expected_contacts"]))
     return result
 
 
@@ -470,9 +472,10 @@ def _refine_result(run, options=None, *, cancel_event=None, log=None, calculator
                 selected.append(row)
                 group_candidates.append(row)
         for i, row in enumerate(selected, 1):
+            from .contact_quality import fields as contact_quality
             file = _write_pose(directory, f"selected/{i:04d}", slab, symbols, row, order)
             model_energy = next((item["energy_eV"] for item in record["candidates"] if item["candidate_id"] == row["candidate_id"]), None) if row.get("state") == "pre_relaxed" else None
-            record["recommended"].append({"candidate_id": row["candidate_id"], "state": row.get("state", "original"),
+            record["recommended"].append({**contact_quality(row), "candidate_id": row["candidate_id"], "state": row.get("state", "original"),
                                            "file": file, "contact_class": contact_class(row),
                                            "expected_contacts": row.get("expected_contacts", []),
                                            "nearest_pair": row.get("endpoint_metrics", row).get("nearest_pair"),

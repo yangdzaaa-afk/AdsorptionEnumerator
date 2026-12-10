@@ -117,22 +117,6 @@ def test_site_target_is_used_when_no_atom_override_exists():
     assert plan["target_distance"] == 2.7 * .85
 
 
-@pytest.mark.parametrize("symbol,element", [("N", "Ag"), ("O", "Mg"), ("C", "Cu")])
-@pytest.mark.parametrize("scale", [.85, 1., 1.15])
-@pytest.mark.parametrize("weak", [False, True])
-def test_legacy_policy_keeps_the_exact_original_arithmetic(symbol, element, scale, weak):
-    plan = prior(symbol, element, scale, weak=weak, policy="legacy")
-    expected = radius_sum(covalent_radii, symbol, element) * scale * (1.45 if weak else 1.)
-    assert_valid_plan(plan)
-    assert plan["policy"] == "legacy"
-    assert plan["target_distance"] == expected
-
-
-def test_legacy_explicit_weak_distance_keeps_the_original_extra_multiplier():
-    plan = prior(scale=1.15, atom={"target_distance": 2.4}, weak=True, policy="legacy")
-    assert plan["target_distance"] == 2.4 * 1.15 * 1.45
-
-
 @pytest.mark.parametrize("role", ["oxide_oxygen", "carbon_network"])
 def test_trusted_neutral_donor_on_nonmetal_environment_keeps_weak_distance_hypothesis(role):
     molecular = {"roles": ["nitrogen_donor_candidate"], "formal_charge": 0,
