@@ -3,14 +3,15 @@
 Surface atom images, molecular anchors, and intended contacts remain separate.
 Radius-based distances are candidate priors, never evidence of bonding or
 stability. Chemistry affects priority, not a rule that deletes other anchors.
-No energetic interface model or internal molecular deformation is used here.
+Optional internal proposals use qualified molecular force fields; interface
+energies and scientific stability remain outside geometric placement.
 """
 
 from __future__ import annotations
 
-from collections import defaultdict, deque
-from copy import copy
-from itertools import chain, combinations, islice, product
+from collections import defaultdict, deque, OrderedDict
+from copy import copy, deepcopy
+from itertools import chain, combinations, islice, product, zip_longest
 from hashlib import sha256
 import json
 import math
@@ -22,9 +23,10 @@ from rdkit import Chem
 from scipy.optimize import least_squares, minimize_scalar
 from scipy.spatial import cKDTree
 from scipy.spatial.transform import Rotation
-from adsorption_support.orientation import contact_reference_rotations, progressive_rotations, rigid_orientation, sampling_seed
+from adsorption_support.orientation import contact_reference_rotations, progressive_rotations, repaired_orientation, rigid_orientation, sampling_seed
 from adsorption_support.matching import match_site
 from adsorption_support.contact_distances import distance_prior
+from adsorption_support.runtime_budget import count_fit_work
 
 from adsorption_support.geometry import orient_coordinates, select_anchors
 
@@ -515,7 +517,17 @@ def _surface_hbond_poses(conformer, site, mode, options, normal):
                               [edge], direction, scale, (azimuth, tilt, roll), flags=["surface_donor_geometry_inferred"])
 
 
-def _pair_targets(coords, anchors, centers, distances, normal, azimuth):
+def _generation_work(options, key=None):
+    cancel = _option(options, "_cancel_event", None)
+    if cancel is not None and cancel.is_set():
+        raise InterruptedError("接触拟合已取消。")
+    diagnostics = _option(options, "_generation_work", None)
+    if key is not None:
+        count_fit_work(diagnostics, key)
+
+
+def _pair_targets(coords, anchors, centers, distances, normal, azimuth, *, options=None):
+    _generation_work(options, "pair_target_attempts")
     """Construct external target points, keeping the anchor separation exact."""
     first, second = [np.asarray(atom["coordinate"], dtype=float) for atom in centers]
     length = float(np.linalg.norm(coords[anchors[1]] - coords[anchors[0]]))
@@ -559,12 +571,16 @@ def _pair_targets(coords, anchors, centers, distances, normal, azimuth):
         return (initial - center) @ Rotation.from_rotvec(parameters[3:]).as_matrix().T + center + parameters[:3]
 
     def errors(parameters):
+        _generation_work(options, "pair_residual_evaluations")
         placed = transformed(parameters)
         contact_errors = np.linalg.norm(placed - np.array([first, second]), axis=1) - distances
         outside = np.minimum(0.0, (placed - np.array([first, second])) @ normal)
         return np.r_[contact_errors, outside, 1e-7 * parameters]
 
+    _generation_work(options, "pair_numerical_fits")
     fit = least_squares(errors, np.zeros(6), max_nfev=200, ftol=1e-12, xtol=1e-12, gtol=1e-12)
+    if not fit.success:
+        _generation_work(options, "pair_optimizer_failures")
     return transformed(fit.x)
 
 
@@ -581,7 +597,7 @@ def _pair_pattern(conformer, site, mode, centers, options, normal):
         priors = [_prior(conformer, index, atom, site, mode, options, scale)
                   for index, atom in zip(anchors, centers, strict=True)]
         distances = np.array([prior["target_distance"] for prior in priors])
-        targets = _pair_targets(conformer.cart_coords, anchors, centers, distances, normal, azimuth)
+        targets = _pair_targets(conformer.cart_coords, anchors, centers, distances, normal, azimuth, options=options)
         placed = _rigid_pair(conformer.cart_coords, anchors, targets, roll)
         actual = [np.linalg.norm(placed[index] - atom["coordinate"])
                   for index, atom in zip(anchors, centers, strict=True)]
@@ -701,6 +717,7 @@ def _periodic_free_clearance(conformer, oriented, site, mode, options, normal, p
                   "bound_basis": bound, "pairs_checked": 0, "max_distance_violation": None,
                   "coordinate_scope": "generated_pose_before_any_rigid_repair"}
     for step in range(diagnostic["max_steps"]):
+        _generation_work(options)
         if height > maximum_shift + 1e-7:
             diagnostic.update(status="shift_budget_exhausted", shift=height)
             return None, limiting, diagnostic
@@ -925,6 +942,7 @@ def _triple_poses(conformer, site, mode, options, normal, periodic=None):
                         yield first, second, third
     for centers, scale in ((centers, scale) for centers in assignments()
                            for scale in _option(options, "distance_scales", (0.85, 1, 1.15))):
+        _generation_work(options, "triple_mapping_attempts")
         priors = [_prior(conformer, i, atom, site, mode, options, scale)
                   for i, atom in zip(anchors, centers, strict=True)]
         distances = np.array([prior["target_distance"] for prior in priors])
@@ -943,12 +961,16 @@ def _triple_poses(conformer, site, mode, options, normal, periodic=None):
             return (initial - pivot) @ Rotation.from_rotvec(parameters[3:]).as_matrix().T + pivot + parameters[:3]
 
         def errors(parameters):
+            _generation_work(options, "triple_residual_evaluations")
             placed = transform(parameters)[anchors]
             centers_xyz = np.array([atom["coordinate"] for atom in centers])
             return np.r_[np.linalg.norm(placed - centers_xyz, axis=1) - distances,
                          np.minimum(0, (placed - centers_xyz) @ normal), 1e-7 * parameters]
 
+        _generation_work(options, "triple_numerical_fits")
         fit = least_squares(errors, np.zeros(6), max_nfev=200)
+        if not fit.success:
+            _generation_work(options, "triple_optimizer_failures")
         placed = transform(fit.x)
         residual = float(np.max(np.abs(errors(fit.x)[:3])))
         contacts = [_contact(i, atom, distance, "three_anchor", interval=prior["interval"], prior=prior)
@@ -982,7 +1004,8 @@ def _site_poses(conformer, site, mode, options, rng, surface_atoms, tree, period
         if _option(options, "joint_torsions", False) and mode["kind"] in {"pair", "triple"} and periodic is not None:
             from .flexible import fit_contact_torsions
             placed, fitting = fit_contact_torsions(pose["coords"], _graph(conformer), pose["contacts"], periodic.slab,
-                                                   pose["normal"], max_evaluations=_option(options, "torsion_max_evaluations", 80))
+                pose["normal"], max_evaluations=_option(options, "torsion_max_evaluations", 80),
+                cancel_event=_option(options, "_cancel_event", None), diagnostics=_option(options, "_generation_work", None))
             pose = {**pose, "coords": placed, "torsion_fit": fitting}
             if fitting["status"] == "improved":
                 fitting["input_rigid_orientation"] = pose.get("orientation")
@@ -1031,6 +1054,348 @@ def _site_orientation_key(site):
     ))
     return (tuple(sorted({endpoint[0] for endpoint in endpoints})),
             str(site.get("site_type", "")), endpoints)
+
+
+def _lazy_site_poses(conformer, sites, mode, options, rng, atoms, tree, periodic,
+                     selected_surface, region, seed_identity, diagnostics):
+    """Materialize site generators only on their first round-robin visit.
+
+    Creating _site_poses does not consume RNG. This preserves the eager
+    round-robin sequence, including shared RNG ordering, without allocating
+    a generator/options copy for every site before the first raw draw.
+    Stream descriptors and site lists are still finite, eager metadata.
+    """
+    active = deque()
+    cancel = _option(options, "_cancel_event", None)
+
+    def check():
+        if cancel is not None and cancel.is_set():
+            raise InterruptedError("位点生成已取消。")
+
+    try:
+        for site_rank, site in enumerate(sites):
+            check()
+            site_options = copy(options)
+            values = {"orientation_phase": int(_option(options, "orientation_phase", 0)) + site_rank,
+                      "orientation_seed": seed_identity, "orientation_site_rank": site_rank}
+            if isinstance(site_options, dict):
+                site_options.update(values)
+            else:
+                for key, value in values.items():
+                    setattr(site_options, key, value)
+            generator = _site_poses(conformer, site, mode, site_options, rng, atoms, tree, periodic)
+            if region:
+                generator = _region_poses(generator, selected_surface,
+                                          _option(options, "surface_region_rule", "any"))
+            diagnostics["constructed"] += 1
+            try:
+                first = next(generator)
+            except StopIteration:
+                generator.close()
+                continue
+            active.append(generator)
+            diagnostics["active"] = len(active)
+            diagnostics["peak_active"] = max(diagnostics["peak_active"], len(active))
+            yield first
+        while active:
+            check()
+            generator = active.popleft()
+            try:
+                pose = next(generator)
+            except StopIteration:
+                generator.close()
+                diagnostics["active"] = len(active)
+                continue
+            active.append(generator)
+            yield pose
+    finally:
+        for generator in active:
+            generator.close()
+        diagnostics["active"] = 0
+
+
+def replay_local_coords(parent_coords, proposal):
+    """Replay a proposal in source Cartesian coordinates, before any repair."""
+    coords = np.asarray(parent_coords, dtype=float)
+    digest = sha256(np.asarray(coords, dtype="<f8").tobytes()).hexdigest()
+    if proposal.get("parent_coords_sha256") != digest:
+        raise ValueError("局部采样父构型坐标散列不匹配。")
+    matrix = np.asarray(proposal["rotation_matrix_cartesian"], dtype=float)
+    pivot = np.asarray(proposal["pivot_cartesian"], dtype=float)
+    shift = np.asarray(proposal["translation_cartesian"], dtype=float)
+    if (matrix.shape != (3, 3) or pivot.shape != (3,) or shift.shape != (3,)
+            or not np.isfinite(matrix).all() or not np.isfinite(pivot).all() or not np.isfinite(shift).all()
+            or not np.allclose(matrix @ matrix.T, np.eye(3), atol=1e-8, rtol=0)
+            or not np.isclose(np.linalg.det(matrix), 1., atol=1e-8, rtol=0)):
+        raise ValueError("局部采样需要有限且保持手性的刚体旋转、旋转中心和位移。")
+    return (coords - pivot) @ matrix.T + pivot + shift
+
+
+TRAINING_PRODUCTION_VERSION = "constrained-training-perturbations-1.0"
+
+
+def replay_training_coords(parent_coords, proposal):
+    points = np.asarray(parent_coords, dtype=float)
+    if sha256(np.asarray(points, dtype="<f8").tobytes()).hexdigest() != proposal["parent_coords_sha256"]:
+        raise ValueError("非平衡采样父构型坐标散列不匹配。")
+    motion = proposal["motion"]
+    moving = np.asarray(motion.get("moving_atoms", list(range(len(points)))), dtype=int)
+    if len(set(moving.tolist())) != len(moving) or np.any(moving < 0) or np.any(moving >= len(points)):
+        raise ValueError("扰动原子编号无效。")
+    result = points.copy()
+    if "displacements_cartesian" in motion:
+        displacements = np.asarray(motion["displacements_cartesian"], dtype=float)
+        if displacements.shape != (len(moving), 3) or not np.isfinite(displacements).all():
+            raise ValueError("内部构象位移记录无效。")
+        result[moving] += displacements
+    if "rotation_vector_radians" in motion:
+        pivot = np.asarray(motion["pivot_cartesian"], dtype=float)
+        rotation = Rotation.from_rotvec(motion["rotation_vector_radians"]).as_matrix()
+        result[moving] = (result[moving] - pivot) @ rotation.T + pivot
+    result[moving] += np.asarray(motion.get("translation_cartesian", [0., 0., 0.]))
+    if not np.isfinite(result).all():
+        raise ValueError("非平衡采样产生非有限坐标。")
+    protected = proposal.get("protected_anchor_indices", ())
+    if motion.get("kind") in {"terminal_hydrogen_rotation", "constrained_internal"} and protected and not np.array_equal(result[list(protected)], points[list(protected)]):
+        raise ValueError("内部构象重放改变了受保护的接触锚点。")
+    return result
+
+
+def terminal_hydrogen_poses(parent, candidate_id, molecule, rotations):
+    from .flexible import terminal_hydrogen_groups
+    points = np.asarray(parent["coords"], dtype=float)
+    protected = set(parent["mode"].get("anchors", ())) | {int(edge["molecule_index"]) for edge in parent.get("contacts", ())}
+    for first, second, hydrogens in terminal_hydrogen_groups(_graph(molecule)):
+        if protected.intersection(hydrogens):
+            continue
+        axis = _unit(points[second] - points[first])
+        for step in range(1, rotations):
+            motion = {"kind": "terminal_hydrogen_rotation", "moving_atoms": list(hydrogens),
+                      "bond": [first, second], "pivot_cartesian": points[second].tolist(),
+                      "rotation_vector_radians": (2*np.pi*step/rotations*axis).tolist()}
+            proposal = {"version": "surface-hydrogen-rotations-1", "parent_candidate_id": candidate_id,
+                        "parent_coords_sha256": sha256(np.asarray(points, dtype="<f8").tobytes()).hexdigest(),
+                        "motion": motion, "protected_anchor_indices": sorted(protected),
+                        "constraint": "all_heavy_atoms_and_contact_H_fixed", "energy_validated": False,
+                        "stage": "raw_proposal_before_screen_repair"}
+            result = deepcopy(parent)
+            result.update(coords=replay_training_coords(points, proposal), internal_proposal=proposal,
+                          orientation=None, azimuth=None, tilt=None, roll=None, repair=None,
+                          internal_deformation={"motion": motion["kind"], "max_bond_length_change_A": 0.,
+                                                "reference": "parent_candidate"})
+            yield result
+
+
+def surface_internal_poses(parent, candidate_id, molecule, options, seed, *, cancel_event=None, diagnostics=None):
+    """Interleave finite H and anchor-constrained proposals in one parent queue."""
+    from .flexible import constrained_internal_samples
+    points = np.asarray(parent["coords"], dtype=float)
+    anchors = sorted(set(parent["mode"].get("anchors", ())) |
+                     {int(edge["molecule_index"]) for edge in parent.get("contacts", ())})
+
+    def constrained():
+        if not _option(options, "constrained_internal_samples", 0):
+            return
+        if molecule.charge != 0 or molecule.spin_multiplicity != 1:
+            if diagnostics is not None:
+                reasons = diagnostics.setdefault("constrained_internal_skipped", {})
+                reasons["molecular_charge_or_spin_not_qualified"] = reasons.get("molecular_charge_or_spin_not_qualified", 0) + 1
+            return
+        for coords, audit in constrained_internal_samples(points, _graph(molecule), anchors,
+                _option(options, "constrained_internal_samples", 0), seed=seed + 7919*candidate_id,
+                max_evaluations=_option(options, "torsion_max_evaluations", 80),
+                cancel_event=cancel_event, diagnostics=diagnostics):
+            moving = [i for i in range(len(points)) if i not in anchors]
+            proposal = {"version": "anchor-constrained-internal-1", "parent_candidate_id": candidate_id,
+                "parent_coords_sha256": sha256(np.asarray(points, dtype="<f8").tobytes()).hexdigest(),
+                "protected_anchor_indices": anchors, "constraint": "contact_atoms_fixed_exactly",
+                "motion": {"kind": "constrained_internal", "moving_atoms": moving,
+                    "displacements_cartesian": (coords[moving]-points[moving]).tolist()},
+                "stage": "raw_proposal_before_screen_repair", "molecular_field": audit,
+                "energy_validated": False}
+            result = deepcopy(parent)
+            result.update(coords=replay_training_coords(points, proposal), internal_proposal=proposal,
+                orientation=None, azimuth=None, tilt=None, roll=None, repair=None,
+                internal_deformation={"motion": "constrained_internal", "reference": "parent_candidate"})
+            yield result
+
+    active = deque([constrained(), terminal_hydrogen_poses(parent, candidate_id, molecule,
+                                                          _option(options, "terminal_hydrogen_rotations", 0))])
+    try:
+        while active:
+            generator = active.popleft()
+            try:
+                pose = next(generator)
+            except StopIteration:
+                generator.close()
+                continue
+            active.append(generator)
+            yield pose
+    finally:
+        for generator in active:
+            generator.close()
+
+
+def training_contact_poses(parent, candidate_id, molecule, scales):
+    """Finite, dimensionless, contact-constrained children; no recursive expansion."""
+    from .flexible import internal_training_motions
+    points = np.asarray(parent["coords"], dtype=float)
+    anchors = list(parent["mode"].get("anchors", ()))
+    normal = _unit(parent["normal"])
+    frame = _frame(normal)
+    contacts = parent.get("contacts", [])
+    contact_length = float(np.median([edge["target_distance"] for edge in contacts])) if contacts else None
+    if contact_length is None:
+        numbers = [atomic_numbers[str(site.specie)] for site in molecule]
+        contact_length = float(2 * np.median(covalent_radii[numbers]))
+    # Both endpoints move together: multidentate internal anchor geometry is
+    # preserved. The normal shift intentionally changes interface distances.
+    motions = []
+    for kind, fraction, axes in (("contact_distance", scales["contact"], (2,)),
+                                  ("surface_position", scales["position"], (0, 1))):
+        if fraction:
+            motions.extend({"kind": kind, "translation_cartesian": (sign * fraction * contact_length * frame[:, axis]).tolist(),
+                            "fraction": sign * fraction, "scale_basis_A": contact_length}
+                           for axis in axes for sign in (1, -1))
+    pivot = points[anchors].mean(axis=0) if anchors else points.mean(axis=0)
+    rank = np.linalg.matrix_rank(points[anchors] - pivot, tol=1e-7) if anchors else 0
+    axes = [frame[:, i] for i in (2, 0, 1)] if len(anchors) < 2 else ([ _unit(points[anchors[-1]] - points[anchors[0]]) ] if rank == 1 else [])
+    if parent["mode"].get("interaction_type", "chemical") not in {"chemical", "weak_atomic_contact"}:
+        axes = []
+    lever = max(contact_length, float(np.linalg.norm(points - pivot, axis=1).max()))
+    angle = scales["rotation"] * contact_length / lever
+    if angle:
+        motions.extend({"kind": "constrained_rotation", "rotation_vector_radians": (sign * angle * axis).tolist(),
+                        "pivot_cartesian": pivot.tolist(), "scale_basis_A": contact_length,
+                        "lever_arm_A": lever, "fraction": sign * scales["rotation"]}
+                       for axis in axes for sign in (1, -1))
+    internal = internal_training_motions(points, _graph(molecule), anchors, scales["internal"])
+    digest = sha256(np.asarray(points, dtype="<f8").tobytes()).hexdigest()
+    interleaved = (motion for pair in zip_longest(motions, internal) for motion in pair if motion is not None)
+    for index, motion in enumerate(interleaved):
+        proposal = {"version": TRAINING_PRODUCTION_VERSION, "parent_candidate_id": candidate_id,
+                    "parent_coords_sha256": digest, "proposal_index": index, "motion": motion,
+                    "protected_anchor_indices": anchors,
+                    "constraint": "anchors_fixed_for_rotation_and_internal_motion;joint_translation_for_interface_scan",
+                    "stage": "raw_proposal_before_screen_repair", "energy_validated": False}
+        result = deepcopy(parent)
+        coords = replay_training_coords(points, proposal)
+        graph = _graph(molecule)
+        changes = [abs(np.linalg.norm(coords[b.GetBeginAtomIdx()] - coords[b.GetEndAtomIdx()])
+                       - np.linalg.norm(points[b.GetBeginAtomIdx()] - points[b.GetEndAtomIdx()]))
+                   for b in graph.GetBonds()] if graph is not None else []
+        result.update(coords=coords, training_proposal=proposal, repair=None, orientation=None,
+                      azimuth=None, tilt=None, roll=None,
+                      internal_deformation={"max_bond_length_change_A": max(changes, default=0.),
+                                            "reference": "parent_candidate", "motion": motion["kind"]})
+        yield result
+
+
+def local_contact_poses(parent, candidate_id, *, policy="fixed"):
+    """Finite rigid neighbourhood, admitted only through the usual screen.
+
+    Single-anchor rotation fixes the anchor and all its contact distances.
+    Free poses also explore small translations. Multi-anchor, directional
+    hydrogen bonds and internal torsions are deliberately outside v1.
+    No energy ranking or automatic strain judgement is involved.
+    """
+    mode = parent["mode"]
+    kind = mode["kind"]
+    if (kind not in {"single", "free"} or parent.get("orientation") is None
+            or mode.get("interaction_type", "chemical") not in {"chemical", "weak_atomic_contact"}):
+        return
+    coords = np.asarray(parent["coords"], dtype=float)
+    anchors = mode.get("anchors", ())
+    if kind == "single" and len(anchors) != 1:
+        return
+    pivot = coords[int(anchors[0])] if kind == "single" and len(anchors) == 1 else coords.mean(axis=0)
+    frame = _frame(parent["normal"])
+    depth = int(parent.get("local_proposal", {}).get("generation", 0))
+    angle_scale = 24. / (2 ** depth) if policy == "multiscale" else 12.
+    shift_scale = .3 / (2 ** depth) if policy == "multiscale" else .15
+    motions = [(Rotation.from_rotvec(np.deg2rad(angle) * frame[:, axis]).as_matrix(), np.zeros(3))
+               for axis in (2, 0, 1) for angle in (angle_scale, -angle_scale)]
+    if kind == "free":
+        motions.extend((np.eye(3), shift_scale * sign * frame[:, axis]) for axis in (0, 1, 2) for sign in (1, -1))
+    digest = sha256(np.asarray(coords, dtype="<f8").tobytes()).hexdigest()
+    for index, (matrix, shift) in enumerate(motions):
+        proposal = {"policy": "local-contact-neighbourhood-1", "parent_candidate_id": candidate_id,
+                    "parent_coords_sha256": digest, "proposal_index": index,
+                    "rotation_matrix_cartesian": matrix.tolist(), "pivot_cartesian": pivot.tolist(),
+                    "translation_cartesian": shift.tolist(), "stage": "raw_proposal_before_screen_repair",
+                    "constraint": "fixed_single_anchor" if kind == "single" else "free_rigid_body",
+                    "reason": "structurally_novel_parent_neighbourhood_not_energy_selected"}
+        if policy == "multiscale":
+            proposal.update(policy="multiscale-contact-neighbourhood-1", generation=depth + 1,
+                            rotation_scale_degrees=angle_scale, translation_scale_A=shift_scale,
+                            parent_audit="unflagged_geometry_and_contact_screen;no_energy_validation")
+        result = deepcopy(parent)
+        orientation = repaired_orientation(parent["orientation"], matrix, pivot, shift)
+        if not parent["orientation"].get("repair_applied"):
+            orientation.pop("repair_applied", None)
+        orientation["local_proposal_applied"] = True
+        result.update(coords=replay_local_coords(coords, proposal), local_proposal=proposal,
+                      orientation=orientation,
+                      azimuth=None, tilt=None, roll=None, repair=None)
+        yield result
+
+
+class LocalSearchFrontier:
+    """Bounded round-robin parent queue; proposals still spend the caller's raw budget."""
+
+    def __init__(self, *, max_depth=3, limit=32, per_stream_limit=4):
+        self.max_depth, self.limit, self.per_stream_limit = max_depth, limit, per_stream_limit
+        self.parents = OrderedDict()
+        self.enqueued = self.child_parents = self.proposals = self.evicted = self.peak = 0
+
+    def add(self, stream, parent, candidate_id):
+        depth = int(parent.get("local_proposal", {}).get("generation", 0))
+        if (depth >= self.max_depth or parent.get("reason") is not None or parent.get("flags")
+                or parent.get("orientation") is None or parent["mode"]["kind"] not in {"single", "free"}
+                or parent["mode"].get("interaction_type", "chemical") not in {"chemical", "weak_atomic_contact"}):
+            return False
+        for key, (si, generator) in list(self.parents.items()):
+            if si == stream and sum(p[0] == stream for p in self.parents.values()) >= self.per_stream_limit:
+                self.parents.pop(key)
+                generator.close()
+                self.evicted += 1
+                break
+        if len(self.parents) >= self.limit:
+            _, (_, generator) = self.parents.popitem(last=False)
+            generator.close()
+            self.evicted += 1
+        self.parents[candidate_id] = (stream, local_contact_poses(parent, candidate_id, policy="multiscale"))
+        self.enqueued += 1
+        self.child_parents += depth > 0
+        self.peak = max(self.peak, len(self.parents))
+        return True
+
+    def next(self, stream):
+        for key, (si, generator) in list(self.parents.items()):
+            if si != stream:
+                continue
+            self.parents.pop(key)
+            pose = next(generator, None)
+            if pose is None:
+                generator.close()
+                continue
+            self.parents[key] = (si, generator)
+            self.proposals += 1
+            return pose
+        return None
+
+    def close(self):
+        for _, generator in self.parents.values():
+            generator.close()
+        self.parents.clear()
+
+    def summary(self):
+        return {"policy": "multiscale-contact-neighbourhood-1", "max_depth": self.max_depth,
+                "parent_limit": self.limit, "per_stream_parent_limit": self.per_stream_limit,
+                "parents_enqueued": self.enqueued, "child_parents_enqueued": self.child_parents,
+                "proposals_sampled": self.proposals, "parents_evicted": self.evicted,
+                "peak_parent_count": self.peak, "remaining_parent_count": len(self.parents),
+                "parent_audit": "unflagged_geometry_and_contact_screen;no_energy_validation"}
 
 
 def pose_streams(conformer, sites, modes, options, seed=61453, *, max_streams=None, slab=None):
@@ -1082,6 +1447,9 @@ def pose_streams(conformer, sites, modes, options, seed=61453, *, max_streams=No
     maximum = int(_option(options, "max_denticity", 2))
     streams = []
     for mode in modes:
+        cancel = _option(options, "_cancel_event", None)
+        if cancel is not None and cancel.is_set():
+            raise InterruptedError("分层准备已取消。")
         if mode.get("denticity", len(mode["anchors"])) > maximum:
             continue
         if mode["kind"] == "free" and int(_option(options, "free_orientations", 4)) == 0:
@@ -1146,26 +1514,14 @@ def pose_streams(conformer, sites, modes, options, seed=61453, *, max_streams=No
                 child_seed = np.random.SeedSequence(seed, spawn_key=tuple(
                     int.from_bytes(digest[offset:offset + 4], "big") for offset in range(0, 16, 4)))
                 rng = np.random.default_rng(child_seed)
-                generators = []
-                for site_rank, site in enumerate(ordered_sites):
-                    site_options = copy(local_options)
-                    phase = int(_option(options, "orientation_phase", 0)) + site_rank
-                    if isinstance(site_options, dict):
-                        site_options["orientation_phase"] = phase
-                        site_options["orientation_seed"] = {"root_seed": int(seed), "stream_spawn_key": list(child_seed.spawn_key),
-                                                            "identity_version": "stream-key-sha256-1"}
-                        site_options["orientation_site_rank"] = site_rank
-                    else:
-                        site_options.orientation_phase = phase
-                        site_options.orientation_seed = {"root_seed": int(seed), "stream_spawn_key": list(child_seed.spawn_key),
-                                                         "identity_version": "stream-key-sha256-1"}
-                        site_options.orientation_site_rank = site_rank
-                    generator = _site_poses(conformer, site, local_mode, site_options, rng, atoms, tree, periodic)
-                    if region:
-                        generator = _region_poses(generator, selected_surface,
-                                                  _option(options, "surface_region_rule", "any"))
-                    generators.append(generator)
-                generator = _round_robin(generators)
+                diagnostics = {"version": "lazy-site-generators-1", "constructed": 0,
+                               "active": 0, "peak_active": 0, "available_sites": len(ordered_sites)}
+                generator = _lazy_site_poses(
+                    conformer, ordered_sites, local_mode, local_options, rng, atoms, tree, periodic,
+                    selected_surface, region, {"root_seed": int(seed),
+                        "stream_spawn_key": list(child_seed.spawn_key), "identity_version": "stream-key-sha256-1"},
+                    diagnostics)
+                close = generator.close
                 if region and _option(options, "search_strategy", "stratified") != "adaptive":
                     first = next(generator, None)
                     if first is None:
@@ -1180,6 +1536,8 @@ def pose_streams(conformer, sites, modes, options, seed=61453, *, max_streams=No
                     "environment": environment, "mode": local_mode,
                     "approach_label": approach, "distance_scale": float(scale),
                     "contact_pattern": pattern, "site_count": len(local_sites),
+                    "preparation": diagnostics,
+                    "close": close,
                     "generator": generator,
                 })
     return streams

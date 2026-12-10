@@ -103,14 +103,14 @@ def test_cli_is_offline_by_default_and_network_requires_explicit_opt_in(program)
 def test_terminal_input_runs_without_display_or_network(program, tmp_path, monkeypatch):
     poscar = tmp_path / "POSCAR"
     Poscar(slab_fixture("Cu111")).write_file(poscar)
-    monkeypatch.setattr("builtins.input", lambda _: "smiles:CO")
+    monkeypatch.setattr("builtins.input", lambda _: pytest.fail("parameter CLI requested interactive input"))
 
     def forbidden(*args, **kwargs):
         raise AssertionError("interactive offline generation attempted network access")
 
     monkeypatch.setattr(socket.socket, "connect", forbidden)
     output = tmp_path / "terminal-results"
-    code = program.cli(["--cli", "--poscar", str(poscar), "--output-dir", str(output),
+    code = program.cli(["--cli", "--adsorbate", "smiles:CO", "--poscar", str(poscar), "--output-dir", str(output),
                         "--no-opt", "--no-plot", "--conformers", "1", "--max-denticity", "1",
                         "--distance-scales", "1", "--off-symmetry", "0", "--budget-per-stratum", "1"])
     assert code == 0

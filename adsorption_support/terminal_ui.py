@@ -230,6 +230,9 @@ class TerminalApp:
                 self.config[key] = deepcopy(settings[key])
         if "backend" in settings:
             self.config["backend"] = deepcopy(settings["backend"])
+        elif "backend_enabled" in settings:
+            from .workflow_controls import from_values
+            self.config["backend"] = from_values(settings)
         self.config.update(offline=True, make_plot=False)
         # Desktop recent-task snapshots are flat, while terminal drafts and
         # generated effective_config use nested options. Restore both forms.
@@ -381,13 +384,24 @@ class TerminalApp:
         options["conformers"] = self.number("内部构象数", options["conformers"])
         options["max_candidates"] = self.number("最多原始起点数（不是最终文件数）", options["max_candidates"])
         options["budget_per_stratum"] = self.number("每个分层起点上限", options["budget_per_stratum"])
-        advanced = self.choice("编辑距离/角度/偏心等高级参数；s 选择采样策略", ("y", "n", "s"), "n")
+        advanced = self.choice("编辑距离/角度等高级参数；s 采样策略；i 通用内部搜索", ("y", "n", "s", "i"), "n")
         if advanced == "s":
             choices = {str(index): key for index, key in enumerate(SEARCH_STRATEGIES, 1)}
             self.write("；".join(f"{index} {SEARCH_STRATEGIES[key]}" for index, key in choices.items()))
             default = next(index for index, key in choices.items() if key == options.get("search_strategy", "stratified"))
             selected = choices[self.choice("采样策略", tuple(choices), default)]
             options["search_strategy"] = resolve_search_strategy({**options, "search_strategy": selected})
+            if selected == "stratified":
+                options.update(novelty_policy="retention", novelty_archive="bounded", local_refinement=False,
+                               local_search_policy="fixed", local_max_depth=3)
+        elif advanced == "i":
+            options["conformer_policy"] = self.choice("参考策略：legacy 兼容；reference_only 仅参考；reference_ensemble 参考＋集合；resample 重采样",
+                ("legacy", "reference_only", "reference_ensemble", "resample"), options.get("conformer_policy", "legacy"))
+            options["terminal_hydrogen_rotations"] = self.number("表面末端氢取向份数（0 关闭；2/3/4/6）", options.get("terminal_hydrogen_rotations", 0), minimum=0)
+            options["constrained_internal_samples"] = self.number("固定接触锚点的内部构象数（0–8；0 关闭）", options.get("constrained_internal_samples", 0), minimum=0)
+            options["chemical_exploration_fraction"] = float(self.ask("弱接触探索份额（0–0.25；正数启用自适应调度）", str(options.get("chemical_exploration_fraction", 0.))))
+            if options["chemical_exploration_fraction"]:
+                options["search_strategy"] = resolve_search_strategy({**options, "search_strategy": "adaptive"})
         elif advanced == "y":
             kinds = self.ask("位点类型 ontop/bridge/hollow（空格分隔）", " ".join(self.config["site_types"])).split()
             if not kinds or set(kinds) - {"ontop", "bridge", "hollow"}:
@@ -434,7 +448,10 @@ class TerminalApp:
             backend = self.config.get("backend") or recommended_backend()
             path = self.ask("本地后端/模型 JSON 配置路径；- 保留当前", "-")
             if path != "-":
-                backend = load_backend_config(path.strip("\"'")).as_dict()
+                backend = load_backend_config(path.strip("\"'"),
+                    research_goal_default=backend.get("research_goal", "structure_search")).as_dict()
+            backend["research_goal"] = self.choice("科研用途：structure_search 较优构型搜索；training_data 训练数据准备",
+                ("structure_search", "training_data"), backend.get("research_goal", "structure_search"))
             backend["site_backends"] = self.ask("启用的位点来源 native voronoi catkit（空格分隔）",
                                                 " ".join(backend["site_backends"])).split()
             backend["postprocess"] = self.choice("启用 SOAP 多样性选样与后处理", ("y", "n"),
@@ -449,17 +466,33 @@ class TerminalApp:
             if backend["postprocess"]:
                 backend["selection_budget"] = self.number("每个中间体最终推荐上限", backend["selection_budget"])
                 backend["descriptor_budget"] = self.number("SOAP 候选池上限", backend["descriptor_budget"])
-            if backend.get("models"):
+                backend["screening_strategy"] = self.choice("评价策略：geometry 纯几何；geometry_ml 几何预选后 ML；full_ml 全库 ML",
+                    ("geometry", "geometry_ml", "full_ml"), backend.get("screening_strategy", "full_ml"))
+                raw_limit = self.ask("主模型＋复核单点尝试上限；- 不限", str(backend.get("model_evaluation_budget") if backend.get("model_evaluation_budget") is not None else "-"))
+                backend["model_evaluation_budget"] = None if raw_limit == "-" else int(raw_limit)
+                if backend["research_goal"] == "training_data":
+                    backend["training_output"] = self.choice("训练输出：all 全部有效；representative 代表性；custom 自定义数量（使用推荐上限）",
+                        ("all", "representative", "custom"), backend.get("training_output", "representative"))
+                    options = self.config["options"]
+                    options["training_perturbations"] = self.choice("生产受约束非平衡构型（共用起点预算）", ("y", "n"), "y" if options.get("training_perturbations") else "n") == "y"
+                    if options["training_perturbations"]:
+                        scales = options.get("perturbation_scales", SamplingOptions().perturbation_scales)
+                        options["perturbation_scales"] = json.loads(self.ask("无量纲扰动比例 JSON（contact/position/rotation/internal）", json.dumps(scales)))
+            if backend.get("models") and backend["research_goal"] == "structure_search":
                 backend["model_mode"] = self.choice("模型模式：screen_relax 单点初筛＋代表预优化；single_point 仅单点；relax 旧预优化", ("screen_relax", "single_point", "relax"), backend.get("model_mode", "relax"))
                 if backend["model_mode"] in {"relax", "screen_relax"}:
                     backend["relaxation_budget"] = self.number("模型预弛豫总起点上限", backend["relaxation_budget"])
                     backend["relaxation"]["max_steps"] = self.number("每个起点模型预弛豫最大步数", backend["relaxation"].get("max_steps", 50), minimum=0)
+                    backend["relaxation"]["identity_guard"] = self.choice("持续断键或氢转移时提前停止并保留（实验）", ("y", "n"),
+                        "y" if backend["relaxation"].get("identity_guard", False) else "n") == "y"
                     if backend["model_mode"] == "relax":
                         backend["adaptive_rounds"] = self.number("反馈补采轮数（0 关闭；计入总预算）", backend["adaptive_rounds"], minimum=0)
             self.config["backend"] = BackendOptions.from_dict(backend).as_dict()
         options = self.config["options"]
         options["joint_torsions"] = self.choice("启用实验柔性扭转联合拟合", ("y", "n"),
                                                   "y" if options.get("joint_torsions") else "n") == "y"
+        raw_limit = self.ask("内部拟合残差调用总上限；- 不限", str(options.get("fit_evaluation_budget") if options.get("fit_evaluation_budget") is not None else "-"))
+        options["fit_evaluation_budget"] = None if raw_limit == "-" else int(raw_limit)
         self.config["options"] = asdict(SamplingOptions.from_dict(options))
         self.write("实际流程：" + workflow_text(self.config))
 
@@ -559,6 +592,8 @@ class TerminalApp:
         backend = BackendOptions.from_dict(config["backend"])
         if not backend.postprocess:
             return "预选：仅生成几何候选；自动推荐已关闭。"
+        if backend.research_goal == "training_data":
+            return f"用途：训练数据准备；保持原始构型，最多推荐 {backend.selection_budget} 个供 VASP 单点能量/力标注。"
         mode = ("单点初筛＋代表预优化与审核" if backend.model_mode == "screen_relax" else "ML 全库单点＋SOAP（坐标不变）" if backend.model_mode == "single_point" else "ML 预弛豫＋SOAP") if backend.models else "SOAP 几何多样性（ML 未启用）"
         return f"预选：{mode}；每个中间体推荐最多 {backend.selection_budget} 个。参数可调整。"
 

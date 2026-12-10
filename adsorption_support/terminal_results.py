@@ -6,9 +6,9 @@ import json
 from pathlib import Path
 import shlex
 
-from .result_selection import export_selected, load_browser_state, load_run, save_browser_state
-from .result_catalog import VIEWS, screening_summary, view_rows
-from .result_labels import flags_text, label, record_text
+from .result_selection import export_selected, export_preview, load_browser_state, load_run, save_browser_state
+from .result_catalog import VIEWS, in_category, screening_summary, view_rows
+from .result_labels import flags_text, label, record_text, endpoint_evidence_lines
 
 
 def decoded(value, default=None):
@@ -66,7 +66,10 @@ class ResultBrowser:
     def visible(self):
         def matches(row):
             for key, value in self.filters.items():
-                if key == "group":
+                if key == "category":
+                    if not in_category(row, value):
+                        return False
+                elif key == "group":
                     if row.get("similarity_group_id") != value:
                         return False
                 elif key == "element":
@@ -121,10 +124,8 @@ class ResultBrowser:
         self.write(f"\n#{row['candidate_id']}  {Path(self.output) / row['file']}")
         self.write(f"结构身份：{row.get('structure_id', '未记录')}；状态 {label(row.get('structure_state', 'original'))}；"
                    f"后处理轮次 {row.get('refinement_id') or '无'}；推荐原因 {label(row.get('selection_reason'))}")
-        if row.get("endpoint_review"):
-            review = row["endpoint_review"]
-            self.write("终点审核：" + ("通过" if review["passed"] else "未通过") + "；"
-                       + "、".join(label(code) for code in review["findings"]))
+        for line in endpoint_evidence_lines(row):
+            self.write(line)
         if row.get("ranking_evidence"):
             self.write("比较依据：" + label(row["ranking_evidence"]))
         agreement = decoded(row.get("model_agreement"), {})
@@ -335,7 +336,7 @@ class ResultBrowser:
             proposed = {}
             for term in args:
                 key, separator, value = term.partition("=")
-                if not separator or key not in {"mode", "side", "element", "flag", "group"} or not value:
+                if not separator or key not in {"mode", "side", "element", "flag", "group", "category"} or not value:
                     raise ValueError("筛选格式：filter mode=pair side=top element=Ni,Ag flag=yes")
                 proposed[key] = value
             self.filters, self.page = proposed, 0
@@ -348,6 +349,12 @@ class ResultBrowser:
                     for row in self.rows if row["file"] in self.checked]
             result = export_selected(self.output, rows, args[0], layout=args[1] if len(args) == 2 else "directories")
             self.write(f"已导出 {result['count']} 个：{result['output']}")
+        elif cmd == "preview":
+            rows = [row for row in self.rows if row["file"] in self.checked]
+            result = export_preview(self.output, rows)
+            self.write(f"导出预览：{result['count']} 个结构，非平衡扰动 {result['non_equilibrium_count']} 个，源文件 {result['source_bytes']/1024:.1f} KiB；来源散列已核对。")
+            for row in result["candidates"][:20]:
+                self.write(f"#{row['candidate_id']} {row['source_file']} {label(row['structure_state'])}")
         elif cmd != "help":
             raise ValueError("未知命令，输入 help 查看操作。")
         if cmd == "help":
@@ -355,8 +362,8 @@ class ResultBrowser:
             self.write('常用：n/p 翻推荐页；show 编号 看详情；export-recommended 一次导出本轮推荐；summary 查看 ML 与选样状态。')
             self.write('v 打开三维勾选窗口（与 VESTA 一样使用当前图形会话）；关闭后回到终端。')
             self.write('n/p 翻页；show 编号 查看；pick 编号... 切换勾选；note 编号 备注；\n'
-                       'filter mode=pair side=top element=Ni,Ag flag=yes 组合筛选；clear 清筛选；\n'
-                       'all/none 勾选/清除当前筛选；export "目录" flat|directories；q 保存返回。')
+                       'filter mode=pair side=top element=Ni,Ag flag=yes；category=non_equilibrium 筛非平衡；clear 清筛选；\n'
+                       'all/none 勾选/清除当前筛选；preview 查看导出清单；export "目录" flat|directories；q 保存返回。')
             self.write("view recommended|groups|original|endpoints|review|all 切换结构视图；group G编号 展开同组；resume [轮次] 继续分阶段筛选；reselect 复用分数重新选样；round all|轮次名；"
                        '不同状态请使用列表中的完整编号；refine ["本地配置.json"] 新一轮后处理。')
         self.save()

@@ -5,6 +5,34 @@ import re
 
 
 LABELS = {
+    "qualification": "构型证据等级", "geometry_valid": "几何检查通过", "geometry_rejected": "几何检查未通过",
+    "ML_converged": "模型数值收敛", "ML_reviewed": "模型终点审核通过", "DFT_validated": "独立 DFT 验证",
+    "internal_proposal": "表面内部取向来源", "internal_geometry_change": "内部几何变化",
+    "constrained_internal": "锚点固定的内部构象", "molecular_field": "分子力场诊断",
+    "fixed_internal_repair_disabled": "保持内部提案的固定原子，未进行整体移动修复",
+    "molecular_energy_change_kcal_mol": "相对父构型的分子内能量变化（kcal/mol）",
+    "force_field_optimizer_converged": "分子力场拟合收敛", "anchors_fixed": "保持固定的接触锚点",
+    "fit_budget_exhausted": "内部拟合预算用尽，已保留部分结果",
+    "model_evaluation_budget": "单点评价预算用尽，保留几何候选",
+    "outside_geometry_preselection": "几何预选池之外，预测未知",
+    "geometry_only": "纯几何，未调用模型",
+    "geometry_only_coverage": "按实际几何类别覆盖选样",
+    "independent_geometry_exploration": "独立几何探索，不受初态能量窗口限制",
+    "all_valid_training_geometries": "全部有效训练构型，未经能量筛除",
+    "training_proposal": "非平衡扰动来源", "internal_deformation": "分子内部形变",
+    "adsorbate_max_force_eV_per_angstrom": "吸附物最大原子力（eV/Å）",
+    "interface_max_force_eV_per_angstrom": "界面基底最大原子力（eV/Å）",
+    "training_prediction_unknown": "保留预测未知的有效几何，供标注探索",
+    "training_energy_force_coverage": "覆盖不同预测能量和受力区域",
+    "training_geometry_coverage": "覆盖不同接触、姿态或内部构象",
+    "training_SOAP_diversity": "补充局部界面结构多样性",
+    "training_data": "势函数训练数据准备", "structure_search": "较优吸附构型搜索",
+    "single_point_energy_forces": "VASP 单点能量和力标注",
+    "geometry_optimization": "VASP 几何优化",
+    "not_evaluated": "未计算，预测未知",
+    "unknown": "未知", "research_goal": "科研用途", "vasp_task": "建议 VASP 任务",
+    "prediction_status": "模型预测状态", "prediction_error": "模型预测缺失原因",
+    "coverage_regions": "覆盖区域", "selection_policy": "选样策略",
     "no_qualified_endpoints": "尚无通过终点审核的候选",
     "reviewed_endpoint_group": "通过数值与身份审核的不同终点组代表",
     "required_surface_contact_missing": "未满足本任务要求的表面接触",
@@ -47,6 +75,7 @@ LABELS = {
     "completed": "已完成", "completed_with_errors": "已完成，部分步骤失败",
     "completed_with_model_skips": "已完成，部分模型步骤跳过", "converged": "数值收敛",
     "step_limit": "达到预弛豫步数上限", "failed": "失败", "cancelled": "已停止",
+    "identity_guard_stopped": "目标连接持续变化，提前停止并保留",
     "running": "运行中", "pending": "等待中", "evaluated": "已计算", "accepted": "已保留",
     "flagged": "带标记保留", "no_valid_candidates": "没有通过检查的候选",
     "exported_subset": "已导出的选样集合", "backend_incomplete": "后处理未完整完成",
@@ -94,6 +123,30 @@ def flags_text(value):
     if isinstance(value, dict):
         value = [key for key, enabled in value.items() if enabled]
     return "、".join(label(item) for item in (value or [])) or "无"
+
+
+def endpoint_evidence_lines(row):
+    """Shared concise explanation for desktop and terminal result details."""
+    lines = []
+    review = row.get("endpoint_review") or {}
+    if review:
+        lines.append("终点审核：" + ("通过" if review["passed"] else "未通过") + "；"
+                     + ("、".join(label(code) for code in review["findings"]) or "未发现几何身份异常"))
+        for bond in review.get("identity_evidence", {}).get("bond_lengths", []):
+            if bond["expected"] and not bond["present"]:
+                i, j = bond["atoms"]
+                lines.append(f"目标连接变化（分子内编号 {i+1}–{j+1}）："
+                             f"{bond['initial_angstrom']:.3f} → {bond['final_angstrom']:.3f} Å。")
+    for evidence in row.get("secondary_force_evidence") or []:
+        active = evidence.get("active_max_eV_per_angstrom")
+        raw = evidence.get("raw_all_atom_max_eV_per_angstrom")
+        text = f"末态复核 {evidence.get('model_name') or '额外模型'}：活动力 "
+        text += f"{active:.3f} eV/Å" if active is not None else "未记录"
+        text += f"；原始全原子最大力 {raw:.3f} eV/Å。" if raw is not None else "。"
+        lines.append(text)
+    if row.get("qualification"):
+        lines.append("证据范围：模型收敛与目标连接分别审核；本轮未验证 DFT 稳定性。")
+    return lines
 
 
 def record_text(value):

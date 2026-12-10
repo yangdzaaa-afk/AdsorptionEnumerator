@@ -37,15 +37,22 @@ def forwarded_display(display):
     return f"127.0.0.1:{number}{screen or ''}"
 
 
-def launch_picker(output, *, write=print):
-    output = Path(output).expanduser().resolve(strict=True)
-    if sys.platform.startswith("linux") and not (os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY")):
-        raise ValueError("当前 SSH 会话未连接图形显示（DISPLAY 为空）。请在能够打开 VESTA 的同一终端运行 adsorb，"
-                         "或启用 SSH X11 转发后重连；终端浏览和勾选仍可使用。")
+def viewer_runtime():
+    """Share the isolated renderer and its X11/Mesa setup with the full desktop."""
     configured = os.environ.get("ADSORPTION_VIEWER_PYTHON")
     installed = ROOT / ".backends/native-env/bin/python"
     python = configured or (str(installed) if installed.is_file() else sys.executable)
     environment = dict(os.environ, PYTHONDONTWRITEBYTECODE="1")
+    environment.pop("ADSORPTION_X11_GUI_PID", None)
+    raster = str(ROOT / ".backends/desktop-runtime/lib/libadsorb-x11.so")
+    if environment.get("LD_PRELOAD"):
+        libraries = [path for path in re.split(r"[\s:]+", environment["LD_PRELOAD"]) if path and path != raster]
+        if libraries:
+            environment["LD_PRELOAD"] = ":".join(libraries)
+        else:
+            environment.pop("LD_PRELOAD", None)
+    environment.setdefault("QT_X11_NO_MITSHM", "1")
+    environment.setdefault("QT_XCB_NO_MITSHM", "1")
     environment["PYTHONPATH"] = str(ROOT) + os.pathsep + environment.get("PYTHONPATH", "")
     for name in ("OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "VTK_SMP_MAX_THREADS", "LP_NUM_THREADS"):
         environment[name] = "1"
@@ -75,6 +82,17 @@ def launch_picker(output, *, write=print):
             environment.setdefault("ADSORPTION_VIEWER_PROFILE", "remote")
             environment.setdefault("LIBGL_ALWAYS_SOFTWARE", "1")
             environment.setdefault("QT_XCB_GL_INTEGRATION", "none")
+        if (runtime / "locale/C.utf8").is_dir():
+            environment.update(LOCPATH=str(runtime / "locale"), LC_ALL="C.utf8", LANG="C.utf8")
+    return python, environment
+
+
+def launch_picker(output, *, write=print):
+    output = Path(output).expanduser().resolve(strict=True)
+    if sys.platform.startswith("linux") and not (os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY")):
+        raise ValueError("当前 SSH 会话未连接图形显示（DISPLAY 为空）。请在能够打开 VESTA 的同一终端运行 adsorb，"
+                         "或启用 SSH X11 转发后重连；终端浏览和勾选仍可使用。")
+    python, environment = viewer_runtime()
     write("打开三维勾选窗口；关闭窗口后返回终端，勾选和备注自动保存。")
     completed = subprocess.run([python, "-B", "-m", "adsorption_support.native_results", "--output", str(output)],
                                env=environment, cwd=ROOT, check=False)

@@ -1,10 +1,16 @@
 # AdsorptionEnumerator
 
-独立的吸附初始构型生成桌面程序。导入表面 POSCAR，输入分子名称、SMILES、CAS 或本地分子文件，枚举周期位点、结合方式、取向和内部构象，筛除严重碰撞并严格去重，最后浏览、勾选和导出 POSCAR。
+真实 Ti–HNO₃/NHOH 的 MLIP → DFT 解离案例已用于改进终点连接证据、可选逐步身份保护与额外模型受力展示。实现、入口和真实轨迹回放的验收边界见[真实案例审核](docs/REAL_CASE_REVIEW_20261206.zh-CN.md)。
+
+独立的吸附构型生产、筛选、推荐、浏览与导出程序。导入表面 POSCAR，输入分子名称、SMILES、CAS 或本地分子文件，枚举周期位点、结合方式、取向和内部构象，筛除严重碰撞并严格去重，最后浏览、勾选和导出 POSCAR。VASP 输入准备、提交、DFT 回收、训练数据集管理及自主势函数训练交由后续流程。
+
+程序服务于**自主势函数训练的数据准备**与**较优吸附构型搜索**。`research_goal="training_data"` 保持原始候选坐标，通过几何与可用模型能量／受力区域覆盖选样，允许相近的非平衡构型，推荐 VASP 单点能量和力标注；`structure_search` 沿用低能代表与有限预优化，推荐 VASP 几何优化。两种用途共用生成引擎和现有势函数接口，原始候选均保留。`model_mode` 仍表示计算方式，训练用途不执行模型预优化。已有任务缺失目标时按 `structure_search` 恢复。模型基础设施阶段性冻结，后续聚焦构型质量、选样成本和真实 VASP 验证。详见[项目定位与实现边界](docs/PROJECT_SCOPE.zh-CN.md)和[两种用途的操作方法](docs/WORKFLOW.zh-CN.md#两种科研用途)。
 
 **当前版本：3.9。** 几何生成在本地运行，不依赖大语言模型、API token、Chem Compute 或集群服务。CLI 与新任务默认离线；Linux 终端向导始终离线，支持导入本地名称/CAS—SMILES 库。参数 CLI 可在有网络环境显式启用 `--online` 查询 PubChem。
 
-新任务内置推荐基线为 `balanced-offline-3.9.2`，提供 `model_mode="screen_relax"`：先核对模型适用域，再进行全库单点初筛、实际几何分组、有限代表预优化、分子身份与表面接触审核，最后对合格终点重新分组推荐。默认最多预优化 40 个起点，每起点最多 50 步；只推荐达到本轮力目标且审核通过的终点，不凑满 20 个。额外模型通过适用域和参考方法检查后，才参与代表池与合格终点复核。不同模型总能量不混合，分歧不是校准不确定度。`resume` 或桌面的“继续未完成筛选”复用已完成阶段；原始结构、旧轮次和待检查结果保留。已有显式配置保留 `single_point`（坐标不变）或旧 `relax` 模式；`reselect` 用于完整单点轮次。无匹配模型时继续几何多样性选样，并显示原因。`summary` 核对实际调用，`export-recommended` 导出居中的独立 POSCAR 集合。详见[推荐流程与参数](docs/WORKFLOW.zh-CN.md)。
+新任务推荐基线为 `balanced-offline-3.9.3`：纯几何、几何预选后 ML、全库 ML 三种评价策略可选。无显式本地配置的新基线采用 `geometry_ml`，单点尝试总上限 2,000，主模型、额外模型及实际 CPU 测速重复推理共享该预算；原始起点、SOAP 池、预优化起点和优化步数分别限制。模型加载或预测失败可回到明确的几何覆盖推荐。搜索仍可有限预优化，最多 40 个起点、每起点 50 步，审核后推荐合格终点。独立几何探索不受主模型初态能量窗限制，复核模型在最终推荐前访问独立候选。不同模型总能量不混合，分歧不是校准不确定度。已有显式配置和旧任务保留其原流程；跨实现续算仍严格核对指纹。详见[推荐流程与参数](docs/WORKFLOW.zh-CN.md)。
+
+训练用途可选 `--training-perturbations`：在同一原始起点预算内，按实际接触距离、键长与局部杠杆尺度生产受约束的距离、位置、取向和内部几何扰动，记录父候选与可重放变换。`--training-output all|representative|custom` 分别为全部有效结构、代表性选样或指定数量；全部输出跳过模型和 SOAP。`--fit-evaluation-budget` 单独限制内部拟合残差调用。桌面／终端支持非平衡类别筛选与导出预览，桌面还可将父构型设为比较参考，结构源身份在导出前再次核验。操作与参数见[生产与评价预算](docs/WORKFLOW.zh-CN.md#生产与评价预算393)。
 
 ## 启动
 
@@ -36,7 +42,9 @@ python adsorption-C.py
 - 完整三维、Excel 和可选 Qt 查看器：`python -m pip install -r requirements-optional.txt`。
 - `tkinterdnd2` 已列入基本依赖；Tk 本身由 Python 发行版提供。
 
-Linux/SSH 无图形界面版本：
+Linux 日常入口现在默认打开完整可视化工作台：在已连接 X11 的终端输入 `adsorb`，或输入 `adsorb POSCAR` 预填表面。表面／分子输入、参数与预算、进度、三维浏览、勾选、备注、重新筛选、任务队列和导出均在窗口操作。桌面使用带 Tk 的 Python；SSH 使用现有 MobaXterm／X11 会话。内嵌预览和独立三维共用隔离 Qt/VTK 运行环境，默认全部层、实线晶胞、隐藏编号。旧文字向导改用 `adsorb tui`；`adsorb --cli ...` 保留无显示、无交互的批量入口，新增 `--json` 将结果与进度分别写 stdout／stderr。完整入口、自动化示例及验收见[Linux 工作台](docs/LINUX_WORKBENCH_20261205.zh-CN.md)。
+
+Linux 安装与启动（桌面另需 `requirements.txt` 和可选三维依赖）：
 
 ```bash
 python -m pip install -r requirements-core.txt
@@ -49,7 +57,7 @@ adsorb
 # 或：python adsorption-C.py --tui
 ```
 
-终端主页提供当前目录生成、打开结果、最近任务与更多设置。一个或多个中间体共用清单和摘要；采样参数、流程开关及预算均能修改。详细五步向导、草稿、预设和示例位于更多设置。结果命令支持结构视图、轮次、筛选、勾选、备注、重新后处理及 POSCAR 导出。终端模式无需 Tk、Qt、VTK 或显示服务。离线安装、集群运行及命令详见 [Linux 终端说明](docs/LINUX_TERMINAL.zh-CN.md)。
+无显示时运行 `adsorb tui` 或 `./start_linux.sh tui`。文字向导的主页提供当前目录生成、打开结果、最近任务与更多设置；终端模式无需 Tk、Qt、VTK 或显示服务。离线安装、集群运行及命令详见 [Linux 说明](docs/LINUX_TERMINAL.zh-CN.md)。
 
 需要三维挑选时，在结果页输入 `v`，或在任务目录运行 `adsorb view`。可选的 Qt/VTK 原生窗口支持切换构型、视角保持、勾选、备注和导出，关闭后返回终端；与终端共用同一份浏览状态。课题组集群使用独立 OSMesa 运行库在集群内渲染，再通过已有 MobaXterm X11 会话显示窗口，安装说明见上述 Linux 文档。
 
@@ -83,9 +91,15 @@ python adsorption-C.py --cli name:CO2 \
 
 `73242ea` 保留为 `v3.9.2-stable` 检查点。默认 `search_strategy="stratified"`，旧任务缺少此字段时仍使用稳定分层流程。新增 `adaptive` 选项共用原有摆放、碰撞检查、严格去重和模型后处理；先覆盖不同接触分层，再交替按几何新颖产出和欠采样程度追加预算。预算小于分层数量时明确记录部分覆盖。
 
-GUI 在高级接触设置选择“渐进自适应采样（实验）”；终端高级采样提示输入 `s`；参数 CLI 添加 `--search-strategy adaptive`。普通单齿和自由姿态先给出几何参考方向，再使用可重放的 Sobol 取向；双齿、三齿、π／环面等约束通道保留原几何逻辑。新策略独立记录 `periodic-adaptive-search-1.0`，当前不替换推荐基线。
+GUI 在高级接触设置选择“渐进自适应采样（实验）”；终端高级采样提示输入 `s`；参数 CLI 添加 `--search-strategy adaptive`。普通单齿和自由姿态先给出几何参考方向，再使用可重放的 Sobol 取向；双齿、三齿、π／环面等约束通道保留原几何逻辑。交错反馈策略独立记录 `periodic-adaptive-search-1.1`，当前不替换推荐基线。
 
 固定 32 个起点的合成表面／SMILES 小试已验证这条流程可以工作，并检查了平躺、竖直等姿态覆盖；严格不重复数量、几何通过率与低能盆地召回分别解释。使用说明、逐例结果及复跑入口见[渐进搜索](docs/ADAPTIVE_SEARCH.zh-CN.md)。
+
+可选结构反馈与父候选局部采样已接入 CLI、Python 和桌面“实验搜索设置”：在 `--search-strategy adaptive` 后添加 `--novelty-policy structural`；`--novelty-archive stratified` 启用最多 512 个代表的分层替换档案，`--local-refinement --local-search-policy multiscale --local-max-depth 3` 启用经过几何审核的子候选递归加密。全局和局部共用原始预算，稳定默认不变。`tools/compare_search.py --suite representative12 --isolated` 支持冻结的逐体系多构象／多齿配置与独立进程资源对照；`tools/read_dft_results.py` 可冻结原始候选台账、真实选样顺序与 DFT 输入散列，再回读已有 VASP 结果。真实 DFT 盆地召回和 ML 能量／力误差仍未测量。实现与 504 次固定预算消融见[复杂体系搜索验收](docs/SEARCH_BENCHMARK_20261205.zh-CN.md)，上轮实现记录见[首次科学搜索验收](docs/SCIENTIFIC_SEARCH_ACCEPTANCE.zh-CN.md)。
+
+通用内部搜索新增三个可选参数：`--conformer-policy reference_ensemble` 保留原始参考坐标并补充同图、同原子顺序的有限构象；`--terminal-hydrogen-rotations 3` 在表面放置后采样末端显式氢朝向；`--chemical-exploration-fraction 0.1` 为软化学规则排除的模式保留有上限的弱接触探索。后两类提案共用原始起点预算，化学探索要求 `adaptive`。默认仍为 `legacy`／0／0。每次生成写出 `coverage.json`，记录计划执行、未访问分支、几何拒绝及化学决策。两条预优化路径统一区分几何有效、ML 收敛与 ML 审核，保存原始力、约束后的力及内部几何变化；达到步数上限的结构保留待检查。用法与六体系独立输入对照见[通用搜索验收](docs/GENERAL_SEARCH_ACCEPTANCE_20261205.zh-CN.md)。
+
+继续内部柔性搜索时，可选 `--constrained-internal-samples 2`：固定实际接触锚点，有限嵌入环／柔性骨架，再用合格 MMFF94／UFF 做受约束分子内拟合。仅对中性、闭壳层、显式氢且参数完整的图启用，其他情况记录跳过原因；相对父构型的分子内能量变化仅作诊断，不删除高能候选。提案共用原始起点预算；嵌入尝试和能量／梯度评价共用 `--fit-evaluation-budget`，可取消、可重放。桌面已开放联合扭转和实验三齿控件，并可直接查看中文搜索覆盖报告。该能力是有限的固定锚点提案，尚不等于任意多齿或完整联合柔性。
 
 ## 科学能力与验证边界
 
@@ -126,6 +140,7 @@ start_windows.bat            Windows 启动入口
 ```
 
 - [完整使用与科学参数说明](docs/USER_GUIDE.zh-CN.md)
+- [项目定位、两种科研用途与开发优先级](docs/PROJECT_SCOPE.zh-CN.md)
 - [当前验证记录](docs/VALIDATION.md)
 - [40 项交互验收状态](docs/INTERACTION_ACCEPTANCE.zh-CN.md)
 - [CHON 离线化学规则、调研依据与测试范围](docs/CHON_CHEMISTRY.zh-CN.md)

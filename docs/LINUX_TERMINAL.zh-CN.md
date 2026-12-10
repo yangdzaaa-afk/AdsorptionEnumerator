@@ -1,6 +1,6 @@
-# Linux 离线终端版 3.7
+# Linux 可视化工作台、文字向导与自动化 CLI
 
-同一源码提供桌面 GUI、参数 CLI 和终端向导。终端向导使用数字菜单和逐行输入，适用于 SSH、tmux、screen 及无 DISPLAY 节点；不会导入 Tk、Qt、VTK，也不会联网查询物种。目录入口采用可修改的 `balanced-offline-3.7.1` 联合流程；兼容几何算法与参数 CLI 保持原有行为。具体默认值、流程开关和结果身份见 [推荐流程说明](WORKFLOW.zh-CN.md)。
+同一源码提供桌面 GUI、参数 CLI 和终端向导。`adsorb`／`adsorb POSCAR` 默认进入完整桌面工作台；文字菜单使用 `adsorb tui`，适用于 SSH、tmux、screen 及无 DISPLAY 节点。无显示批量任务使用 `adsorb --cli --adsorbate ...`，不会打开输入提示或导入 Tk、Qt、VTK。新 `--json` 输出适合脚本解析。完整入口迁移与批量示例见 [Linux 工作台](LINUX_WORKBENCH_20261205.zh-CN.md)；默认值和结果身份见 [推荐流程说明](WORKFLOW.zh-CN.md)。
 
 `--tui` 的标准输入、输出和错误流统一采用 UTF-8，避免 Windows 代码页或日志重定向导致中文菜单乱码。
 
@@ -18,6 +18,8 @@ adsorb
 adsorb POSCAR
 # 不安装命令时：
 ./start_linux.sh
+# 无图形显示时使用文字向导：
+adsorb tui
 ```
 
 启动器依次使用 `ADSORPTION_PYTHON` 指定的解释器、项目 `.venv`、已激活的虚拟环境、PATH 中的 python3。保留调用目录，列出其中的 POSCAR/CONTCAR，输出默认在所选源文件目录旁另建 `adsorption_001`。可输入其他路径并修改输出位置。也可以直接：
@@ -27,9 +29,9 @@ python /path/to/AdsorptionEnumerator/adsorption-C.py --tui
 python adsorption-C.py --tui --poscar '/path/表面 POSCAR' --output-dir '/work/吸附结果'
 ```
 
-命令参数可预填终端设置；`--cli` 仍用于脚本与调度器批量运行。无参数调用 `adsorption-C.py` 保留桌面 GUI 行为。`--tui --online` 会明确报错。启动器不自动安装或升级依赖。
+`adsorb POSCAR` 预填桌面的表面路径；`adsorb tui POSCAR` 预填文字向导。`--cli` 用于脚本与调度器批量运行，必须明确提供分子，不再用 `input()` 补问。无参数调用 `adsorption-C.py` 保留桌面 GUI 行为。`--tui --online` 会明确报错。启动器不自动安装或升级依赖。
 
-日常入口默认采用简洁交互：只显示一份表面和分子身份摘要、简短预选方案、动态进度及最终结果。`adsorb POSCAR` 或 `adsorb /path/CONTCAR` 将位置参数作为表面，直接进入任务，不会把它作为中间体。运行前按 `d` 查看详细流程和预算；完整重放命令、预检与计算日志保存到任务目录的 `session-*.log`。参数 CLI 的位置参数仍表示中间体，语义不变。
+以下文字菜单说明适用于 `adsorb tui`。文字入口只显示一份表面和分子身份摘要、简短预选方案、动态进度及最终结果。`adsorb tui POSCAR` 将位置参数作为表面，直接进入任务，不会把它作为中间体。运行前按 `d` 查看详细流程和预算；完整重放命令、预检与计算日志保存到任务目录的 `session-*.log`。参数 CLI 的位置参数仍表示中间体，语义不变。
 
 结果页默认只显示推荐数量、实际 ML 使用情况及操作入口：`1`（或 `v`）三维挑选，`2`（或 `l`）查看列表，`3` 导出推荐，`4` 查看详情，`0` 返回。完整帮助仅在输入 `help` 时展开，`log` 查看最近日志。错误、勾选和备注操作不重印整张表；只有明确查看列表、翻页或筛选时才显示候选表。主页、结果路径提示和结果页均可用 `0` 返回或退出。
 
@@ -50,7 +52,13 @@ macOS/Windows 的 wheel 不能直接用于 Linux。跨平台下载时须显式�
 
 ### MobaXterm 三维结果挑选
 
-课题组已配置 MobaXterm 的 SSH X11 转发时，在同一个终端会话中照常运行 `adsorb`。结果列表里输入 `v`，会打开程序自带的 Linux Qt/VTK 球棍窗口；也可以直接运行 `adsorb view` 或 `adsorb view /结果目录`。集群启动器会把当前 SSH 会话的 `DISPLAY` 和 X11 cookie 传入 Singularity 容器。窗口关闭后回到原来的终端结果页；当前构型、勾选、备注和视角状态自动保存到 `browse_state.json`。不打开三维窗口时，整个生成与结果流程仍在终端完成。该窗口独立于 VESTA，不需要把结构交给 VESTA 管理。
+课题组已配置 MobaXterm 的 SSH X11 转发时，运行 `adsorb` 使用完整桌面操作；已有结果可从桌面“打开已有结果”选择。使用旧文字流程时运行 `adsorb tui`，再在结果列表输入 `v`，打开 Linux Qt/VTK 球棍窗口；也可以运行 `adsorb view /结果目录`。集群启动器将当前 SSH 会话的 `DISPLAY` 和 X11 cookie 传入容器。勾选、备注和视角保存在 `browse_state.json`。该窗口独立于 VESTA，不需要把结构交给 VESTA 管理。
+
+站点若通过 `run_cluster.sh` 安装命令，需要同时部署这个脚本；仅更新 Python 源码无法改变旧脚本强制 `--tui` 的行为。当前脚本调用 `python /项目目录/adsorption_support/launcher.py --linux-entry "$@"`，默认打开桌面，保留 `--cli` 和 `tui`。容器、X11 绑定、资源预算和模型环境沿用站点原配置。
+
+此站点的共享 Python 已有 Tk，但原 Tk 为 noxft 构建，中文控件可触发 X11 `BadValue` 或挂起。项目使用独立的 `.backends/desktop-runtime`，不修改共享 Python／Conda。维护时可用 `tools/prepare_cluster_desktop.py` 从已核验、已解包的同版本 Xft Tk 包建立暂存运行库；工具复制匹配的 `_tkinter`、Tcl/Tk 和 Xft，记录来源、修改前后散列及全部文件散列，不自行下载或激活。完成中文字体、完整窗口构建与正常关闭测试后，写入含验收证据的 `validated.json` 才会由启动器启用。未经验证的目录不会加载；CLI／文字向导不启用这套桌面库。
+
+完整桌面使用 `.backends/native-env` 中的科学核心、Qt/VTK、Tk 拖放、XLSX 导出与 PubChemPy。该环境通过真实 TkDND 加载、中文控件、XLSX 写出及 Qt/VTK 渲染验收，并写入 `.backends/native-env/desktop-validated.json` 后，`run_cluster.sh` 才为 GUI 选用它；CLI／文字向导继续使用 `.venv`。TkDND 的 Linux 原生库还需要 `libXcursor.so.1`，私有桌面准备工具一并收集。GUI 启动显示一条状态信息，Ctrl+C 取消时仅清理本次工作台的进程组并返回 130，不打印 Python 堆栈。
 
 Qt/VTK 是可选组件，安装在专用查看环境中；终端由核心环境运行，只有输入 `v` 或执行 `adsorb view` 时才启动三维查看进程。
 
@@ -87,6 +95,20 @@ SSH 常见的 `DISPLAY=localhost:28.0` 需要单独处理：此精简镜像缺�
 ```
 
 该工具递归收集所需图形库，保留容器自己的 libc、动态加载器和 C++ 运行库。Qt 6.8.3 的 QtCore 带有 Linux 4.11 最低内核标记，在此站点的 3.10 内核上会被加载器拒绝并报“找不到库”。上述显式选项仅在专用目录生成去除该标记的副本，不改 wheel 原件；此适配已经过站点实测，其他站点需要分别验收。来源、原文件及副本的 SHA-256 记录于 `.backends/native-runtime/manifest.json`。自定义 `ADSORPTION_VIEWER_PYTHON` 使用其自身的图形库，不混入这套站点运行库。
+
+完整工作台的内嵌三维会识别 SSH X11 连接：显示帧保持比例并限制在 720×540，拖动渲染限制在 400×300，远程帧率上限为 8 帧／秒。连续帧复用同一个 Tk 图像，内容未变的说明标签不反复刷新；点选和拖动按实际显示图像与逻辑视口换算，降低分辨率不会改变原子编号或使平移距离跳变。本地桌面的原有清晰度与帧率保留；已有 `ADSORPTION_VIEWER_PROFILE=local|remote` 可显式指定图形配置。
+
+界面后台每秒观察一次表面文件变化，Tk 的 100 毫秒事件轮询不再同步访问共享盘；启动生成前仍重新核对当前文件身份和预检状态。密集日志按批写入，折叠的日志不触发布局滚动，单轮事件处理采用时间预算，让输入和按钮事件有机会执行。这些调整只影响界面调度与预览，吸附构型坐标和科学筛选参数保持原值。
+
+提示文字按内容变化更新，标签只在有效宽度改变时重新换行；隐藏页面的换行布局等到显示后再按实际宽度调整。切页时，底部操作按钮只有实际切换时才重新布局。修改分子输入仍会清除旧锚点和电子态覆盖；已经处于默认值的字段不重复写入，避免一次按键触发多轮相同的解析、选择同步和文字重绘。
+
+参照同一用户的 VASP Workbench，远程桌面另有可选的无损 X11 图像传输。Workbench 的实现针对 Qt/XCB，此处为 Tk/Xlib 的 `XPutImage` 编写对应实现：把同色区域转换为不重叠的实色矩形，保留裁剪、位掩码和绘制运算；密集图像、未支持格式及预计不能减少流量的图像使用原始路径。不改变图像像素、原子坐标、颜色或晶胞比例。构建产物仅存于私有 `.backends/desktop-runtime`，不提交二进制。
+
+维护时运行 `python tools/prepare_cluster_x11.py --cc /path/to/gcc`，使用当前 X11 连接在不可见临时 pixmap 上比较 32 组 24／32 位像素，再保存源文件／二进制散列。`run_cluster.sh` 每次启动验证记录，只有合格产物才加载；自动模式只在 X Server 报告 `Moba/X` 时转换图像。`ADSORPTION_X11_RASTER=0 adsorb` 可关闭，值 `1` 可在其他 X Server 上显式试用。编码器仅在当前 Tk GUI 进程工作；CLI／文字向导不加载，独立三维与内嵌渲染子进程移除该预加载库。验证不打开窗口，也不接触已有用户窗口。
+
+Tk 8.6 的 `AllocateColors` 还会为照片逐个请求 256 个灰阶色，首帧可能被 256 次同步网络往返阻塞。传输组件在标准 8 位 RGB TrueColor 的默认色表上，用一次查询核对全部灰阶格点；完全相符时缓存这些精确值，并跟踪虚拟分配／释放计数。其他颜色、色表、visual 和不匹配的查询仍调用原接口。构建验收另外比较全部 256 个灰阶与 16 个非灰阶请求的原始／加速返回值，并实际释放颜色。参考实现：[Tk 8.6.13 的照片色表分配](https://github.com/tcltk/tk/blob/core-8-6-13/generic/tkImgPhInstance.c)。
+
+Tk 8.6 的字体测量还会频繁建立、删除 X11 错误处理区间。组件用公开 API 的请求序号识别完全没有发出请求的区间；仅在删除这类空区间的内部清理中，将等待服务器改成异步刷新。原 Tk 删除逻辑与错误序号过滤照常执行，发出过请求的区间及调用方显式 `XSync` 均走原路径；每线程最多跟踪 256 个活动区间，超过时回退。最多连续延后 64 次内部同步，随后同步推进服务器进度，限制待清理记录的累积；切换显示连接也执行同步。构建在不可见 Tk 根窗口上额外验证 18 项：空区间、长序列的有界清理、非空区间中的真实错误、外层错误与空内层嵌套、显式同步和嵌套空区间，分别覆盖启用、关闭和非 GUI 进程身份。新验收记录为 `adsorption-xlib-raster-3`，旧记录需重新构建验收后启用。
 
 ## 新建任务
 

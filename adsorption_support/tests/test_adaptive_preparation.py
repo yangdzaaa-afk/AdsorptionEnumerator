@@ -3,6 +3,8 @@
 import json
 from pathlib import Path
 from types import SimpleNamespace
+from itertools import islice
+import threading
 
 import numpy as np
 from pymatgen.core import Molecule
@@ -110,3 +112,52 @@ def test_cancelled_adaptive_preparation_keeps_zero_counts_and_policy_version(tmp
     assert metadata["cancelled_during"] == "preparation"
     assert metadata["stats"]["status"] == "cancelled"
     assert metadata["stats"]["sampled"] == metadata["stats"]["attempted"] == 0
+
+
+@pytest.mark.parametrize("site_count", [25, 100, 400])
+def test_twenty_draws_materialize_only_twenty_site_generators(site_count, monkeypatch):
+    calls = []
+
+    def construct(conformer, site, mode, options, rng, *args):
+        calls.append(site["site_index"])
+        return (pose for pose in [{"site": site, "value": rng.random()}])
+
+    monkeypatch.setattr(binding, "_site_poses", construct)
+    sites = [{"site_type": "ontop", "site_index": i + 1, "coordinate": np.array([i * 3., 0., 0.]),
+              "surface_atoms": [{"index": i, "image": [0, 0, 0], "element": "Cu", "coordinate": np.array([i * 3., 0., 0.])}],
+              "normals": [[0., 0., 1.]], "environment": "terrace"} for i in range(site_count)]
+    streams = binding.pose_streams(Molecule(["O"], [[0, 0, 0]]), sites,
+        [{"kind": "single", "anchors": (0,)}], SamplingOptions(search_strategy="adaptive", distance_scales=(1.,)))
+    assert len(streams) == 1 and not calls
+    assert len(list(islice(streams[0]["generator"], 20))) == len(calls) == 20
+    assert streams[0]["preparation"]["constructed"] == streams[0]["preparation"]["peak_active"] == 20
+    streams[0]["close"]()
+    assert streams[0]["preparation"]["active"] == 0
+
+
+def test_lazy_round_robin_preserves_eager_rng_order_and_releases_on_cancel(monkeypatch):
+    molecule = Molecule(["O"], [[0, 0, 0]])
+    sites = [{"site_index": i} for i in range(4)]
+    mode = {"kind": "free", "anchors": ()}
+
+    def poses(conformer, site, mode, options, rng, *args):
+        for i in range(3):
+            yield (site["site_index"], i, options.orientation_phase, rng.random())
+
+    monkeypatch.setattr(binding, "_site_poses", poses)
+    eager_rng, lazy_rng = np.random.default_rng(71), np.random.default_rng(71)
+    eager = list(binding._round_robin([poses(molecule, s, mode,
+        SimpleNamespace(orientation_phase=i), eager_rng) for i, s in enumerate(sites)]))
+    diagnostics = {"constructed": 0, "active": 0, "peak_active": 0}
+    lazy = binding._lazy_site_poses(molecule, sites, mode, SimpleNamespace(), lazy_rng,
+                                  [], None, None, set(), False, {}, diagnostics)
+    assert list(lazy) == eager
+    assert lazy_rng.bit_generator.state == eager_rng.bit_generator.state
+    cancel = threading.Event()
+    lazy = binding._lazy_site_poses(molecule, sites, mode, SimpleNamespace(_cancel_event=cancel), lazy_rng,
+                                  [], None, None, set(), False, {}, diagnostics)
+    next(lazy)
+    cancel.set()
+    with pytest.raises(InterruptedError):
+        next(lazy)
+    assert diagnostics["active"] == 0

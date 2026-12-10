@@ -137,6 +137,22 @@ def detect_trajectory_events(
     bond_on_scale=1.15, bond_off_scale=1.40,
     desorption_distance=3.5, reconstruction_displacement=0.5,
 ):
+    """Replay the same incremental monitor used during live pre-relaxation."""
+    monitor = _trajectory_event_updates(
+        symbols, substrate_indices, adsorbate_indices, internal_bonds=internal_bonds,
+        initial_contacts=initial_contacts, cell=cell, pbc=pbc, persistence=persistence,
+        bond_on_scale=bond_on_scale, bond_off_scale=bond_off_scale,
+        desorption_distance=desorption_distance, reconstruction_displacement=reconstruction_displacement)
+    next(monitor)
+    return [event for frame in frames for event in monitor.send(frame)]
+
+
+def _trajectory_event_updates(
+    symbols, substrate_indices, adsorbate_indices, *, internal_bonds=None,
+    initial_contacts=None, cell=None, pbc=True, persistence=2,
+    bond_on_scale=1.15, bond_off_scale=1.40,
+    desorption_distance=3.5, reconstruction_displacement=0.5,
+):
     """Describe provisional geometric events using hysteresis and persistence.
 
     Frame ``positions`` and internal bond ``i,j`` indices refer to the same
@@ -152,17 +168,19 @@ def detect_trajectory_events(
         raise ValueError("trajectory events require persistence of at least two frames")
     if not 0 < bond_on_scale < bond_off_scale:
         raise ValueError("bond hysteresis requires 0 < on scale < off scale")
-    if not frames:
-        return []
     substrate = [int(index) for index in substrate_indices]
     adsorbate = [int(index) for index in adsorbate_indices]
     if (set(substrate) & set(adsorbate) or len(set(substrate)) != len(substrate)
             or len(set(adsorbate)) != len(adsorbate)
             or any(i < 0 or i >= len(symbols) for i in substrate + adsorbate)):
         raise ValueError("trajectory roles must be disjoint valid atom indices")
-    positions = [np.asarray(frame["positions"], dtype=float) for frame in frames]
-    if any(x.shape != (len(symbols), 3) or not np.isfinite(x).all() for x in positions):
-        raise ValueError("trajectory frames must preserve finite coordinates and atom mapping")
+    def coordinates(frame):
+        xyz = np.asarray(frame["positions"], dtype=float)
+        if xyz.shape != (len(symbols), 3) or not np.isfinite(xyz).all():
+            raise ValueError("trajectory frames must preserve finite coordinates and atom mapping")
+        return xyz
+    frame = yield []
+    reference = coordinates(frame)
     radii = np.array([covalent_radii[atomic_numbers[symbol]] for symbol in symbols])
     contacts = set()
     for contact in initial_contacts or []:
@@ -172,7 +190,7 @@ def detect_trajectory_events(
             contacts.add((int(contact["i"]), int(contact["j"])))
     bonds = [(int(b["i"]), int(b["j"])) for b in internal_bonds or []]
     if not bonds:
-        distances = _pair_distances(positions[0], adsorbate, adsorbate, cell, pbc)
+        distances = _pair_distances(reference, adsorbate, adsorbate, cell, pbc)
         bonds = [(i, j) for ai, i in enumerate(adsorbate) for aj, j in enumerate(adsorbate)
                  if i < j and distances[ai, aj] < bond_on_scale * (radii[i] + radii[j])]
     internal_state = {tuple(sorted(pair)): True for pair in bonds}
@@ -185,12 +203,11 @@ def detect_trajectory_events(
     for hydrogen in hydrogens:
         for heavy in heavy_atoms:
             pair = tuple(sorted((hydrogen, heavy)))
-            distance = float(_pair_distances(positions[0], [hydrogen], [heavy], cell, pbc)[0, 0])
+            distance = float(_pair_distances(reference, [hydrogen], [heavy], cell, pbc)[0, 0])
             hydrogen_bond_state[pair] = distance < bond_on_scale * (radii[hydrogen] + radii[heavy])
     previous = {}
     pending = {}
     events = []
-    reference = positions[0]
     baseline_minimum = None
 
     def observe(event, key, value, frame_index, details):
@@ -233,7 +250,10 @@ def detect_trajectory_events(
                               "duration_frames": count}
                               if event == "hydrogen_transfer" else {})})
 
-    for fi, xyz in enumerate(positions):
+    fi = 0
+    while True:
+        xyz = coordinates(frame)
+        event_start = len(events)
         distances = _pair_distances(xyz, adsorbate, substrate, cell, pbc)
         for ai, i in enumerate(adsorbate):
             for sj, j in enumerate(substrate):
@@ -291,14 +311,34 @@ def detect_trajectory_events(
             maximum = float(np.max(displacements))
             observe("surface_reconstruction", "substrate", maximum > reconstruction_displacement,
                     fi, {"max_substrate_displacement_angstrom": maximum})
-    return events
+        frame = yield events[event_start:]
+        fi += 1
+
+
+def constraint_summary(slab, adsorbate_count):
+    flags = slab.site_properties.get("selective_dynamics")
+    allowed = np.array([[True]*3 if flags is None or f is None else f for f in (flags or [None]*len(slab))], dtype=bool)
+    return {"substrate_atoms": len(slab), "adsorbate_atoms": adsorbate_count,
+            "fully_fixed_substrate_atoms": int(np.sum(~allowed.any(axis=1))),
+            "partially_fixed_substrate_atoms": int(np.sum(allowed.any(axis=1) & ~allowed.all(axis=1))),
+            "movable_substrate_atoms": int(np.sum(allowed.any(axis=1))),
+            "free_fractional_substrate_components": int(allowed.sum()),
+            "selective_dynamics_present": flags is not None, "cell_fixed": True,
+            "missing_flags_mean": "all_substrate_atoms_free;no_automatic_layer_fixing"}
+
+
+def constraint_text(slab, adsorbate_count):
+    summary = constraint_summary(slab, adsorbate_count)
+    return (f"预优化约束：基底 {len(slab)}，吸附物 {adsorbate_count}；完全固定基底 {summary['fully_fixed_substrate_atoms']}，"
+            f"部分约束 {summary['partially_fixed_substrate_atoms']}，可移动基底 {summary['movable_substrate_atoms']}；晶胞固定。" +
+            (" 输入没有固定标记，全部基底原子可移动。" if not summary["selective_dynamics_present"] else ""))
 
 
 def pre_relax(
     slab, adsorbate_coords, symbols, calculator, *, model_info,
     optimizer="FIRE", max_steps=50, fmax=0.1, maxstep=0.1,
     internal_bonds=None, initial_contacts=None, event_persistence=2, cancel_event=None,
-    progress=None,
+    progress=None, identity_guard=False,
 ):
     """Run a bounded ASE rigid-cell pre-relaxation and preserve atom mapping.
 
@@ -314,6 +354,8 @@ def pre_relax(
         raise ValueError("fmax and maxstep must be finite and positive")
     if optimizer not in {"FIRE", "BFGS"}:
         raise ValueError("optimizer must be FIRE or BFGS")
+    if not isinstance(identity_guard, bool):
+        raise ValueError("identity_guard must be a boolean")
     model = _model_info(model_info)
     atoms = _system(slab, adsorbate_coords, symbols, calculator)
     constraints = []
@@ -328,6 +370,27 @@ def pre_relax(
     atoms.set_constraint(constraints)
     dynamics = (FIRE if optimizer == "FIRE" else BFGS)(atoms, logfile=None, maxstep=maxstep)
     trajectory = []
+    anchor_ids = sorted({len(slab)+int(edge["molecule_index"]) for edge in initial_contacts or []})
+    contact_ids = sorted({int(edge["surface_index"]) for edge in initial_contacts or []})
+    allowed = np.array([[True]*3 if flags is None or f is None else f for f in (flags or [None]*len(slab))], dtype=bool)
+    force_regions = {"adsorbate": list(range(len(slab), len(atoms))), "anchors": anchor_ids,
+                     "surface_contacts": contact_ids, "movable_substrate": np.flatnonzero(allowed.any(axis=1)).tolist(),
+                     "fixed_substrate": np.flatnonzero(~allowed.any(axis=1)).tolist()}
+    force_steps = {0, 1, max_steps//2}
+    mapped_bonds = None if internal_bonds is None else [
+        {**bond, "i": len(slab) + int(bond["i"]), "j": len(slab) + int(bond["j"])}
+        for bond in internal_bonds
+    ]
+    substrate = list(range(len(slab)))
+    adsorbate = list(range(len(slab), len(atoms)))
+    monitor = _trajectory_event_updates(
+        atoms.get_chemical_symbols(), substrate, adsorbate, internal_bonds=mapped_bonds,
+        initial_contacts=initial_contacts, cell=atoms.cell.array, pbc=atoms.pbc, persistence=event_persistence)
+    next(monitor)
+    events, guard_events = [], []
+
+    class IdentityGuardStop(Exception):
+        pass
 
     def snapshot():
         if cancel_event is not None and cancel_event.is_set():
@@ -336,10 +399,28 @@ def pre_relax(
         if trajectory and trajectory[-1]["step"] == step:
             return
         energy, force = _energy_and_force(atoms)
+        raw = atoms.get_forces(apply_constraint=False)
+        if not np.isfinite(raw).all():
+            raise ValueError("模型返回非有限原始原子力。")
+        projected = atoms.get_forces()
+        if trajectory and trajectory[-1]["step"] not in force_steps:
+            for key in ("forces_eV_per_angstrom", "constrained_forces_eV_per_angstrom"):
+                trajectory[-1].pop(key, None)
         trajectory.append({"step": step, "positions": atoms.positions.tolist(),
-                           "energy_eV": energy, "max_force_eV_per_angstrom": force})
+                           "energy_eV": energy, "max_force_eV_per_angstrom": force,
+                           "forces_eV_per_angstrom": raw.tolist(),
+                           "constrained_forces_eV_per_angstrom": projected.tolist(),
+                           "force_regions": {name: {"atom_count": len(ids),
+                               "raw_max_eV_per_angstrom": float(np.linalg.norm(raw[ids], axis=1).max()) if ids else None}
+                               for name, ids in force_regions.items()}})
         if progress is not None:
             progress(step, max_steps, energy, force)
+        updates = monitor.send(trajectory[-1])
+        events.extend(updates)
+        if identity_guard and internal_bonds is not None:
+            guard_events.extend(event for event in updates if event["event"] in {"internal_dissociation", "hydrogen_transfer"})
+            if guard_events:
+                raise IdentityGuardStop
 
     error = None
     converged = False
@@ -350,21 +431,12 @@ def pre_relax(
         converged = bool(dynamics.run(fmax=fmax, steps=max_steps))
     except InterruptedError:
         cancelled = True
+    except IdentityGuardStop:
+        pass
     except Exception as failure:
         error = f"{type(failure).__name__}: {failure}"
-    mapped_bonds = None if internal_bonds is None else [
-        {**bond, "i": len(slab) + int(bond["i"]), "j": len(slab) + int(bond["j"])}
-        for bond in internal_bonds
-    ]
-    substrate = list(range(len(slab)))
-    adsorbate = list(range(len(slab), len(atoms)))
-    events = detect_trajectory_events(
-        trajectory, atoms.get_chemical_symbols(), substrate, adsorbate,
-        internal_bonds=mapped_bonds, initial_contacts=initial_contacts,
-        cell=atoms.cell.array, pbc=atoms.pbc, persistence=event_persistence,
-    )
     return {
-        "method": optimizer, "status": "cancelled" if cancelled else "failed" if error else "converged" if converged else "step_limit",
+        "method": optimizer, "status": "cancelled" if cancelled else "failed" if error else "identity_guard_stopped" if guard_events else "converged" if converged else "step_limit",
         "error": error, "numerical_converged": converged, "max_steps": max_steps,
         "steps": int(dynamics.get_number_of_steps()), "fmax_target_eV_per_angstrom": float(fmax),
         "final_max_force_eV_per_angstrom": trajectory[-1]["max_force_eV_per_angstrom"] if trajectory else None,
@@ -374,6 +446,12 @@ def pre_relax(
         "atom_mapping": list(range(len(atoms))), "substrate_indices": substrate,
         "adsorbate_indices": adsorbate, "selective_dynamics_applied": flags is not None,
         "trajectory": trajectory, "events": events, "model": model,
+        "identity_guard": {"version": "persistent-identity-guard-1", "requested": identity_guard,
+            "available": internal_bonds is not None, "stopped": bool(guard_events), "events": guard_events,
+            "persistence_frames": event_persistence, "bond_on_scale": 1.15, "bond_off_scale": 1.40,
+            "basis": "provisional_geometric_events;no_bond_constraints;original_candidate_retained"},
+        "constraints": constraint_summary(slab, len(symbols)), "force_region_indices": force_regions,
+        "force_recording": "raw_and_constraint_projected_vectors_at_initial_first_mid_final;scalar_regions_all_frames;zero_based_atom_mapping",
         "candidate_state": "provisional_pre_relaxed_structure",
         "scientific_result_qualified": False,
         "scientific_status": "numerical convergence does not establish an adsorption basin or model validity",

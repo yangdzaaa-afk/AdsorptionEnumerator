@@ -30,13 +30,17 @@ from typing import Callable
 
 from .result_selection import (
     export_selected, load_browser_state, load_run, safe_candidate_path,
-    save_browser_state,
+    save_browser_state, export_preview,
 )
 from .task_store import TaskStore, atomic_json, cli_command, compare_settings
-from .result_catalog import VIEWS, screening_summary, view_rows
+from .result_catalog import VIEWS, CATEGORIES, in_category, decoded, screening_summary, view_rows
 from .workflow import screening_plan_text, workflow_text
 from .contact_distances import POLICIES as DISTANCE_POLICIES, prior_text, resolve_distance_policy
-from .geometry import SEARCH_STRATEGIES, resolve_search_strategy
+from .geometry import (SEARCH_STRATEGIES, NOVELTY_POLICIES, NOVELTY_ARCHIVES, LOCAL_SEARCH_POLICIES,
+                       SamplingOptions, resolve_search_strategy, CONFORMER_POLICIES)
+from .backend_config import SCREENING_STRATEGIES, TRAINING_OUTPUTS
+from .result_labels import label as status_label, endpoint_evidence_lines
+from .guided_setup import _set_text
 
 
 def make_embedded_preview(parent, **callbacks):
@@ -71,6 +75,8 @@ DEFAULTS = {
     "site_symmetry": False,
     "pipeline": "periodic_contact_v3",
     "search_strategy": "stratified",
+    "novelty_policy": "retention", "novelty_archive": "bounded", "local_refinement": False,
+    "local_search_policy": "fixed", "local_max_depth": 3,
     "distance_scales": (0.85, 1.0, 1.15),
     "distance_policy": "auto",
     "free_orientations": 4,
@@ -88,6 +94,9 @@ DEFAULTS = {
     "binding_kinds": ("single", "chelate_same_center", "cross_center", "pi", "ring", "free"),
     "required_anchor_indices": (),
     "chemistry_policy": "chon",
+    "conformer_policy": "legacy", "terminal_hydrogen_rotations": 0, "chemical_exploration_fraction": 0.,
+    "constrained_internal_samples": 0, "joint_torsions": False, "experimental_multidentate": False,
+    "torsion_max_evaluations": 80,
     "task_name": "",
 }
 
@@ -96,7 +105,19 @@ SURFACE_SIDES = {"top": "上表面", "bottom": "下表面", "both": "双面"}
 GEOMETRY_MODES = {"slab": "自动检查真空表面", "manual": "手动指定表面模式（记录判断依据）"}
 CHEMISTRY_POLICIES = {"chon": "CHON 完整分子化学分析", "geometry": "保留全部几何假设"}
 BINDING_LABELS = {"single": "单齿", "chelate_same_center": "双齿连接同一中心", "cross_center": "双齿跨两个中心",
-                  "pi": "π 接触", "ring": "环面接触", "free": "自由取向"}
+                  "pi": "π 接触", "ring": "环面接触", "free": "自由取向", "triple": "三齿（实验）"}
+EXPERIMENT_KEYS = ("novelty_policy", "novelty_archive", "local_refinement", "local_search_policy", "local_max_depth")
+CHOICE_FIELDS = {"pipeline": PIPELINES, "surface_side": SURFACE_SIDES, "geometry_mode": GEOMETRY_MODES,
+                "chemistry_policy": CHEMISTRY_POLICIES, "distance_policy": DISTANCE_POLICIES,
+                "search_strategy": SEARCH_STRATEGIES, "novelty_policy": NOVELTY_POLICIES,
+                "novelty_archive": NOVELTY_ARCHIVES, "local_search_policy": LOCAL_SEARCH_POLICIES}
+CHOICE_FIELDS.update(screening_strategy=SCREENING_STRATEGIES, training_output=TRAINING_OUTPUTS)
+CHOICE_FIELDS["conformer_policy"] = CONFORMER_POLICIES
+
+
+def _experiment_settings(values):
+    values = {**values, **(values.get("options") or {})}
+    return {field: values.get(field, DEFAULTS[field]) for field in EXPERIMENT_KEYS}
 
 STAT_LABELS = (
     ("sampled", "原始起点"),
@@ -257,6 +278,9 @@ def parse_settings(values: dict) -> dict:
     }
     for field, choices, label in (("pipeline", PIPELINES, "生成算法"), ("surface_side", SURFACE_SIDES, "吸附面"),
                                   ("search_strategy", SEARCH_STRATEGIES, "采样策略"),
+                                  ("novelty_policy", NOVELTY_POLICIES, "新颖性反馈"),
+                                  ("novelty_archive", NOVELTY_ARCHIVES, "新颖性档案"),
+                                  ("local_search_policy", LOCAL_SEARCH_POLICIES, "局部搜索尺度"),
                                   ("geometry_mode", GEOMETRY_MODES, "表面模式"),
                                   ("chemistry_policy", CHEMISTRY_POLICIES, "化学分析")):
         value = str(values.get(field, DEFAULTS[field])).strip()
@@ -282,8 +306,9 @@ def parse_settings(values: dict) -> dict:
         if len(numbers) != 1 or numbers[0] < minimum:
             raise InputError(field, f"{label}应为不小于 {minimum} 的整数。")
         options[field] = numbers[0]
-    if options["max_denticity"] > 2:
-        raise InputError("max_denticity", "当前最大结合齿数支持 1 或 2。")
+    experimental = bool(values.get("experimental_multidentate", False))
+    if options["max_denticity"] > (3 if experimental else 2):
+        raise InputError("max_denticity", "最大结合齿数支持 1、2；三齿需要启用实验多齿映射。")
     for field in ("reference_geometry", "energy_prune"):
         options[field] = bool(values.get(field, DEFAULTS[field]))
     for field, label in (("molecular_charge", "分子净电荷"), ("molecular_multiplicity", "自旋多重度")):
@@ -309,8 +334,8 @@ def parse_settings(values: dict) -> dict:
         options[field] = tuple(_numbers(value, field, label, integer=True, positive=True)) if value and str(value).strip() else ()
         if len(options[field]) != len(set(options[field])):
             raise InputError(field, f"{label}不能重复。")
-    if len(options["required_anchor_indices"]) not in (0, 1, 2):
-        raise InputError("required_anchor_indices", "当前支持指定一个单齿原子或两个同时双齿结合的原子编号。")
+    if len(options["required_anchor_indices"]) > (3 if experimental else 2):
+        raise InputError("required_anchor_indices", "支持最多两个必需锚点；三个需要启用实验多齿映射。")
     rule = values.get("surface_region_rule", "any")
     options["surface_region_rule"] = {"至少一个中心在选区内": "any", "全部中心都在选区内": "all"}.get(rule, rule)
     if options["surface_region_rule"] not in {"any", "all"}:
@@ -333,8 +358,30 @@ def parse_settings(values: dict) -> dict:
     config["options"] = options
     options["workflow_preset"] = values.get("workflow_preset") or None
     options["joint_torsions"] = bool(values.get("joint_torsions", False))
-    options["experimental_multidentate"] = False
+    options["experimental_multidentate"] = experimental
     options["torsion_max_evaluations"] = int(values.get("torsion_max_evaluations", 80))
+    options["training_perturbations"] = bool(values.get("training_perturbations", False))
+    options["conformer_policy"] = {title: key for key, title in CONFORMER_POLICIES.items()}.get(values.get("conformer_policy", "legacy"), values.get("conformer_policy", "legacy"))
+    options["terminal_hydrogen_rotations"] = int(values.get("terminal_hydrogen_rotations", 0))
+    options["chemical_exploration_fraction"] = float(values.get("chemical_exploration_fraction", 0.))
+    options["constrained_internal_samples"] = int(values.get("constrained_internal_samples", 0))
+    raw_limit = values.get("fit_evaluation_budget")
+    options["fit_evaluation_budget"] = int(raw_limit) if raw_limit is not None and str(raw_limit).strip() else None
+    raw_scales = values.get("perturbation_scales")
+    if raw_scales:
+        options["perturbation_scales"] = json.loads(raw_scales) if isinstance(raw_scales, str) else raw_scales
+    options["local_refinement"] = bool(values.get("local_refinement", False))
+    raw_depth = values.get("local_max_depth", DEFAULTS["local_max_depth"])
+    depth = _numbers(raw_depth, "local_max_depth", "局部最大代数", integer=True)
+    if len(depth) != 1 or not 1 <= depth[0] <= 4:
+        raise InputError("local_max_depth", "局部最大代数应为 1–4 的整数。")
+    options["local_max_depth"] = depth[0]
+    try:
+        SamplingOptions.from_dict(options)
+    except ValueError as error:
+        checked = (*EXPERIMENT_KEYS, "conformer_policy", "terminal_hydrogen_rotations", "chemical_exploration_fraction", "constrained_internal_samples")
+        field = next((name for name in checked if name in str(error)), "search_strategy")
+        raise InputError(field, str(error)) from error
     try:
         from .workflow_controls import from_values
         backend = from_values(values)
@@ -350,6 +397,8 @@ def _display(value) -> str:
         return ""
     if isinstance(value, (list, tuple)):
         return ",".join(str(item) for item in value)
+    if isinstance(value, dict):
+        return json.dumps(value, ensure_ascii=False)
     return str(value)
 
 
@@ -480,10 +529,8 @@ class AdsorptionApp:
         for field, value in settings.items():
             if field in {"options", "site_types", "backend"}:
                 continue
-            if field in {"pipeline", "surface_side", "geometry_mode", "chemistry_policy", "distance_policy", "search_strategy"}:
-                value = {"pipeline": PIPELINES, "surface_side": SURFACE_SIDES, "geometry_mode": GEOMETRY_MODES,
-                         "chemistry_policy": CHEMISTRY_POLICIES, "distance_policy": DISTANCE_POLICIES,
-                         "search_strategy": SEARCH_STRATEGIES}[field].get(value, value)
+            if field in CHOICE_FIELDS:
+                value = CHOICE_FIELDS[field].get(value, value)
             self.values[field] = tk.BooleanVar(root, value=value) if isinstance(value, bool) else tk.StringVar(root, value=_display(value))
         self.site_values = {kind: tk.BooleanVar(root, value=kind in settings["site_types"]) for kind in ("ontop", "bridge", "hollow")}
         self.events = queue.Queue()
@@ -529,6 +576,8 @@ class AdsorptionApp:
         self._custom_columns = None
         self._surface_after_id = None
         self._surface_worker = None
+        self._surface_watch_worker = None
+        self._surface_watch_next = 0.0
         self._surface_preview_revision = 0
         self._surface_validation = {}
         self._molecule_after_id = None
@@ -548,6 +597,7 @@ class AdsorptionApp:
         self.backend_status_text = tk.StringVar(root, value="")
         self.element_filter = tk.StringVar(root, value="")
         self.flag_filter = tk.StringVar(root, value="全部")
+        self.category_filter = tk.StringVar(root, value="全部类别")
         self.export_layout = tk.StringVar(root, value="独立目录 / POSCAR")
         self.selection_text = tk.StringVar(root, value="已勾选 0 个")
         self._entries = {}
@@ -580,6 +630,8 @@ class AdsorptionApp:
         self.note_text.trace_add("write", self._note_changed)
         self.values["pipeline"].trace_add("write", lambda *_args: self._update_controls())
         self.values["energy_prune"].trace_add("write", lambda *_args: self._update_controls())
+        for field in ("search_strategy", "novelty_policy", "local_refinement"):
+            self.values[field].trace_add("write", self._search_choice_changed)
         self._update_controls()
         self._refresh_recent()
         self._poll_id = root.after(100, self._poll)
@@ -596,6 +648,8 @@ class AdsorptionApp:
         self._queue_surface_preview(show=False)
 
     def _build(self):
+        from .guided_setup import _wrap
+
         self.root.title("分子吸附构型生成器 · 简化界面")
         self.root.geometry("1180x840")
         self.root.minsize(820, 690)
@@ -609,7 +663,7 @@ class AdsorptionApp:
         identity_label = ttk.Label(outer, textvariable=self.identity_text, wraplength=940, justify="left")
         identity_label.grid(row=1, column=0, sticky="ew", pady=(0, 9))
         identity_label.grid_remove()
-        identity_label.bind("<Configure>", lambda event: event.widget.configure(wraplength=max(160, event.width)))
+        _wrap(identity_label, minimum=160)
         self.notebook = ttk.Notebook(outer)
         self.notebook.grid(row=2, column=0, sticky="nsew")
         outer.rowconfigure(1, weight=0)
@@ -638,7 +692,7 @@ class AdsorptionApp:
         footer.columnconfigure(0, weight=1)
         status_label = ttk.Label(footer, textvariable=self.status, wraplength=600)
         status_label.grid(row=0, column=0, sticky="ew", padx=(0, 12))
-        status_label.bind("<Configure>", lambda event: event.widget.configure(wraplength=max(160, event.width)))
+        _wrap(status_label, minimum=160)
         actions = ttk.Frame(footer)
         actions.grid(row=0, column=1, sticky="e")
         self.start_button = ttk.Button(actions, text="生成吸附候选", command=self.start)
@@ -653,14 +707,22 @@ class AdsorptionApp:
     def _workflow_page_changed(self, _event=None):
         if not hasattr(self, "back_to_setup_button"):
             return
-        for widget in (self.start_button, self.cancel_button, self.back_to_setup_button):
-            widget.pack_forget()
         if self.running:
-            self.cancel_button.pack(side="left")
+            target = self.cancel_button
         elif self.notebook.select() == str(self.basic_tab):
-            self.start_button.pack(side="left")
+            target = self.start_button
         else:
-            self.back_to_setup_button.pack(side="left")
+            target = self.back_to_setup_button
+        previous = getattr(self, "_active_workflow_action", None)
+        if previous is target:
+            return
+        if previous is None:
+            for widget in (self.start_button, self.cancel_button, self.back_to_setup_button):
+                widget.pack_forget()
+        else:
+            previous.pack_forget()
+        target.pack(side="left")
+        self._active_workflow_action = target
 
     def _scrollable(self, parent):
         parent.columnconfigure(0, weight=1)
@@ -704,6 +766,8 @@ class AdsorptionApp:
             canvas.yview_moveto((canvas.canvasy(0) + adjustment) / float(region[3]))
 
     def _entry(self, parent, row, field, label, hint="", *, button=None, width=30):
+        from .guided_setup import _wrap
+
         ttk.Label(parent, text=label).grid(row=row, column=0, sticky="w", padx=(0, 12), pady=5)
         box = ttk.Frame(parent)
         box.grid(row=row, column=1, sticky="ew", pady=5)
@@ -719,7 +783,7 @@ class AdsorptionApp:
         if hint:
             hint_label = ttk.Label(parent, text=hint, wraplength=720)
             hint_label.grid(row=row + 1, column=1, sticky="ew", pady=(0, 5))
-            hint_label.bind("<Configure>", lambda event: event.widget.configure(wraplength=max(160, event.width)))
+            _wrap(hint_label, minimum=160)
         return entry
 
     def _choice(self, parent, row, field, label, choices):
@@ -736,6 +800,8 @@ class AdsorptionApp:
         build_preparation(self)
 
     def _build_enumeration(self):
+        from .guided_setup import _wrap
+
         frame = self.enumeration_form
         frame.columnconfigure(0, weight=1)
         frame.columnconfigure(1, weight=1)
@@ -748,6 +814,25 @@ class AdsorptionApp:
         self._contact_widgets.append(self._entry(contact, 5, "budget_per_stratum", "每分层起点上限", "按环境、结合模式、构象、接近方向与距离分层轮转采样；不按输出文件数量删除构型。"))
         self._choice(contact, 6, "search_strategy", "采样策略", SEARCH_STRATEGIES)
         self._contact_widgets.append(self._choice(contact, 7, "distance_policy", "初始距离策略", DISTANCE_POLICIES))
+        self.show_experimental = tk.BooleanVar(self.root, value=False)
+        ttk.Checkbutton(contact, text="展开实验搜索设置", variable=self.show_experimental,
+                        command=self._toggle_experimental).grid(row=8, column=0, columnspan=2, sticky="w")
+        self.experimental_form = ttk.Frame(contact)
+        self.experimental_form.grid(row=9, column=0, columnspan=2, sticky="ew")
+        self.experimental_form.columnconfigure(1, weight=1)
+        self._experiment_widgets = {
+            "novelty_policy": self._choice(self.experimental_form, 0, "novelty_policy", "新颖性反馈", NOVELTY_POLICIES),
+            "novelty_archive": self._choice(self.experimental_form, 1, "novelty_archive", "新颖性档案", NOVELTY_ARCHIVES),
+            "local_search_policy": self._choice(self.experimental_form, 3, "local_search_policy", "局部搜索尺度", LOCAL_SEARCH_POLICIES),
+            "local_max_depth": self._entry(self.experimental_form, 4, "local_max_depth", "局部最大代数（1–4）"),
+        }
+        local = ttk.Checkbutton(self.experimental_form, text="启用局部采样（共用起点预算）", variable=self.values["local_refinement"])
+        local.grid(row=2, column=0, columnspan=2, sticky="w", pady=5)
+        self._editable.append(local)
+        self._experiment_widgets["local_refinement"] = local
+        ttk.Label(self.experimental_form, text="结构反馈只用于几何探索；子候选须通过接触检查，均不代表低能判断。",
+                  wraplength=520).grid(row=5, column=0, columnspan=2, sticky="w", pady=5)
+        self.experimental_form.grid_remove()
         conformers = ttk.LabelFrame(frame, text="内部构象采样", padding=12)
         conformers.grid(row=1, column=0, sticky="nsew", padx=(0, 8), pady=(0, 12))
         conformers.columnconfigure(1, weight=1)
@@ -758,6 +843,17 @@ class AdsorptionApp:
         energy.grid(row=3, column=0, columnspan=2, sticky="w", pady=7)
         self._editable.append(energy)
         self._energy_widgets.append(self._entry(conformers, 4, "energy_window", "能量窗口 / kcal/mol", "默认关闭。该能量仅属于孤立分子，不能用于吸附稳定性排序。", width=12))
+        self._choice(conformers, 5, "conformer_policy", "参考与构象策略", CONFORMER_POLICIES)
+        self._entry(conformers, 6, "terminal_hydrogen_rotations", "表面末端氢取向份数（0 关闭）", width=12)
+        self._entry(conformers, 7, "chemical_exploration_fraction", "自适应弱接触探索份额（0–0.25）", width=12)
+        self._entry(conformers, 8, "constrained_internal_samples", "锚点固定内部构象数（0–8）", "共用原始起点与拟合预算；只对合格分子力场采样环和柔性骨架。", width=12)
+        self._entry(conformers, 9, "torsion_max_evaluations", "单次内部拟合评价上限", width=12)
+        for row, field, label in ((10, "joint_torsions", "联合拟合多齿接触与非环扭转"),
+                                  (11, "experimental_multidentate", "启用实验三齿映射")):
+            button = ttk.Checkbutton(conformers, text=label, variable=self.values[field])
+            button.grid(row=row, column=0, columnspan=2, sticky="w", pady=4)
+            self._editable.append(button)
+            self._contact_widgets.append(button)
         pruning = ttk.LabelFrame(frame, text="筛选与去重", padding=12)
         pruning.grid(row=1, column=1, sticky="nsew", padx=(8, 0), pady=(0, 12))
         pruning.columnconfigure(1, weight=1)
@@ -771,7 +867,7 @@ class AdsorptionApp:
         self._legacy_widgets.append(symmetry)
         pruning_hint = ttk.Label(pruning, text="默认遍历晶胞内位点，再对完整吸附结构去重。", wraplength=360)
         pruning_hint.grid(row=6, column=0, columnspan=2, sticky="ew", pady=(4, 0))
-        pruning_hint.bind("<Configure>", lambda event: event.widget.configure(wraplength=max(160, event.width)))
+        _wrap(pruning_hint, minimum=160)
         orientation = ttk.LabelFrame(frame, text="结合原子与定向姿态", padding=12)
         orientation.grid(row=2, column=0, columnspan=2, sticky="nsew")
         orientation.columnconfigure(1, weight=1)
@@ -782,7 +878,7 @@ class AdsorptionApp:
         self._editable.append(anchor)
         anchor_hint = ttk.Label(orientation, text="heavy：非氢原子；all：包含 H；或填 1,3 等从 1 开始的原子序号。", wraplength=740)
         anchor_hint.grid(row=1, column=1, sticky="ew", pady=(0, 8))
-        anchor_hint.bind("<Configure>", lambda event: event.widget.configure(wraplength=max(160, event.width)))
+        _wrap(anchor_hint, minimum=160)
         self._entry(orientation, 2, "azimuths", "方位角 / °", "多个角度用逗号分隔，围绕表面法向旋转。")
         self._entry(orientation, 4, "tilts", "倾斜角 / °", "枚举分子相对表面的倾斜方向。")
         self._entry(orientation, 6, "rolls", "自转角 / °", "枚举分子自身方向，配合方位角和倾斜角。")
@@ -809,6 +905,42 @@ class AdsorptionApp:
             if self.running or self._closing or (periodic and widget in self._legacy_widgets) or (not periodic and widget in self._contact_widgets) or (not self.values["energy_prune"].get() and widget in self._energy_widgets):
                 state = "disabled"
             widget.configure(state=state)
+        if hasattr(self, "_experiment_widgets"):
+            adaptive = self.values["search_strategy"].get() in {"adaptive", SEARCH_STRATEGIES["adaptive"]}
+            structural = self.values["novelty_policy"].get() in {"structural", NOVELTY_POLICIES["structural"]}
+            local = self.values["local_refinement"].get()
+            for field, widget in self._experiment_widgets.items():
+                allowed = periodic and adaptive and not self.running and not self._closing
+                if field != "novelty_policy":
+                    allowed = allowed and structural
+                if field in {"local_search_policy", "local_max_depth"}:
+                    allowed = allowed and local
+                widget.configure(state=("readonly" if widget in self._readonly else "normal") if allowed else "disabled")
+        if "research_goal" in self.values:
+            from .workflow_controls import update_goal_controls
+            update_goal_controls(self)
+
+    def _toggle_experimental(self):
+        if self.show_experimental.get():
+            self.experimental_form.grid()
+        else:
+            self.experimental_form.grid_remove()
+
+    def _search_choice_changed(self, *_args):
+        if self._applying_settings:
+            return
+        reset = {}
+        if self.values["search_strategy"].get() not in {"adaptive", SEARCH_STRATEGIES["adaptive"]}:
+            reset = {key: DEFAULTS[key] for key in EXPERIMENT_KEYS}
+        elif self.values["novelty_policy"].get() not in {"structural", NOVELTY_POLICIES["structural"]}:
+            reset = {"novelty_archive": "bounded", "local_refinement": False, "local_search_policy": "fixed"}
+        elif not self.values["local_refinement"].get():
+            reset = {"local_search_policy": "fixed"}
+        for field, value in reset.items():
+            displayed = CHOICE_FIELDS[field].get(value, value) if field in CHOICE_FIELDS else value
+            if self.values[field].get() != displayed:
+                self.values[field].set(displayed)
+        self._update_controls()
 
     def _build_results(self):
         frame = self.results_tab
@@ -937,6 +1069,7 @@ class AdsorptionApp:
         ttk.Button(reference, text="固定当前为参考", command=self.pin_reference).pack(side="left")
         ttk.Button(reference, text="清除参考", command=lambda: self.pin_reference(clear=True)).pack(side="left", padx=5)
         ttk.Button(reference, text="同视角对照", command=self.show_reference).pack(side="left")
+        ttk.Button(reference, text="以父构型为参考", command=self.pin_parent).pack(side="left", padx=5)
         ttk.Label(comparison, textvariable=self.compare_text, wraplength=450).grid(row=1, column=0, sticky="ew", pady=(3, 0))
         table_frame.columnconfigure(0, weight=1)
         table_frame.rowconfigure(1, weight=1)
@@ -977,6 +1110,10 @@ class AdsorptionApp:
         flag_combo.grid(row=4, column=1, sticky="ew", pady=(4, 0))
         flag_combo.bind("<<ComboboxSelected>>", lambda _event: self._filter_changed())
         ttk.Button(filters, text="清除筛选", command=self.clear_filters).grid(row=5, column=0, columnspan=2, sticky="w", pady=(4, 0))
+        ttk.Label(filters, text="构型类别").grid(row=6, column=0, sticky="w")
+        self.category_combo = ttk.Combobox(filters, textvariable=self.category_filter, values=list(CATEGORIES.values()), state="readonly")
+        self.category_combo.grid(row=6, column=1, sticky="ew", pady=(4, 0))
+        self.category_combo.bind("<<ComboboxSelected>>", lambda _event: self._filter_changed())
         def scroll_filters(event):
             steps = -1 if getattr(event, "num", None) == 4 or getattr(event, "delta", 0) > 0 else 1
             filter_canvas.yview_scroll(steps, "units")
@@ -1053,6 +1190,7 @@ class AdsorptionApp:
         selection_actions.grid(row=1, column=0, columnspan=3, sticky="ew", pady=(5, 0))
         self.export_selected_button = ttk.Button(selection_actions, text="导出勾选的 POSCAR…", command=self.export_checked, state="disabled")
         self.export_selected_button.pack(side="right")
+        ttk.Button(selection_actions, text="导出预览", command=self.preview_export).pack(side="right", padx=5)
         self.retry_excel_button = ttk.Button(selection_actions, text="重试 Excel 导出", command=self.retry_excel, state="disabled")
         ttk.Combobox(selection_actions, textvariable=self.export_layout,
                      values=("集中 .vasp 文件", "独立目录 / POSCAR"), state="readonly", width=20).pack(side="left")
@@ -1071,6 +1209,7 @@ class AdsorptionApp:
         for button in menu_actions:
             result_menu.add_command(label=button.cget("text"), command=button.invoke)
         result_menu.add_command(label="选择与排列结果列…", command=self.choose_result_columns)
+        result_menu.add_command(label="搜索覆盖与未访问区域…", command=self.show_search_coverage)
         result_menu.add_command(label="按相似性另存代表副本…", command=self.start_curation)
 
         def refresh_result_menu():
@@ -1089,6 +1228,7 @@ class AdsorptionApp:
         log_frame.rowconfigure(0, weight=1)
         self.log_text = tk.Text(log_frame, height=7, wrap="word", state="disabled", font="TkFixedFont")
         self.log_text.grid(row=0, column=0, sticky="nsew")
+        self.log_text.bind("<Map>", self._show_log_tail)
         log_scroll = ttk.Scrollbar(log_frame, orient="vertical", command=self.log_text.yview)
         log_scroll.grid(row=0, column=1, sticky="ns")
         self.log_text.configure(yscrollcommand=log_scroll.set)
@@ -1212,6 +1352,25 @@ class AdsorptionApp:
         self.root.clipboard_append(command)
         self.status.set("可复现命令已复制到剪贴板。")
 
+    def show_search_coverage(self):
+        from .coverage_assessment import coverage_details
+        report = coverage_details(self._run_metadata.get("coverage_assessment") or self._run_metadata.get("source_search_coverage"))
+        window = tk.Toplevel(self.root)
+        window.title("搜索覆盖与未访问区域")
+        window.geometry("780x600")
+        frame = ttk.Frame(window, padding=12)
+        frame.pack(fill="both", expand=True)
+        text = tk.Text(frame, wrap="word", padx=10, pady=10)
+        scroll = ttk.Scrollbar(frame, orient="vertical", command=text.yview)
+        text.configure(yscrollcommand=scroll.set)
+        scroll.pack(side="right", fill="y")
+        text.pack(fill="both", expand=True)
+        text.insert("1.0", report)
+        text.configure(state="disabled")
+        ttk.Button(frame, text="关闭", command=window.destroy).pack(anchor="e", pady=(8, 0))
+        window.bind("<Escape>", lambda _event: window.destroy())
+        return window
+
     def show_setting_changes(self):
         baseline = getattr(self, "_run_settings_snapshot", self._settings_baseline) if self.result else self._settings_baseline
         changes = compare_settings(baseline, self._settings_snapshot())
@@ -1279,6 +1438,7 @@ class AdsorptionApp:
                         molecule, source.get("smiles"), count=options["conformers"], seed=config["seed"],
                         optimize=config["optimize"], rmsd_threshold=options["conformer_rmsd"],
                         energy_window=options["energy_window"], preserve_reference=options["reference_geometry"],
+                        reference_policy=options["conformer_policy"],
                         prune_energy=options["energy_prune"],
                     )
                     count = len(conformers)
@@ -1498,7 +1658,7 @@ class AdsorptionApp:
         context = getattr(self, "_input_display_context", None)
         if hasattr(self, "selection_mode_text"):
             kind = context.get("kind") if isinstance(context, dict) else None
-            self.selection_mode_text.set({
+            _set_text(self.selection_mode_text, {
                 "surface": "当前点选表面原子；它在面内扩胞中的复制会一起标出。",
                 "molecule": "当前点选分子原子；选择“必须同时结合”时最多选两个。",
             }.get(kind, "结构正在更新，显示完成后再点选。"))
@@ -1558,8 +1718,9 @@ class AdsorptionApp:
             # Atom identities and electronic overrides belong to one input.
             for name, default in (("anchors", "heavy"), ("required_anchor_indices", ""),
                                   ("molecular_charge", ""), ("molecular_multiplicity", "")):
-                self.values[name].set(default)
-            self.status.set("分子输入已更换；已清除旧锚点及电子态覆盖，正在重新识别。")
+                if self.values[name].get() != default:
+                    self.values[name].set(default)
+            _set_text(self.status, "分子输入已更换；已清除旧锚点及电子态覆盖，正在重新识别。")
         self._sync_input_selection()
 
     def new_task(self):
@@ -1590,6 +1751,7 @@ class AdsorptionApp:
             self._apply_settings_values(values)
         finally:
             self._applying_settings = previous
+        self._update_controls()
 
     def _apply_settings_values(self, values):
         values = {**values, **(values.get("options") or {})}
@@ -1603,15 +1765,18 @@ class AdsorptionApp:
             values = {**fields(values["backend"], enabled=values["backend"] is not None), **values}
         for key, value in values.items():
             if key in self.values:
-                if key in {"pipeline", "surface_side", "geometry_mode", "chemistry_policy", "distance_policy", "search_strategy"}:
-                    value = {"pipeline": PIPELINES, "surface_side": SURFACE_SIDES, "geometry_mode": GEOMETRY_MODES,
-                             "chemistry_policy": CHEMISTRY_POLICIES, "distance_policy": DISTANCE_POLICIES,
-                             "search_strategy": SEARCH_STRATEGIES}[key].get(value, value)
+                if key in CHOICE_FIELDS:
+                    value = CHOICE_FIELDS[key].get(value, value)
                 self.values[key].set(value if isinstance(value, bool) else _display(value))
         for key, variable in self.site_values.items():
             variable.set(key in values.get("site_types", DEFAULTS["site_types"]))
         for key, variable in self.binding_values.items():
             variable.set(key in values.get("binding_kinds", DEFAULTS["binding_kinds"]))
+        if hasattr(self, "show_experimental") and any(key in values for key in EXPERIMENT_KEYS):
+            selected = any(self.values[k].get() not in (DEFAULTS[k], CHOICE_FIELDS.get(k, {}).get(DEFAULTS[k], _display(DEFAULTS[k])))
+                           for k in EXPERIMENT_KEYS)
+            self.show_experimental.set(selected)
+            self._toggle_experimental()
         if not self.result:
             self._settings_baseline = self._settings_snapshot()
 
@@ -1631,8 +1796,10 @@ class AdsorptionApp:
             try:
                 value = json.loads(Path(path).read_text(encoding="utf-8"))
                 loaded = value.get("settings", value)
+                from .workflow_controls import restored_goal, restored_production
                 self._apply_settings({**loaded, "distance_policy": resolve_distance_policy(loaded, historical=True),
-                                      "search_strategy": resolve_search_strategy(loaded)})
+                                      "search_strategy": resolve_search_strategy(loaded), "research_goal": restored_goal(loaded),
+                                      **_experiment_settings(loaded), **restored_production(loaded)})
                 self.status.set(f"已载入设置：{Path(path).name}；当前结果仍属于上一轮，可比较改动后重新生成。" if self.result
                                 else f"已载入设置：{Path(path).name}；请核对基底与分子身份。")
             except (OSError, ValueError, AttributeError, TypeError) as error:
@@ -1716,6 +1883,27 @@ class AdsorptionApp:
         mode = self.values["geometry_mode"].get()
         mode = {label: key for key, label in GEOMETRY_MODES.items()}.get(mode, mode)
         return surface_request_key(self.values["poscar"].get(), self.values["repeat"].get(), mode)
+
+    def _queue_surface_watch(self):
+        """Observe shared-disk metadata without doing filesystem I/O in Tk."""
+        now = time.monotonic()
+        worker = self._surface_watch_worker
+        if self._closing or now < self._surface_watch_next or (worker is not None and worker.is_alive()):
+            return
+        self._surface_watch_next = now + 1.0
+        request = tuple(self.values[field].get() for field in ("poscar", "repeat", "geometry_mode"))
+        revision = self._surface_preview_revision
+        events = self.events
+
+        def inspect_file():
+            from .input_preflight import surface_request_key
+            path, repeat, mode = request
+            mode = {label: key for key, label in GEOMETRY_MODES.items()}.get(mode, mode)
+            key = surface_request_key(path, repeat, mode)
+            events.put(("surface_file_identity", (revision, request, key)))
+
+        self._surface_watch_worker = threading.Thread(target=inspect_file, daemon=True, name="surface-file-watch")
+        self._surface_watch_worker.start()
 
     def _surface_generation_state(self):
         try:
@@ -1877,7 +2065,7 @@ class AdsorptionApp:
         ready = self.resolver_callback is None or self._identity_ready_key == self._identity_key()
         state, message = self._surface_generation_state()
         surface_ready = state == "ready"
-        self.surface_check_text.set(message)
+        _set_text(self.surface_check_text, message)
         if hasattr(self, "surface_check_label"):
             self.surface_check_label.configure(foreground="#B42318" if state == "error" else "")
         molecule = self.values["adsorbate"].get().strip()
@@ -1897,8 +2085,8 @@ class AdsorptionApp:
             self.root.after_cancel(self._molecule_after_id)
             self._molecule_after_id = None
         self._clear_input_preview("分子输入已改变；等待重新解析。")
-        self.identity_text.set("输入已变化，正在核对分子身份…")
-        self.input_identity.set("正在识别当前分子…")
+        _set_text(self.identity_text, "输入已变化，正在核对分子身份…")
+        _set_text(self.input_identity, "正在识别当前分子…")
         from .guided_setup import refresh_input_context
         refresh_input_context(self)
         if not self.values["adsorbate"].get().strip():
@@ -2115,6 +2303,28 @@ class AdsorptionApp:
         if self._closing:
             self._maybe_finish_close()
 
+    def preview_export(self):
+        if not self.result or self.running or self._selection_busy:
+            return
+        rows = [row for row in self._result_rows if str(row["file"]) in self._checked_files]
+        try:
+            preview = export_preview(self.result["output"], rows)
+        except (OSError, ValueError) as error:
+            self.status.set(str(error))
+            return
+        window = tk.Toplevel(self.root)
+        window.title("POSCAR 导出预览")
+        window.geometry("720x420")
+        ttk.Label(window, text=f"共 {preview['count']} 个结构；非平衡扰动 {preview['non_equilibrium_count']} 个；源文件合计 {preview['source_bytes']/1024:.1f} KiB。\n已核对源文件与已记录的散列；导出时再次核验。", padding=10).pack(fill="x")
+        listing = ttk.Treeview(window, columns=("id", "file", "state"), show="headings", height=12)
+        for key, title in (("id", "构型编号"), ("file", "源文件（预览前100项）"), ("state", "结构状态")):
+            listing.heading(key, text=title)
+            listing.column(key, width=100 if key != "file" else 420)
+        for row in preview["candidates"][:100]:
+            listing.insert("", "end", values=(row["candidate_id"], row["source_file"], status_label(row["structure_state"])))
+        listing.pack(fill="both", expand=True, padx=10)
+        ttk.Button(window, text="关闭预览", command=window.destroy).pack(pady=8)
+
     def export_checked(self):
         if not self.result or self.running or self._selection_busy:
             return
@@ -2214,6 +2424,7 @@ class AdsorptionApp:
                                environment_filter=self.environment_filter.get(),
                                side_filter=self.side_filter.get(), element_filter=self.element_filter.get(),
                                flag_filter=self.flag_filter.get(), notes=self._notes,
+                               category_filter=self.category_filter.get(),
                                result_view=next((key for key, label in VIEWS.items() if label == self.result_view.get()), "all"),
                                refinement_filter=None if self.refinement_filter.get() == "所有轮次" else self.refinement_filter.get(),
                                preview_state=self.embedded_preview.get_state(),
@@ -2342,16 +2553,27 @@ class AdsorptionApp:
 
     def _poll(self):
         latest_progress = None
-        # 限制单次处理量，密集日志也不阻塞窗口响应。
+        messages = []
+        deadline = time.monotonic() + .008
+        # Bound main-thread work and write a log burst in one Tk operation.
         for _ in range(200):
             try:
                 kind, payload = self.events.get_nowait()
             except queue.Empty:
                 break
+            if kind not in {"log", "progress"} and messages:
+                self._append_logs(messages)
+                messages = []
             if kind == "progress":
                 latest_progress = payload
             elif kind == "log":
-                self._append_log(payload)
+                messages.append(payload)
+            elif kind == "surface_file_identity":
+                revision, request, key = payload
+                current = tuple(self.values[field].get() for field in ("poscar", "repeat", "geometry_mode"))
+                if (not self._closing and revision == self._surface_preview_revision
+                        and request == current and key != self._surface_validation.get("key")):
+                    self._queue_surface_preview(show=False)
             elif kind == "identity":
                 self._update_identity(payload)
             elif kind == "run_metadata":
@@ -2407,24 +2629,39 @@ class AdsorptionApp:
                 self._failed(*payload)
                 if self._closing:
                     return
+            if time.monotonic() >= deadline:
+                break
+        if messages:
+            self._append_logs(messages)
         if latest_progress is not None:
             self._update_progress(*latest_progress)
-        if (not self._closing and hasattr(self, "_surface_validation")
-                and self._surface_validation.get("key") != self._surface_input_key()):
-            self._queue_surface_preview(show=False)
+        if not self._closing and hasattr(self, "_surface_validation"):
+            self._queue_surface_watch()
         self._poll_id = self.root.after(100, self._poll)
 
     def _append_log(self, message):
-        if message.startswith(("分子身份：", "分子解析：")):
-            self.identity_text.set(message.strip())
+        self._append_logs([message])
+
+    def _append_logs(self, messages):
+        for message in reversed(messages):
+            if message.startswith(("分子身份：", "分子解析：")):
+                self.identity_text.set(message.strip())
+                break
         self.log_text.configure(state="normal")
-        self.log_text.insert("end", message.rstrip() + "\n")
+        self.log_text.insert("end", "".join(message.rstrip() + "\n" for message in messages))
         # 界面保留最近日志以控制内存；运行参数和筛选统计由 metadata 记录。
         lines = int(self.log_text.index("end-1c").split(".")[0])
         if lines > 3000:
             self.log_text.delete("1.0", f"{lines - 3000}.0")
-        self.log_text.see("end")
         self.log_text.configure(state="disabled")
+        self._log_tail_pending = True
+        if self.log_text.winfo_ismapped():
+            self._show_log_tail()
+
+    def _show_log_tail(self, _event=None):
+        if getattr(self, "_log_tail_pending", False) and not self._closing:
+            self.log_text.see("end")
+            self._log_tail_pending = False
 
     def _update_identity(self, identity):
         if not isinstance(identity, dict):
@@ -2535,6 +2772,7 @@ class AdsorptionApp:
                 variable.set(state[field])
         for variable, field in ((self.side_filter, "side_filter"), (self.element_filter, "element_filter"), (self.flag_filter, "flag_filter")):
             variable.set(state.get(field, "" if field == "element_filter" else "全部"))
+        self.category_filter.set(state.get("category_filter", "全部类别"))
         stats = result.get("stats") or {}
         self._update_progress(stats.get("attempted", 0), stats.get("estimated_total", 0), stats)
         cancelled = cancelled or stats.get("status") == "cancelled"
@@ -2542,6 +2780,9 @@ class AdsorptionApp:
         if cancelled:
             self.status.set(f"已取消，保留 {count:,} 个构型。")
             self.progress_text.set(f"已取消 · 保留 {count:,} 个构型")
+        elif stats.get("status") == "fit_budget_exhausted":
+            self.status.set(f"内部拟合预算已用完；保留 {count:,} 个有效构型，可浏览、导出或调整预算重跑。")
+            self.progress_text.set(f"内部拟合预算用尽 · 保留 {count:,} 个构型")
         elif stats.get("status") == "no_valid_candidates":
             reasons = [(label, int(stats.get(key, 0))) for key, label in STAT_LABELS
                        if key in {"collision", "periodic_collision", "below_surface", "outside_cell", "invalid"}
@@ -2596,7 +2837,7 @@ class AdsorptionApp:
                 if isinstance(value, dict) and isinstance(value.get("settings"), dict):
                     recorded = value["settings"]
                     full = value.get("trial_full_settings")
-                    self._trial_full_settings = ({**full, "distance_policy": resolve_distance_policy(full, historical=True),
+                    self._trial_full_settings = ({**full, **_experiment_settings(full), "distance_policy": resolve_distance_policy(full, historical=True),
                                                   "search_strategy": resolve_search_strategy(full)}
                                                  if isinstance(full, dict) else None)
                 else:
@@ -2620,6 +2861,10 @@ class AdsorptionApp:
             self._append_log("此旧任务未记录可复用设置；已有结构和浏览状态仍可查看。")
             return None
         restored = {**DEFAULTS, **recorded}
+        from .workflow_controls import restored_goal
+        restored["research_goal"] = restored_goal(recorded)
+        from .workflow_controls import restored_production
+        restored.update(restored_production(recorded))
         if "backend" not in recorded and "backend_enabled" not in recorded:
             restored["backend"] = None
         options = recorded.get("options")
@@ -2828,6 +3073,7 @@ class AdsorptionApp:
                    None if refinement == "所有轮次" else refinement, (self.result or {}).get("active_refinement"))}
         return [index for index, row in enumerate(self._result_rows)
                    if row.get("file") in allowed
+                   and in_category(row, self.category_filter.get() if hasattr(self, "category_filter") else "all")
                    and (self.mode_filter.get() == "全部" or str(row.get("binding_mode", "") or "未标记") == self.mode_filter.get())
                    and (self.environment_filter.get() == "全部" or (_compact(row.get("local_environment", "")) or "未标记") == self.environment_filter.get())
                    and (self.side_filter.get() == "全部" or row.get("surface_side") == self.side_filter.get())
@@ -2838,6 +3084,7 @@ class AdsorptionApp:
                         self.flag_filter.get() in _compact(_flags(row)))]
 
     def clear_filters(self):
+        self.category_filter.set("全部类别")
         for variable in (self.mode_filter, self.environment_filter, self.side_filter, self.flag_filter):
             variable.set("全部")
         self.element_filter.set("")
@@ -3074,6 +3321,22 @@ class AdsorptionApp:
 
     def pin_reference(self, *, clear=False):
         self._reference_index = None if clear else self._current_index
+        self._update_comparison()
+        self._queue_browser_save()
+
+    def pin_parent(self):
+        if self._current_index is None:
+            return
+        current = self._result_rows[self._current_index]
+        proposal = decoded(current.get("internal_proposal"), {}) or decoded(current.get("training_proposal"), {}) or decoded(current.get("local_proposal"), {})
+        cid = str(proposal.get("parent_candidate_id", current.get("candidate_id")))
+        index = next((i for i, row in enumerate(self._result_rows) if i != self._current_index and
+            (row.get("structure_id") == current.get("parent_structure_id") or
+             row.get("structure_state", "original") == "original" and str(row.get("candidate_id")) == cid)), None)
+        if index is None:
+            self.status.set("当前构型没有可用的父构型记录。")
+            return
+        self._reference_index = index
         self._update_comparison()
         self._queue_browser_save()
 
@@ -3376,6 +3639,7 @@ class AdsorptionApp:
                 f"\n模型状态：{row.get('model_status', '未计算')}；数值收敛：{row.get('numerical_converged', '未记录')}"
                 f"\n同轮同模型复合体系相对能：{row.get('relative_model_energy_eV', '未记录')} eV（非吸附能）"
                 f"\n轨迹事件：{_compact(row.get('events')) or '未记录'}"
+                + "\n" + "\n".join(endpoint_evidence_lines(row))
             )
             if index != self._current_index:
                 self._current_index = index
@@ -3440,8 +3704,11 @@ class AdsorptionApp:
         if path is None:
             return
         try:
-            native = (importlib.util.find_spec("PySide6") is not None
+            from .native_launcher import viewer_runtime
+            python, _ = viewer_runtime()
+            native = (python != sys.executable or (importlib.util.find_spec("PySide6") is not None
                       and importlib.util.find_spec("vtkmodules") is not None)
+                      )
             if native:
                 self.open_native_preview(path)
             else:
@@ -3455,7 +3722,9 @@ class AdsorptionApp:
         if self._closing or self._destroyed:
             return None
         path = Path(path).resolve()
-        command = [sys.executable, "-m", "adsorption_support.viewer", "--poscar", str(path)]
+        from .native_launcher import viewer_runtime
+        python, _ = viewer_runtime()
+        command = [python, "-m", "adsorption_support.viewer", "--poscar", str(path)]
         if self.result and self.result.get("metadata"):
             command.extend(["--metadata", str(Path(self.result["metadata"]).resolve())])
         selected = self.tree.selection()
@@ -3480,7 +3749,8 @@ class AdsorptionApp:
     def _start_native_request(self, request):
         path, command = request["path"], request["command"]
         log_path = path.parent / f"viewer-{uuid.uuid4().hex[:10]}.log"
-        child_env = os.environ.copy()
+        from .native_launcher import viewer_runtime
+        _, child_env = viewer_runtime()
         child_env.update(OMP_NUM_THREADS="1", OPENBLAS_NUM_THREADS="1", MKL_NUM_THREADS="1", VTK_SMP_MAX_THREADS="2")
         with log_path.open("w", encoding="utf-8") as handle:
             process = subprocess.Popen(command, cwd=Path(__file__).resolve().parent.parent,
@@ -3708,6 +3978,10 @@ def run_gui(generate_callback: Callable, defaults: dict | None = None, *, resolv
     """打开桌面界面；生成回调与 CLI 共用，无网络或模型额外依赖。"""
     from .tk_lifecycle import MainThreadGC
 
+    # A qualified optional Xlib codec must affect only this Tk process, never
+    # an inherited scientific or rendering subprocess.
+    os.environ["ADSORPTION_X11_GUI_PID"] = str(os.getpid())
+
     # The guard surrounds creation AND final object disposal. A Destroy
     # callback is too early: Python can still hold closed Tk objects in cycles.
     with MainThreadGC() as guard:
@@ -3715,7 +3989,11 @@ def run_gui(generate_callback: Callable, defaults: dict | None = None, *, resolv
         app = None
         guard.attach(root)
         try:
+            # Build once before mapping the window. Incremental mapping causes
+            # repeated layout/X11 round trips on a forwarded remote display.
+            root.withdraw()
             app = create_app(root, generate_callback, defaults, resolver_callback=resolver_callback)
+            root.deiconify()
             root.mainloop()
         finally:
             if app is not None and not app._destroyed:

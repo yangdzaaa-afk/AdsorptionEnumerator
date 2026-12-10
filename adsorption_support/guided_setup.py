@@ -10,8 +10,27 @@ import tkinter as tk
 from tkinter import ttk
 
 
+def _set_text(variable, text):
+    """Keep identical display text from invalidating Tk's text layout."""
+    if variable.get() != text:
+        variable.set(text)
+
+
 def _wrap(label, minimum=140):
-    label.bind("<Configure>", lambda event: event.widget.configure(wraplength=max(minimum, event.width)))
+    last_width = None
+
+    def resized(event=None):
+        nonlocal last_width
+        width = event.width if event is not None else label.winfo_width()
+        if width <= 1 or not label.winfo_ismapped():
+            return
+        width = max(minimum, width)
+        if width != last_width:
+            last_width = width
+            label.configure(wraplength=width)
+
+    label.bind("<Configure>", resized)
+    label.bind("<Map>", lambda _event: resized())
     return label
 
 
@@ -69,7 +88,7 @@ def refresh_input_context(app):
         anchor_label = {"heavy": "允许非氢原子", "all": "允许所有原子（含 H）"}.get(anchors, f"允许原子 {anchors}")
         if required:
             anchor_label += f"；必须同时结合 {required}"
-        app.selection_scope_text.set(f"搜索区域：{region_label}\n结合原子：{anchor_label}")
+        _set_text(app.selection_scope_text, f"搜索区域：{region_label}\n结合原子：{anchor_label}")
     if hasattr(app, "legacy_input_group"):
         pipeline = str(app.values["pipeline"].get())
         if pipeline in {"legacy_grid_v2", "固定高度与角度网格 v2"}:

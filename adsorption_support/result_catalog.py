@@ -15,6 +15,23 @@ from .result_labels import label
 
 VIEWS = {"recommended": "推荐结构", "original": "全部几何初态", "endpoints": "模型终点",
          "groups": "相似构型组", "review": "待检查", "all": "全部结构"}
+CATEGORIES = {"all": "全部类别", "top": "顶位", "bridge": "桥位", "hollow": "空穴位",
+              "multidentate": "多齿吸附", "non_equilibrium": "非平衡扰动", "unknown_prediction": "模型预测未知"}
+
+
+def in_category(row, category):
+    category = {title: key for key, title in CATEGORIES.items()}.get(category, category)
+    if category == "all":
+        return True
+    if category in {"top", "bridge", "hollow"}:
+        return row.get("site_type") == {"top": "ontop"}.get(category, category)
+    if category == "non_equilibrium":
+        return bool(decoded(row.get("training_proposal")))
+    if category == "multidentate":
+        return len(decoded(row.get("anchor_indices"), []) or []) >= 2
+    if category == "unknown_prediction":
+        return row.get("model_status") in {"not_evaluated", "failed"}
+    raise ValueError("未知构型类别。")
 
 
 def decoded(value, default=None):
@@ -54,7 +71,9 @@ def _mapped_contact(edge, metadata):
 
 
 def _annotate(row, state="original", refinement=None):
-    for key, default in (("recommendations", []), ("events", []), ("model_agreement", None), ("single_point_scores", {}), ("geometry_summary", {}), ("endpoint_review", {})):
+    for key, default in (("recommendations", []), ("events", []), ("model_agreement", None), ("single_point_scores", {}),
+                         ("geometry_summary", {}), ("endpoint_review", {}), ("qualification", {}),
+                         ("identity_guard", {}), ("secondary_force_evidence", [])):
         if key in row:
             row[key] = decoded(row[key], default)
     row.update(structure_id=structure_id(row["file"]), structure_state=state,
@@ -86,8 +105,10 @@ def augment_catalog(root, rows, metadata):
             rid = manifest.parent.name
             rounds.append({"id": rid, "manifest": manifest.relative_to(root).as_posix(),
                            "model_mode": record.get("model_mode", "relax"),
+                           "research_goal": record.get("research_goal", "structure_search"),
+                           "vasp_task": record.get("vasp_task", "geometry_optimization"),
                            "status": record.get("status"), "phase": record.get("phase"),
-                           "error": record.get("error") or record.get("model_skip_reason"),
+                           "error": record.get("error") or record.get("model_skip_reason") or record.get("model_load_error"),
                            "models": record.get("models", []), "counts": record.get("counts", {}),
                            "model_routing": record.get("model_routing", {}),
                            "requested_model_count": len(record.get("settings", {}).get("models", [])),
@@ -123,6 +144,9 @@ def augment_catalog(root, rows, metadata):
                                 if item.get("energy_eV") is not None and record.get("relative_energy_reference_eV") is not None else None,
                             "max_force_eV_per_angstrom": item.get("max_force_eV_per_angstrom"),
                             "model_mode": "single_point", "numerical_converged": None,
+                            "research_goal": record.get("research_goal", "structure_search"),
+                            "vasp_task": record.get("vasp_task", "geometry_optimization"),
+                            "prediction_error": item.get("error") or item.get("prediction_reason"),
                             "energy_quantity": "same_system_single_point;not_adsorption_energy",
                             "models": record.get("models", []), "geometry_summary": item.get("geometry_summary"),
                             **group_details.get(str(item.get("candidate_id")), {})}
@@ -144,6 +168,9 @@ def augment_catalog(root, rows, metadata):
                            events=item.get("events", []), actual_contact_basis="geometric_neighbours_after_pre_relaxation")
                 row.update(group_details.get(cid, {}))
                 row.update(endpoint_review=item.get("review"), admitted=item.get("admitted"),
+                           qualification=item.get("qualification"),
+                           identity_guard=item.get("identity_guard"), secondary_force_evidence=item.get("secondary_force_evidence", []),
+                           content_sha256=item.get("sha256"),
                            model_mode=record.get("model_mode", "relax"), geometry_summary=item.get("geometry_summary"),
                            ranking_evidence=next((r.get("ranking_evidence") for r in record.get("recommended", [])
                                                   if str(r.get("candidate_id")) == cid), None))
@@ -181,7 +208,12 @@ def augment_catalog(root, rows, metadata):
                     row = _annotate({**selected, "file": file}, origin, rid)
                     rows.append(row)
                 row.setdefault("recommendations", []).append({"refinement_id": rid, "file": file,
-                    "reason": selected.get("selection_reason"), "state": origin, "order": order})
+                    "reason": selected.get("selection_reason"), "state": origin, "order": order,
+                    "research_goal": record.get("research_goal", "structure_search"),
+                    "vasp_task": record.get("vasp_task", "geometry_optimization"),
+                    "coverage_regions": selected.get("coverage_regions"),
+                    "selection_policy": selected.get("selection_policy"),
+                    "selection_explanation": selected.get("selection_explanation")})
                 row["recommended"] = True
                 row["selection_reason"] = selected.get("selection_reason")
                 # Relative energies are meaningful only inside this round's
@@ -210,13 +242,15 @@ def augment_catalog(root, rows, metadata):
 def screening_summary(result, rows):
     """Explain the active shortlist and actual model use without reading poses."""
     original_count = result.get("stats", {}).get("accepted", 0)
+    from .coverage_assessment import coverage_text
+    coverage = [coverage_text(result["coverage_assessment"])] if result.get("coverage_assessment") else []
     active = next((item for item in result.get("refinement_runs", [])
                    if item["id"] == result.get("active_refinement")), None)
     if result.get("stats", {}).get("status") == "exported_subset":
         endpoints = sum(row.get("structure_state") == "pre_relaxed" for row in rows)
         return [f"独立选样集合 {len(rows)} 个，可直接浏览；其中模型终点 {endpoints} 个，原始几何 {len(rows) - endpoints} 个。"]
     if active is None:
-        return [f"候选库 {original_count} 个；尚无推荐选样记录。"]
+        return [f"候选库 {original_count} 个；尚无推荐选样记录。", *coverage]
     count = active.get("recommended_count", 0)
     counts = active.get("counts", {})
     attempts = counts.get("model_relaxation_attempts", 0)
@@ -241,6 +275,7 @@ def screening_summary(result, rows):
         ml = "ML 未启用；本轮推荐依据为 SOAP 几何多样性，未计算模型能量。"
     lines = [f"重点查看：推荐 {count} 个；候选库 {original_count} 个用于追溯。", ml,
              f"推荐 POSCAR 目录：{Path(result['output']) / active['recommended_directory']}"]
+    lines.extend(coverage)
     routing = active.get("model_routing", {})
     if routing.get("decisions"):
         lines.append(f"模型分流：注册 {routing['requested_count']} 个，适用 {routing['selected_count']} 个。"
@@ -252,8 +287,12 @@ def screening_summary(result, rows):
     endpoints = sum(row.get("structure_state") == "pre_relaxed" for row in recommended)
     if endpoints:
         lines.append(f"推荐集合包含 {endpoints} 个模型终点和 {len(recommended) - endpoints} 个原始几何探索起点；状态分别标明。")
+    elif recommended and active.get("research_goal") == "training_data":
+        lines.append("科研用途：训练数据准备；推荐 VASP 单点能量/力标注，保留原始非平衡构型，未做模型预优化。")
+        lines.append("按几何多样性及可用预测能量/受力区域选样；预测失败或未计算的有效几何保留探索机会，不代表已测得训练价值。")
     elif recommended and active.get("model_mode") == "single_point":
-        lines.append("推荐均为已计算单点能量/力的原始几何；未做预优化，不表示优化收敛。")
+        unknown = sum(row.get("model_status") != "single_point_evaluated" for row in recommended)
+        lines.append(f"推荐为原始几何；其中 {unknown} 个预测未知，按几何保留。未做预优化，不表示优化收敛。")
     elif recommended:
         lines.append("本轮推荐均为原始几何结构，按 SOAP 多样性选择；没有模型终点入选。")
     if counts.get("similarity_groups"):
@@ -291,6 +330,7 @@ def view_rows(rows, view="all", refinement=None, active=None):
             row = dict(row)
             for key in ("model_status", "model_energy_eV", "relative_model_energy_eV", "max_force_eV_per_angstrom",
                         "model_mode", "numerical_converged", "energy_quantity", "models", "geometry_summary",
+                        "research_goal", "vasp_task", "prediction_error", "coverage_regions", "selection_policy",
                         "similarity_group_id", "similarity_group_label", "group_member_count", "group_representative_id",
                         "group_representative_energy_eV", "group_soap_distance", "group_height_difference_angstrom",
                         "group_angle_difference_degrees", "nearest_selected_candidate_id", "nearest_selected_soap_distance", "selection_tier", "selection_explanation"):
@@ -302,7 +342,9 @@ def view_rows(rows, view="all", refinement=None, active=None):
             continue
         recommendation = next((item for item in row.get("recommendations", []) if item["refinement_id"] == target), None)
         if recommendation:
-            row = dict(row, selection_reason=recommendation["reason"])
+            row = dict(row, selection_reason=recommendation["reason"],
+                       **{key: recommendation[key] for key in ("research_goal", "vasp_task", "coverage_regions", "selection_policy", "selection_explanation")
+                          if key in recommendation})
         result.append(row)
     if view == "recommended" and any(row.get("model_mode") in {"single_point", "screen_relax"} for row in result):
         result.sort(key=lambda row: next((item.get("order", 0) for item in row.get("recommendations", [])

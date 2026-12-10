@@ -141,6 +141,7 @@ def load_run(output) -> tuple[dict, list[dict], dict]:
             metadata[key] = str(root / basename)
     plot = root / "adsorption_sites.png"
     result = {**reports, "output": str(root), "files": files,
+              "coverage_assessment": metadata.get("coverage_assessment"),
               "stats": metadata.get("stats", {}), "missing_files": missing,
               "plot": str(plot) if plot.is_file() else None, **catalog}
     return result, rows, metadata
@@ -241,6 +242,33 @@ def _table_value(value):
     return value
 
 
+def export_preview(output, selected_rows):
+    """Read-only source audit and size/category preview; creates no directories."""
+    from .result_catalog import in_category
+    root, rows, seen = _root(output), [], set()
+    for row in selected_rows:
+        path = safe_candidate_path(root, row.get("file", ""))
+        if path in seen:
+            continue
+        seen.add(path)
+        data = path.read_bytes()
+        digest = hashlib.sha256(data).hexdigest()
+        expected = row.get("content_sha256") or row.get("sha256")
+        if not expected and row.get("structure_state") != "pre_relaxed":
+            expected = row.get("source_file_sha256")
+        if expected and digest != expected:
+            raise ValueError(f"候选源结构散列已改变：{path.name}；请重新核对构型。")
+        rows.append({"candidate_id": row.get("candidate_id"), "source_file": path.relative_to(root).as_posix(),
+                     "source_sha256": digest, "previous_digest_verified": bool(expected), "bytes": len(data),
+                     "structure_state": row.get("structure_state", "original"),
+                     "research_goal": row.get("research_goal", "structure_search"),
+                     "non_equilibrium": in_category(row, "non_equilibrium")})
+    return {"count": len(rows), "source_bytes": sum(row["bytes"] for row in rows),
+            "unregistered_digest_count": sum(not row["previous_digest_verified"] for row in rows),
+            "non_equilibrium_count": sum(row["non_equilibrium"] for row in rows),
+            "candidates": rows, "read_only": True}
+
+
 def export_selected(output, selected_rows, destination, *, layout="flat") -> dict:
     """Export periodic-equivalent centred POSCARs with source and output hashes.
 
@@ -250,6 +278,9 @@ def export_selected(output, selected_rows, destination, *, layout="flat") -> dic
     """
     if layout not in {"flat", "directories"}:
         raise ValueError("导出布局必须为 flat 或 directories。")
+    selected_rows = list(selected_rows)
+    preview = export_preview(output, selected_rows)
+    checked_hashes = {row["source_file"]: row["source_sha256"] for row in preview["candidates"]}
     root = _root(output)
     source_metadata = root / "metadata.json"
     metadata = json.loads(source_metadata.read_text(encoding="utf-8")) if source_metadata.is_file() else {}
@@ -286,6 +317,8 @@ def export_selected(output, selected_rows, destination, *, layout="flat") -> dic
                 name = (directory.relative_to(exported) / "POSCAR").as_posix()
             target = exported / name
             source_digest = hashlib.sha256(source.read_bytes()).hexdigest()
+            if source_digest != checked_hashes[source.relative_to(root).as_posix()]:
+                raise OSError(f"候选文件在导出预检后发生变化：{source.name}")
             representation = None
             if center:
                 from .cell_representation import write_centered
@@ -303,6 +336,8 @@ def export_selected(output, selected_rows, destination, *, layout="flat") -> dic
                             "source_sha256": source_digest,
                             "sha256": target_digest})
             selections.append({"candidate_id": record.get("candidate_id"),
+                               "research_goal": record.get("research_goal", "structure_search"),
+                               "vasp_task": record.get("vasp_task", "geometry_optimization"),
                                "structure_id": record.get("structure_id"),
                                "structure_state": record.get("structure_state", "original"), "file": name,
                                "source_file": source_key, "sha256": target_digest,
@@ -325,6 +360,8 @@ def export_selected(output, selected_rows, destination, *, layout="flat") -> dic
         # The small export is a reopenable desktop/terminal task in its own
         # right; no original candidate pool is needed for bonds or contacts.
         if source_metadata.is_file():
+            if metadata.get("coverage_assessment"):
+                metadata["source_search_coverage"] = metadata.pop("coverage_assessment")
             for key in ("backend_refinement", "candidate_ledger", "membership", "report_error"):
                 metadata.pop(key, None)
             metadata.update(exported_selection={"source_output": str(root), "count": len(files)},

@@ -8,6 +8,7 @@ their adsorbate coordinate rows, retaining all other template bytes.
 from __future__ import annotations
 
 from numbers import Integral
+import hashlib
 from pathlib import Path
 
 from monty.io import zopen
@@ -109,5 +110,9 @@ class CandidatePoscarWriter:
             lines[self._coordinate_start + output_index] = (
                 " ".join(f"{value:21.16f}" for value in values) + " " + suffix
             )
-        with zopen(Path(path), mode="wt", encoding="utf-8") as handle:
-            handle.write("".join(lines))
+        content = "".join(lines)
+        with zopen(Path(path), mode="wt", encoding="utf-8", newline="\n") as handle:
+            handle.write(content)
+        # The pipeline writes plain .vasp files. For compressed callers this
+        # identifies the uncompressed UTF-8/LF content, not the gzip archive.
+        return hashlib.sha256(content.encode("utf-8")).hexdigest()

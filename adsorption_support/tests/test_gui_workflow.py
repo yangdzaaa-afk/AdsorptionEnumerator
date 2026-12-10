@@ -21,6 +21,57 @@ def ui_settings(tmp_path):
     return base_gui.settings.__wrapped__(tmp_path)
 
 
+def test_research_goal_controls_restore_search_preferences_and_replay_cli(ui_root, ui_settings, tmp_path, monkeypatch):
+    from adsorption_support.task_store import cli_argv, atomic_json
+    app = gui.create_app(ui_root, lambda **kwargs: {}, ui_settings)
+    app._apply_settings({"backend": {"site_backends": ["native"], "research_goal": "training_data",
+                                     "model_mode": "screen_relax", "descriptor_budget": 20, "relaxation_budget": 10}})
+    assert app.collect_config()["backend"]["research_goal"] == "training_data"
+    assert all(str(w.cget("state")) == "disabled" for w in app._search_workflow_widgets)
+    assert str(app._entries["secondary_enabled"].cget("state")) == "normal"
+    app.values["research_goal"].set("structure_search")
+    assert app.collect_config()["backend"]["model_mode"] == "screen_relax"
+    assert all(str(w.cget("state")) == "normal" for w in app._search_workflow_widgets)
+    app.values["research_goal"].set("training_data")
+    argv = cli_argv(app._settings_snapshot())
+    assert json.loads(argv[argv.index("--backend-json") + 1])["research_goal"] == "training_data"
+    tools = tmp_path / "tools.json"
+    atomic_json(tools, {"site_backends": ["native"]})
+    monkeypatch.setattr(gui.filedialog, "askopenfilename", lambda **kwargs: str(tools))
+    load_button = next(w for w in app._editable if isinstance(w, gui.ttk.Button)
+                       and w.cget("text") == "加载位点 / 本地模型配置…")
+    load_button.invoke()
+    assert app.values["research_goal"].get() == "training_data"
+    old = tmp_path / "old.json"
+    atomic_json(old, {"settings": {"backend_enabled": False}})
+    monkeypatch.setattr(gui.filedialog, "askopenfilename", lambda **kwargs: str(old))
+    app.load_settings()
+    assert app.values["research_goal"].get() == "structure_search"
+
+
+@pytest.mark.parametrize("source", ["task_settings", "effective_config"])
+def test_research_goal_history_restores_goal_and_old_task_does_not_inherit_training(tmp_path, source):
+    from types import SimpleNamespace
+    from unittest.mock import Mock
+    from adsorption_support.task_store import atomic_json
+    config = {"backend": {"research_goal": "training_data"}}
+    if source == "task_settings":
+        atomic_json(tmp_path / "task_settings.json", {"settings": config})
+        metadata = {}
+    else:
+        metadata = {"effective_config": config}
+    app = SimpleNamespace(_append_log=Mock())
+    restored = gui.AdsorptionApp._load_run_settings(app, {"output": str(tmp_path)}, metadata)
+    assert restored["research_goal"] == "training_data"
+    if source == "task_settings":
+        atomic_json(tmp_path / "task_settings.json", {"settings": {"adsorbate": "smiles:O"}})
+        metadata = {}
+    else:
+        metadata = {"effective_config": {"adsorbate": "smiles:O"}}
+    restored = gui.AdsorptionApp._load_run_settings(app, {"output": str(tmp_path)}, metadata)
+    assert restored["research_goal"] == "structure_search"
+
+
 def test_model_views_keep_original_and_endpoint_checks_and_actual_preview_path(ui_root, ui_settings, tmp_path, monkeypatch):
     catalog_export_byte_stubs.__wrapped__(monkeypatch)
     root, _ = make_run(tmp_path)

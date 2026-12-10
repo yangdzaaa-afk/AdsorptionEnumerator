@@ -17,6 +17,8 @@ TK_ADAPTERS = {"test_file_drop.py", "test_input_preflight.py", "test_input_selec
 
 
 def group_for(path):
+    if path.name == "test_x11_raster.py":
+        return "x11"
     if path.name in RENDER:
         return "render"
     if path.name.startswith(("test_gui", "test_queue")):
@@ -31,7 +33,8 @@ def main(argv=None):
     args = parser.parse_args(argv)
     environment = os.environ.copy()
     environment["PYTHONDONTWRITEBYTECODE"] = "1"
-    groups = ("core", "gui", "render") if args.group == "all" else (args.group,)
+    groups = {"all": ("core", "gui", "render", "x11"),
+              "render": ("render", "x11")}.get(args.group, (args.group,))
     with tempfile.TemporaryDirectory(prefix="adsorption-verify-") as directory:
         root = Path(directory)
         if not args.skip_lint:

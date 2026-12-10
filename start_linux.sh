@@ -24,4 +24,4 @@ fi
 export PYTHONUTF8=1
 export PYTHONDONTWRITEBYTECODE=1
 export MPLBACKEND=Agg
-exec "$TASK_PYTHON" "$SCRIPT_DIR/adsorption-C.py" --tui "$@"
+exec "$TASK_PYTHON" "$SCRIPT_DIR/adsorption_support/launcher.py" --linux-entry "$@"

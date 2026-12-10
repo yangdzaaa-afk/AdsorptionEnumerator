@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field as dataclass_field
 from itertools import product
 
 import numpy as np
@@ -10,11 +10,31 @@ from ase.data import atomic_numbers, covalent_radii
 from pymatgen.core import Lattice
 from pymatgen.symmetry.analyzer import SpacegroupAnalyzer
 from scipy.optimize import linear_sum_assignment
-
 from .contact_distances import resolve_distance_policy
 
+CONFORMER_POLICIES = {"legacy": "兼容原参考策略", "reference_only": "仅参考结构",
+                      "reference_ensemble": "参考结构＋构象集合", "resample": "重新生成构象集合"}
 
 SEARCH_STRATEGIES = {"stratified": "稳定分层采样", "adaptive": "渐进自适应采样（实验）"}
+NOVELTY_POLICIES = {"retention": "保留产出", "structural": "结构分级（实验）"}
+NOVELTY_ARCHIVES = {"bounded": "原固定档案", "stratified": "接触分层替换（实验）"}
+LOCAL_SEARCH_POLICIES = {"fixed": "固定尺度邻域", "multiscale": "多尺度与子候选递进（实验）"}
+
+
+def normalize_experiment_choices(values):
+    result = {}
+    for field, choices in (("novelty_policy", NOVELTY_POLICIES), ("novelty_archive", NOVELTY_ARCHIVES),
+                           ("local_search_policy", LOCAL_SEARCH_POLICIES)):
+        if field not in values:
+            continue
+        value = values[field]
+        if not isinstance(value, str):
+            raise ValueError(f"{field} 必须为明确的选项名称。")
+        value = {label: key for key, label in choices.items()}.get(value, value)
+        if value not in choices:
+            raise ValueError(f"{field} 参数不支持。")
+        result[field] = value
+    return result
 
 
 def resolve_search_strategy(values=None):
@@ -71,15 +91,78 @@ class SamplingOptions:
     torsion_max_evaluations: int = 80
     workflow_preset: str | None = None
     search_strategy: str = "stratified"
+    novelty_policy: str = "retention"
+    local_refinement: bool = False
+    novelty_archive: str = "bounded"
+    local_search_policy: str = "fixed"
+    local_max_depth: int = 3
+    training_perturbations: bool = False
+    perturbation_scales: dict = dataclass_field(default_factory=lambda: {
+        "contact": .08, "position": .06, "rotation": .10, "internal": .025})
+    fit_evaluation_budget: int | None = None
+    conformer_policy: str = "legacy"
+    terminal_hydrogen_rotations: int = 0
+    chemical_exploration_fraction: float = 0.
+    constrained_internal_samples: int = 0
 
     @classmethod
     def from_dict(cls, data=None, height=2.0):
         values = dict(data or {})
+        value = values.get("conformer_policy", "legacy")
+        if not isinstance(value, str):
+            raise ValueError("conformer_policy 必须为明确的参考构象策略。")
+        values["conformer_policy"] = {title: key for key, title in CONFORMER_POLICIES.items()}.get(value, value)
         values["distance_policy"] = resolve_distance_policy(values)
         values["search_strategy"] = resolve_search_strategy(values)
+        values.update(normalize_experiment_choices(values))
         if values.get("heights") is None:
             values["heights"] = (height,)
         result = cls(**values)
+        if result.pipeline == "legacy_grid_v2" and (result.conformer_policy != "legacy" or result.terminal_hydrogen_rotations or result.chemical_exploration_fraction or result.constrained_internal_samples):
+            raise ValueError("通用内部搜索需要 periodic_contact_v3；legacy_grid_v2 保留原有策略。")
+        if (isinstance(result.constrained_internal_samples, bool) or not isinstance(result.constrained_internal_samples, int)
+                or not 0 <= result.constrained_internal_samples <= 8):
+            raise ValueError("constrained_internal_samples 必须为 0–8 的整数。")
+        fraction = result.chemical_exploration_fraction
+        if isinstance(fraction, bool) or not isinstance(fraction, (float, int)) or not np.isfinite(fraction) or not 0 <= fraction <= .25:
+            raise ValueError("chemical_exploration_fraction 必须为 0–0.25 的比例。")
+        if fraction and result.search_strategy != "adaptive":
+            raise ValueError("有限化学规则探索需要 search_strategy=adaptive。")
+        if result.conformer_policy not in {"legacy", "reference_only", "reference_ensemble", "resample"}:
+            raise ValueError("conformer_policy 必须为 legacy / reference_only / reference_ensemble / resample。")
+        if (isinstance(result.terminal_hydrogen_rotations, bool) or not isinstance(result.terminal_hydrogen_rotations, int)
+                or result.terminal_hydrogen_rotations not in {0, 2, 3, 4, 6}):
+            raise ValueError("terminal_hydrogen_rotations 必须为 0、2、3、4 或 6。")
+        if not isinstance(result.training_perturbations, bool):
+            raise ValueError("training_perturbations 必须为布尔值。")
+        scales = cls().perturbation_scales
+        if not isinstance(result.perturbation_scales, dict) or set(result.perturbation_scales) - set(scales):
+            raise ValueError("未知的非平衡扰动幅度。")
+        result.perturbation_scales = {**scales, **result.perturbation_scales}
+        for key, value in result.perturbation_scales.items():
+            if isinstance(value, bool) or not isinstance(value, (int, float)) or not np.isfinite(value) or not 0 <= value <= .25:
+                raise ValueError(f"扰动 {key} 必须为 0–0.25 的有限比例。")
+        limit = result.fit_evaluation_budget
+        if limit is not None and (isinstance(limit, bool) or not isinstance(limit, int) or limit < 0):
+            raise ValueError("fit_evaluation_budget 必须为非负整数或留空。")
+        if not isinstance(result.novelty_policy, str) or result.novelty_policy not in {"retention", "structural"}:
+            raise ValueError("novelty_policy 必须为 retention 或 structural。")
+        if not isinstance(result.local_refinement, bool):
+            raise ValueError("local_refinement 必须为布尔值。")
+        if (result.novelty_policy != "retention" or result.local_refinement) and result.search_strategy != "adaptive":
+            raise ValueError("结构新颖性和局部采样需要 search_strategy=adaptive。")
+        if result.local_refinement and result.novelty_policy != "structural":
+            raise ValueError("局部采样需要 novelty_policy=structural。")
+        for name, choices in (("novelty_archive", NOVELTY_ARCHIVES), ("local_search_policy", LOCAL_SEARCH_POLICIES)):
+            if not isinstance(getattr(result, name), str) or getattr(result, name) not in choices:
+                raise ValueError(f"{name} 参数不支持。")
+        if result.novelty_archive != "bounded" and result.novelty_policy != "structural":
+            raise ValueError("分层档案需要 novelty_policy=structural。")
+        if result.local_search_policy != "fixed" and not result.local_refinement:
+            raise ValueError("多尺度局部搜索需要启用 local_refinement。")
+        if (isinstance(result.local_max_depth, bool) or not isinstance(result.local_max_depth, int)
+                or not 1 <= result.local_max_depth <= 4):
+            raise ValueError("local_max_depth 必须为 1–4 的整数。")
         if result.distance_policy not in {"auto", "legacy"}:
             raise ValueError("distance_policy 必须为 auto 或 legacy。")
         if result.workflow_preset is not None and (not isinstance(result.workflow_preset, str) or not result.workflow_preset.strip()):

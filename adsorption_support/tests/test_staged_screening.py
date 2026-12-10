@@ -226,6 +226,25 @@ def test_secondary_model_failure_is_partial_evidence_and_does_not_remove_valid_p
 
 
 @pytest.mark.usefixtures("requires_real_soap")
+def test_endpoint_force_evidence_survives_catalog_and_independent_export(tmp_path):
+    result = geometric_run(tmp_path / 'source')
+    config = settings()
+    config['models'] = [*config['models'], {'kind': 'mace', 'path': 'independent-injected-model'}]
+    config['relaxation']['identity_guard'] = True
+    record = refine_result(result['output'], config, calculator_factory=stable_model)
+    assert record['status'] == 'completed', record.get('error')
+    assert record['recommended']
+    assert all(item['secondary_force_evidence'] and not item['qualification']['DFT_validated']
+               for item in record['recommended'])
+    catalog, rows, _ = load_run(result['output'])
+    recommended = view_rows(rows, 'recommended', active=catalog['active_refinement'])
+    assert all(row['secondary_force_evidence'][0]['active_max_eV_per_angstrom'] == 0. for row in recommended)
+    exported = export_selected(result['output'], recommended, tmp_path/'export')
+    _, copied, _ = load_run(exported['output'])
+    assert [row['secondary_force_evidence'] for row in copied] == [row['secondary_force_evidence'] for row in recommended]
+
+
+@pytest.mark.usefixtures("requires_real_soap")
 def test_stopping_new_round_preserves_previous_active_recommendations(tmp_path):
     result = geometric_run(tmp_path / 'source')
     complete = refine_result(result['output'], settings(), calculator_factory=stable_model)

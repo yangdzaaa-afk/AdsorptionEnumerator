@@ -561,6 +561,7 @@ def generate(poscar: Path, adsorbate: str, output: Path, height: float = DEFAULT
     if backend is not None:
         from adsorption_support.backend_config import BackendOptions
         backend = BackendOptions.from_dict(backend)
+        backend.validate_sampling(asdict(sampling))
         if sampling.pipeline != "periodic_contact_v3":
             raise ValueError("联合科学后端仅适用于周期接触生成流程。")
     if sampling.pipeline == "legacy_grid_v2":
@@ -584,10 +585,13 @@ def parser() -> argparse.ArgumentParser:
     interface.add_argument("--cli", action="store_true", help="命令行模式")
     interface.add_argument("--gui", action="store_true", help="GUI 模式")
     interface.add_argument("--tui", action="store_true", help="离线终端向导（Linux/SSH，无需图形显示）")
+    p.add_argument("--json", action="store_true", help="参数 CLI 向 stdout 写一份 JSON 结果，进度写 stderr")
     p.add_argument("--task-store", type=Path, help="终端任务记录路径（默认使用用户配置目录）")
     backend_config = p.add_mutually_exclusive_group()
     backend_config.add_argument("--backend-json", help="联合科学后端的 JSON 配置（离线位点、SOAP与本地模型）")
     backend_config.add_argument("--backend-config", type=Path, help="联合科学后端的 JSON 配置文件")
+    p.add_argument("--research-goal", choices=("structure_search", "training_data"),
+                   help="科研用途：较优构型搜索或训练数据准备；未提供后端时启用原生位点与 SOAP 选样")
     p.add_argument("--poscar", default="POSCAR")
     p.add_argument("--adsorbate", dest="adsorbate_option")
     p.add_argument("--output-dir", default="adsorption_output")
@@ -630,6 +634,13 @@ def parser() -> argparse.ArgumentParser:
     p.add_argument("--pipeline", choices=("periodic_contact_v3", "legacy_grid_v2"), default="periodic_contact_v3")
     p.add_argument("--search-strategy", choices=("stratified", "adaptive"), default="stratified",
                    help="stratified 稳定分层采样（默认）；adaptive 渐进自适应采样（实验）")
+    p.add_argument("--novelty-policy", choices=("retention", "structural"), default="retention",
+                   help="adaptive 实验反馈：保留产出，或固定表面对称/周期/接触拓扑分级新颖性")
+    p.add_argument("--local-refinement", action="store_true",
+                   help="structural 实验模式：共用原始预算，围绕父候选约束旋转/自由位移")
+    p.add_argument("--novelty-archive", choices=("bounded", "stratified"), default="bounded")
+    p.add_argument("--local-search-policy", choices=("fixed", "multiscale"), default="fixed")
+    p.add_argument("--local-max-depth", type=int, default=3)
     p.add_argument("--distance-scales", nargs="+", type=float, default=[.85, 1., 1.15], help="元素对接触距离先验的短/中/长倍率")
     p.add_argument("--distance-policy", choices=("auto", "legacy"), default="auto",
                    help="auto 按接触机制选择共价/范德华/氢键先验；legacy 重放旧距离规则")
@@ -639,6 +650,18 @@ def parser() -> argparse.ArgumentParser:
     p.add_argument("--joint-torsions", action="store_true", help="联合拟合可转单键与多锚点接触距离")
     p.add_argument("--experimental-multidentate", action="store_true", help="显式启用三锚点实验通道，含2+1分配")
     p.add_argument("--torsion-max-evaluations", type=int, default=80)
+    p.add_argument("--conformer-policy", choices=("legacy", "reference_only", "reference_ensemble", "resample"), default="legacy")
+    p.add_argument("--terminal-hydrogen-rotations", type=int, choices=(0, 2, 3, 4, 6), default=0,
+                   help="表面放置后采样末端显式氢朝向；与全局姿态共用起点预算")
+    p.add_argument("--chemical-exploration-fraction", type=float, default=0., help="adaptive 中弱接触软规则探索的起点份额上限（0–0.25）")
+    p.add_argument("--constrained-internal-samples", type=int, default=0,
+                   help="每父候选的锚点约束内部构象提案上限（0–8；0 关闭），共用原始起点和拟合预算")
+    p.add_argument("--fit-evaluation-budget", type=int, help="独立的双齿/三齿/柔性拟合残差调用上限；0 禁用拟合")
+    p.add_argument("--training-perturbations", action="store_true", help="训练用途：同原始预算内生产可重放的受约束非平衡结构")
+    p.add_argument("--perturbation-scales", type=json.loads, help='无量纲扰动比例 JSON：contact、position、rotation、internal')
+    p.add_argument("--screening-strategy", choices=("geometry", "geometry_ml", "full_ml"))
+    p.add_argument("--model-evaluation-budget", type=int, help="主模型及复核模型共用的单点尝试上限，不含优化步")
+    p.add_argument("--training-output", choices=("all", "representative", "custom"))
     p.add_argument("--budget-per-stratum", type=int, default=24, help="每环境×结合模式×内部构象的有限起点预算")
     p.add_argument("--surface-side", choices=("top", "bottom", "both"), default="top")
     p.add_argument("--geometry-mode", choices=("slab", "manual"), default="slab",
@@ -651,11 +674,13 @@ def parser() -> argparse.ArgumentParser:
 
 
 def cli(argv: list[str] | None = None) -> int:
-    if "--tui" in (sys.argv[1:] if argv is None else argv):
+    if any(flag in (sys.argv[1:] if argv is None else argv) for flag in ("--tui", "--cli", "--json")):
         for stream in (sys.stdin, sys.stdout, sys.stderr):
             if hasattr(stream, "reconfigure"):
                 stream.reconfigure(encoding="utf-8")
     args = parser().parse_args(argv)
+    if args.json and not args.cli:
+        parser().error("--json 仅用于无交互的 --cli 模式。")
     if args.tui:
         if not args.offline:
             parser().error("终端向导仅支持离线运行，请去掉 --online。")
@@ -663,18 +688,46 @@ def cli(argv: list[str] | None = None) -> int:
         return run_terminal(generate, resolve, formula, initial=cli_settings(args), store_path=args.task_store,
                             surface_hint=terminal_surface_argument(args))
     if args.gui:
-        gui()
-        return 0
-    value = args.adsorbate_option or args.adsorbate or input("请输入吸附物（SMILES/CAS/名称/分子文件）：").strip()
+        arguments = sys.argv[1:] if argv is None else argv
+        try:
+            if list(arguments) == ["--gui"]:
+                gui()
+            else:
+                from adsorption_support.workflow import recommended_settings
+                gui(recommended_settings(cli_settings(args)))
+            return 0
+        except Exception as error:
+            print(f"无法启动可视化工作台：{error}\n请检查 X11 显示连接和当前 Python 的 tkinter；无显示批量任务使用 --cli。", file=sys.stderr)
+            return 2
+    value = args.adsorbate_option or args.adsorbate
+    if not value and args.cli:
+        parser().error("参数 CLI 必须提供 --adsorbate 或分子位置参数；不会打开交互提示。")
+    value = value or input("请输入吸附物（SMILES/CAS/名称/分子文件）：").strip()
     try:
-        result = generate(**{**cli_settings(args), "adsorbate": value})
+        settings = {**cli_settings(args), "adsorbate": value}
+        if args.json:
+            settings["log"] = lambda message: print(message, file=sys.stderr)
+        result = generate(**settings)
     except (OSError, ValueError, InputError) as exc:
         print(f"错误：{exc}", file=sys.stderr)
+        if args.json:
+            print(json.dumps({"schema_version": "adsorption-cli-result-1", "exit_code": 2, "error": str(exc)}, ensure_ascii=False))
         return 2
+    code = cli_result_code(result)
+    if args.json:
+        print(json.dumps({"schema_version": "adsorption-cli-result-1", "exit_code": code, "result": result},
+                         ensure_ascii=False, allow_nan=False, default=str))
+    return code
+
+
+def cli_result_code(result):
     if result["stats"].get("status") == "no_valid_candidates":
         return 3
     if result["stats"].get("status") == "cancelled":
         return 130
+    if result["stats"].get("status") == "fit_budget_exhausted":
+        print("内部拟合预算用尽；已生成的有效结构与进度记录保留。", file=sys.stderr)
+        return 5
     if result.get("backend", {}).get("status") == "cancelled":
         return 130
     if result.get("backend", {}).get("status") in {"failed", "completed_with_errors", "completed_with_model_skips"}:
@@ -703,11 +756,15 @@ def cli_settings(args):
                         **{name: getattr(args, name) for name in (
                             "conformers", "anchors", "chemistry_policy", "azimuths", "tilts", "rolls", "heights",
                             "conformer_rmsd", "energy_window", "dedup_tol", "similarity_tol", "collision_scale",
-                            "max_candidates", "site_symmetry", "pipeline", "search_strategy", "distance_scales", "distance_policy", "free_orientations",
+                            "max_candidates", "site_symmetry", "pipeline", "search_strategy", "novelty_policy", "local_refinement",
+                            "novelty_archive", "local_search_policy", "local_max_depth", "distance_scales", "distance_policy", "free_orientations",
                             "off_symmetry", "max_denticity", "budget_per_stratum", "surface_side", "geometry_mode",
                             "energy_prune", "molecular_charge", "molecular_multiplicity", "surface_region_indices",
                             "surface_region_rule", "binding_kinds", "required_anchor_indices", "joint_torsions",
-                            "experimental_multidentate", "torsion_max_evaluations", "workflow_preset")}}}
+                            "experimental_multidentate", "torsion_max_evaluations", "workflow_preset",
+                            "training_perturbations", "fit_evaluation_budget", "conformer_policy", "terminal_hydrogen_rotations", "chemical_exploration_fraction", "constrained_internal_samples")}}}
+    if args.perturbation_scales is not None:
+        settings["options"]["perturbation_scales"] = args.perturbation_scales
     surface = terminal_surface_argument(args)
     if surface:
         settings["poscar"] = str(Path(surface).expanduser().resolve())
@@ -717,12 +774,20 @@ def cli_settings(args):
     elif args.backend_config:
         from adsorption_support.backend_config import load_backend_config
         settings["backend"] = load_backend_config(args.backend_config).as_dict()
+    if args.research_goal:
+        from adsorption_support.backend_config import BackendOptions
+        backend = settings.get("backend") or {"site_backends": ["native"]}
+        settings["backend"] = BackendOptions.from_dict({**backend, "research_goal": args.research_goal}).as_dict()
+    overrides = {key: getattr(args, key) for key in ("screening_strategy", "model_evaluation_budget", "training_output") if getattr(args, key) is not None}
+    if overrides:
+        from adsorption_support.backend_config import BackendOptions
+        settings["backend"] = BackendOptions.from_dict({**(settings.get("backend") or {"site_backends": ["native"]}), **overrides}).as_dict()
     return settings
 
 
-def gui() -> None:
+def gui(defaults=None) -> None:
     from adsorption_support.gui import run_gui
-    run_gui(generate, resolver_callback=resolve)
+    run_gui(generate, defaults, resolver_callback=resolve)
 
 
 def main() -> int:

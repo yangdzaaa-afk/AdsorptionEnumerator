@@ -18,7 +18,8 @@ from pymatgen.io.vasp.inputs import Poscar
 from .backend_config import BackendOptions
 from .binding import _graph
 from .descriptors import FeatureStore, contact_class, interface_features, select_diverse, shortlist_ledger
-from .energy import compare_model_rankings, pre_relax
+from .energy import compare_model_rankings, pre_relax, constraint_text
+from .endpoint_review import review_endpoint, qualify_endpoint
 from .equivalence import ContactEquivalence
 from .geometry import SamplingOptions, _radii
 from .models import LocalModelCalculator
@@ -30,7 +31,7 @@ from .search import mutate_candidate
 from .task_store import atomic_json
 
 
-REFINEMENT_VERSION = "offline-interface-refinement-1.0"
+REFINEMENT_VERSION = "offline-interface-refinement-1.2"
 
 
 def _actual_contacts(slab, coords, symbols):
@@ -110,6 +111,9 @@ def _write_pose(root, name, slab, symbols, candidate, order):
 def refine_result(run, options=None, *, cancel_event=None, log=None, calculator_factory=None):
     from .model_routing import attach_routing, route_options
     settings = options if isinstance(options, BackendOptions) else BackendOptions.from_dict(options)
+    if settings.screening_strategy == "geometry" or (settings.research_goal == "training_data" and settings.training_output == "all"):
+        from dataclasses import replace
+        settings = replace(settings, models=())
     routed, report = route_options(run, settings, injected=calculator_factory is not None, log=log)
     result = _refine_result(run, routed, cancel_event=cancel_event, log=log, calculator_factory=calculator_factory,
                             routing=report)
@@ -124,7 +128,11 @@ def _refine_result(run, options=None, *, cancel_event=None, log=None, calculator
     Each invocation creates a new refinement directory, preserving old runs.
     """
     settings = options if isinstance(options, BackendOptions) else BackendOptions.from_dict(options)
-    if settings.models and settings.model_mode == "screen_relax":
+    if settings.research_goal == "training_data" or settings.screening_strategy == "geometry":
+        from .single_point import screen_single_points
+        return screen_single_points(run, settings, cancel_event=cancel_event, log=log,
+                                    calculator_factory=calculator_factory)
+    if settings.models and settings.effective_model_mode == "screen_relax":
         from .staged_screening import screen_relax
         return screen_relax(run, settings, cancel_event=cancel_event, log=log,
                             calculator_factory=calculator_factory)
@@ -140,6 +148,7 @@ def _refine_result(run, options=None, *, cancel_event=None, log=None, calculator
     directory.mkdir(exist_ok=False)
     path = directory / "backend.json"
     record = {"version": REFINEMENT_VERSION, "status": "running", "phase": "input",
+              "research_goal": "structure_search", "vasp_task": "geometry_optimization",
               "settings": settings.as_dict(), "candidates": [], "models": [], "recommended": [],
               "scientific_result_qualified": False, "adsorption_energy_calculated": False,
               "DFT_basin_recall_measured": False, "source": "../metadata.json"}
@@ -177,6 +186,7 @@ def _refine_result(run, options=None, *, cancel_event=None, log=None, calculator
         record["screening_basis"] = basis
         atomic_json(path, record)
         summary = {"version": REFINEMENT_VERSION, "status": record["status"],
+                   "research_goal": "structure_search", "vasp_task": "geometry_optimization",
                    "manifest": str(path.relative_to(run)), "recommended_count": len(record["recommended"]),
                    "selection_directory": str(directory.relative_to(run) / "selected"),
                    "requested_models": len(settings.models), "loaded_models": len(record["models"]),
@@ -265,6 +275,7 @@ def _refine_result(run, options=None, *, cancel_event=None, log=None, calculator
             record["phase"] = "model_pre_relaxation"
             publish()
             say("正在加载本地 ML 模型…")
+            say(constraint_text(slab, len(symbols)))
             with factory(settings.models[0]) as calculator:
                 calculator.adsorption_identity = metadata.get("identity", {})
                 record["models"].append(calculator.model_info)
@@ -298,6 +309,7 @@ def _refine_result(run, options=None, *, cancel_event=None, log=None, calculator
                             "adaptive_round": initial.get("adaptive_round", 0), "mutation": initial.get("mutation"),
                             "adaptive_initial_file": initial.get("adaptive_initial_file"),
                             "status": relaxed["status"], "events": relaxed["events"],
+                            "identity_guard": relaxed.get("identity_guard", {}),
                             "numerical_converged": relaxed["numerical_converged"],
                             "trajectory": str((candidate_directory / "trajectory.json").relative_to(directory)),
                             "trajectory_frames": len(relaxed["trajectory"]),
@@ -320,7 +332,13 @@ def _refine_result(run, options=None, *, cancel_event=None, log=None, calculator
                         identity_events = {e["event"] for e in relaxed["events"]} & {"internal_dissociation", "hydrogen_transfer", "desorption_trend"}
                         item["identity_events"] = sorted(identity_events)
                         item["file"] = _write_pose(directory, f"structures/{initial['candidate_id']}", slab, symbols, endpoint, order)
-                        if endpoint["endpoint_geometry_reason"] is None and not identity_events:
+                        item["sha256"] = hashlib.sha256((directory / item["file"]).read_bytes()).hexdigest()
+                        review = review_endpoint(starting_slab, initial["coords"], symbols, relaxed["positions"], mapped,
+                                                 settings.admission, events=relaxed["events"])
+                        item["review"] = review
+                        item["qualification"] = qualify_endpoint(relaxed, review, endpoint["endpoint_geometry_reason"])
+                        item["admitted"] = item["qualification"]["recommendable_endpoint"]
+                        if item["admitted"]:
                             endpoints.append(endpoint)
                             energies.append(item["energy_eV"])
                     publish()

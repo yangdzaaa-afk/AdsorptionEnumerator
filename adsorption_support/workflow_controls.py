@@ -2,7 +2,7 @@
 
 import json
 
-from .backend_config import BackendOptions, load_backend_config
+from .backend_config import BackendOptions, RESEARCH_GOALS, SCREENING_STRATEGIES, TRAINING_OUTPUTS, load_backend_config
 from .workflow import PRESET_VERSION, STARTUP_NOTICE, recommended_backend
 
 
@@ -12,10 +12,16 @@ def fields(backend=None, *, enabled=False):
             "soap_enabled": backend["postprocess"], "model_enabled": bool(backend["models"]),
             "secondary_enabled": len(backend["models"]) > 1,
             "model_mode": backend["model_mode"],
+            "research_goal": backend["research_goal"],
+            "screening_strategy": backend["screening_strategy"], "training_output": backend["training_output"],
+            "model_evaluation_budget": backend["model_evaluation_budget"],
             "selection_budget": backend["selection_budget"], "relaxation_budget": backend["relaxation_budget"],
             "model_max_steps": backend["relaxation"].get("max_steps", 50),
+            "model_identity_guard": backend["relaxation"].get("identity_guard", False),
             "adaptive_rounds": backend["adaptive_rounds"], "workflow_preset": PRESET_VERSION if enabled else None,
             "joint_torsions": False, "experimental_multidentate": False, "torsion_max_evaluations": 80,
+            "training_perturbations": False, "fit_evaluation_budget": None,
+            "perturbation_scales": {"contact": .08, "position": .06, "rotation": .10, "internal": .025},
             **{"site_" + name: name in backend["site_backends"] for name in ("native", "voronoi", "catkit")}}
 
 
@@ -27,9 +33,15 @@ def from_values(values):
         backend["site_backends"] = [name for name in ("native", "voronoi", "catkit") if values.get("site_" + name)]
     backend["postprocess"] = bool(values.get("soap_enabled", True))
     backend["model_mode"] = values.get("model_mode", backend.get("model_mode", "relax"))
+    backend["research_goal"] = values.get("research_goal", backend.get("research_goal", "structure_search"))
+    for key, choices in (("screening_strategy", SCREENING_STRATEGIES), ("training_output", TRAINING_OUTPUTS)):
+        value = values.get(key, backend.get(key, next(iter(choices))))
+        backend[key] = {label: name for name, label in choices.items()}.get(value, value)
+    raw_limit = values.get("model_evaluation_budget", backend.get("model_evaluation_budget"))
+    backend["model_evaluation_budget"] = int(raw_limit) if raw_limit is not None and str(raw_limit).strip() else None
     if values.get("model_enabled") and not backend["postprocess"]:
         raise ValueError("模型预弛豫依赖 SOAP 后处理；请启用 SOAP，或同时关闭模型预弛豫。")
-    if values.get("model_enabled") and not backend.get("models"):
+    if values.get("model_enabled") and not backend.get("models") and backend["screening_strategy"] != "geometry":
         raise ValueError("请先加载带本地 checkpoint 的模型配置；程序不会在线下载模型。")
     if not values.get("model_enabled"):
         backend["models"] = []
@@ -38,7 +50,44 @@ def from_values(values):
     for key in ("selection_budget", "relaxation_budget", "adaptive_rounds"):
         backend[key] = int(values.get(key, backend[key]))
     backend["relaxation"]["max_steps"] = int(values.get("model_max_steps", 50))
-    return BackendOptions.from_dict(backend).as_dict()
+    if "model_identity_guard" in values:
+        backend["relaxation"]["identity_guard"] = values["model_identity_guard"]
+    options = BackendOptions.from_dict(backend)
+    options.validate_sampling(values)
+    return options.as_dict()
+
+
+def restored_goal(values):
+    backend = values.get("backend")
+    if isinstance(backend, dict):
+        return backend.get("research_goal", "structure_search")
+    if "research_goal" in values:
+        return values["research_goal"]
+    return json.loads(values.get("backend_json") or "{}").get("research_goal", "structure_search")
+
+
+def restored_production(values):
+    """Old tasks never inherit a newly selected perturbation or evaluation policy."""
+    from .geometry import SamplingOptions
+    options = {**values, **(values.get("options") or {})}
+    defaults = SamplingOptions()
+    result = {key: options.get(key, getattr(defaults, key)) for key in
+              ("training_perturbations", "perturbation_scales", "fit_evaluation_budget", "conformer_policy", "terminal_hydrogen_rotations", "chemical_exploration_fraction",
+               "constrained_internal_samples", "joint_torsions", "experimental_multidentate", "torsion_max_evaluations")}
+    backend = values.get("backend") or json.loads(values.get("backend_json") or "{}")
+    for key in ("screening_strategy", "model_evaluation_budget", "training_output"):
+        result[key] = backend.get(key, values.get(key, getattr(BackendOptions(), key)))
+    return result
+
+
+def update_goal_controls(app):
+    training = app.values["research_goal"].get() == "training_data"
+    locked = app.running or app._closing
+    for widget in getattr(app, "_search_workflow_widgets", ()):
+        widget.configure(state="disabled" if training or locked else "normal")
+    secondary = app._entries.get("secondary_enabled")
+    if secondary is not None:
+        secondary.configure(state="disabled" if locked else "normal")
 
 
 def build(app, parent, row):
@@ -66,24 +115,46 @@ def build(app, parent, row):
         widget.pack(side="left", padx=4)
         app._editable.append(widget)
     modes = ttk.Frame(box)
-    modes.grid(row=12, column=0, columnspan=2, sticky="w", pady=4)
-    for key, text in (("screen_relax", "单点初筛＋代表预优化"), ("single_point", "仅全库单点"), ("relax", "旧版预优化")):
+    modes.grid(row=13, column=0, columnspan=2, sticky="w", pady=4)
+    goals = ttk.Frame(box)
+    goals.grid(row=12, column=0, columnspan=2, sticky="w", pady=4)
+    ttk.Label(goals, text="科研用途：").pack(side="left")
+    for key, text in RESEARCH_GOALS.items():
+        widget = ttk.Radiobutton(goals, text=text, value=key, variable=app.values["research_goal"],
+                                 command=app._update_controls)
+        widget.pack(side="left", padx=4)
+        app._editable.append(widget)
+    ttk.Label(box, text="训练用途保持原始构型，推荐 VASP 单点能量/力标注；搜索用途沿用所选模型计算方式。",
+              wraplength=650).grid(row=14, column=0, columnspan=2, sticky="w", pady=3)
+    app._search_workflow_widgets = []
+    for key, text in (("screen_relax", "单点初筛＋代表预优化"), ("single_point", "仅单点评价"), ("relax", "旧版预优化")):
         widget = ttk.Radiobutton(modes, text=text, value=key, variable=app.values["model_mode"])
         widget.pack(side="left", padx=4)
         app._editable.append(widget)
+        app._search_workflow_widgets.append(widget)
     for index, (key, title) in enumerate((("selection_budget", "每个中间体最终推荐上限"),
                                          ("relaxation_budget", "仅预优化：起点总上限"),
                                          ("model_max_steps", "仅预优化：每起点最大步数（0–50）"),
                                          ("adaptive_rounds", "仅预优化：反馈补采轮数（0–3）")), 6):
         app._entry(box, index, key, title, width=10)
+        if key != "selection_budget":
+            app._search_workflow_widgets.append(app._entries[key])
+    widget = ttk.Checkbutton(box, text="预优化：持续断键或氢转移时提前停止并保留（实验，不约束键）",
+                             variable=app.values["model_identity_guard"])
+    widget.grid(row=22, column=0, columnspan=2, sticky="w", pady=3)
+    app._editable.append(widget)
+    app._entries["model_identity_guard"] = widget
+    app._search_workflow_widgets.append(widget)
     def load():
         path = filedialog.askopenfilename(parent=app.root, title="加载离线位点/模型配置", filetypes=(("JSON", "*.json"),))
         if not path:
             return
         try:
-            backend = load_backend_config(path).as_dict()
+            backend = load_backend_config(path, research_goal_default=app.values["research_goal"].get()).as_dict()
             values = fields(backend, enabled=True)
             values.pop("joint_torsions")
+            for key in ("training_perturbations", "perturbation_scales", "fit_evaluation_budget"):
+                values.pop(key)
             app._apply_settings(values)
             app.status.set("已加载本地后端配置；参数和流程仍可修改，请查看本次生成摘要。")
         except (OSError, ValueError, TypeError) as error:
@@ -91,4 +162,21 @@ def build(app, parent, row):
     button = ttk.Button(box, text="加载位点 / 本地模型配置…", command=load)
     button.grid(row=10, column=0, columnspan=2, sticky="w", pady=(6, 0))
     app._editable.append(button)
+    for index, (key, title, choices) in enumerate((("screening_strategy", "评价策略", SCREENING_STRATEGIES),
+                                                   ("training_output", "训练构型输出", TRAINING_OUTPUTS)), 15):
+        ttk.Label(box, text=title).grid(row=index, column=0, sticky="w", pady=3)
+        widget = ttk.Combobox(box, textvariable=app.values[key], values=list(choices.values()), state="readonly", width=24)
+        widget.grid(row=index, column=1, sticky="w", pady=3)
+        app._editable.append(widget)
+        app._entries[key] = widget
+    app._entry(box, 17, "model_evaluation_budget", "单点评价总上限（空白不限；失败也计费）", width=10)
+    widget = ttk.Checkbutton(box, text="训练用途：受约束非平衡扰动（共用原始起点预算）", variable=app.values["training_perturbations"])
+    widget.grid(row=18, column=0, columnspan=2, sticky="w", pady=3)
+    app._editable.append(widget)
+    app._entries["training_perturbations"] = widget
+    app._entry(box, 19, "perturbation_scales", "扰动比例 JSON（接触、位置、旋转、内部）", width=55)
+    app._entry(box, 20, "fit_evaluation_budget", "内部拟合残差调用上限（空白不限）", width=10)
+    ttk.Label(box, text="全部有效构型：核验来源后全部输出，跳过模型及 SOAP；自定义数量使用上方推荐上限。",
+              wraplength=650).grid(row=21, column=0, columnspan=2, sticky="w", pady=3)
+    app.values["research_goal"].trace_add("write", lambda *_args: app._update_controls())
     return box

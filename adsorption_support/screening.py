@@ -67,6 +67,8 @@ class ContactScreen:
         np.fill_diagonal(internal, np.inf)
         if np.any(internal < 1e-4):
             return "nuclear_coincidence", flags, metrics
+        if getattr(self.options, "training_perturbations", False) and np.any(internal / (radii[:, None] + radii[None, :]) < EXTREME_OVERLAP_RADIUS_FRACTION - 1e-8):
+            return "collision", flags, metrics
         expected = set()
         short_expected = False
         for edge in contacts:
@@ -166,7 +168,15 @@ class ContactScreen:
             flags.append(chemical_reason)
         original = dict(pose, reason=reason, flags=sorted(set(pose.get("flags", []) + flags)),
                         metrics=metrics, repair=None)
+        fixed_internal = pose.get("internal_proposal", {}).get("constraint") in {
+            "contact_atoms_fixed_exactly", "all_heavy_atoms_and_contact_H_fixed"}
+        if fixed_internal and (reason is not None or "expected_contact_short" in flags):
+            original["flags"].append("fixed_internal_repair_disabled")
         yield original
+        if fixed_internal:
+            # A rigid repair would silently violate the proposal's fixed-atom
+            # contract. Keep/reject this proposal at its actual coordinates.
+            return
         if reason not in (None, "collision", "periodic_collision", "extreme_interface_overlap"):
             return
         if reason is None and "expected_contact_short" not in flags:

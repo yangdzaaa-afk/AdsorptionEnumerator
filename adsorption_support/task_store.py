@@ -182,25 +182,28 @@ def cli_argv(settings, *, script=None, python=None):
     """Return argument tokens; never execute the generated command."""
     values = _settings(settings)
     from .contact_distances import resolve_distance_policy
-    from .geometry import resolve_search_strategy
+    from .geometry import resolve_search_strategy, normalize_experiment_choices
     for field, labels in (
         ("pipeline", {"周期接触与分层采样 v3": "periodic_contact_v3", "固定高度与角度网格 v2": "legacy_grid_v2"}),
         ("surface_side", {"上表面": "top", "下表面": "bottom", "双面": "both"}),
         ("geometry_mode", {"自动检查真空表面": "slab", "手动指定表面模式（记录判断依据）": "manual"}),
         ("chemistry_policy", {"CHON 完整分子化学分析": "chon", "保留全部几何假设": "geometry"}),
+        ("conformer_policy", {"兼容原参考策略": "legacy", "仅参考结构": "reference_only", "参考结构＋构象集合": "reference_ensemble", "重新生成构象集合": "resample"}),
         ("surface_region_rule", {"至少一个中心在选区内": "any", "全部中心都在选区内": "all"}),
     ):
         if field in values:
             values[field] = labels.get(values[field], values[field])
     values["distance_policy"] = resolve_distance_policy(values)
     values["search_strategy"] = resolve_search_strategy(values)
+    values.update(normalize_experiment_choices(values))
     script = script or Path(__file__).resolve().parent.parent / "adsorption-C.py"
     argv = [str(python or sys.executable), str(script), "--cli"]
     mappings = {"poscar": "--poscar", "adsorbate": "--adsorbate", "output": "--output-dir"}
     scalar = ("height", "seed", "conformers", "anchors", "conformer_rmsd", "energy_window", "dedup_tol",
-              "similarity_tol", "collision_scale", "max_candidates", "pipeline", "search_strategy", "free_orientations",
+              "similarity_tol", "collision_scale", "max_candidates", "pipeline", "search_strategy", "novelty_policy",
+              "novelty_archive", "local_search_policy", "local_max_depth", "free_orientations",
               "off_symmetry", "max_denticity", "budget_per_stratum", "surface_side", "geometry_mode", "distance_policy",
-              "molecular_charge", "molecular_multiplicity", "surface_region_rule", "chemistry_policy", "torsion_max_evaluations", "workflow_preset")
+              "molecular_charge", "molecular_multiplicity", "surface_region_rule", "chemistry_policy", "torsion_max_evaluations", "workflow_preset", "fit_evaluation_budget", "conformer_policy", "terminal_hydrogen_rotations", "chemical_exploration_fraction", "constrained_internal_samples")
     mappings.update((key, "--" + key.replace("_", "-")) for key in scalar)
     for key, flag in mappings.items():
         value = values.get(key)
@@ -212,9 +215,16 @@ def cli_argv(settings, *, script=None, python=None):
         if value:
             argv.append("--" + key.replace("_", "-"))
             argv.extend(str(item) for item in _list(value))
+    if values.get("perturbation_scales") is not None:
+        scales = values["perturbation_scales"]
+        if isinstance(scales, str):
+            scales = json.loads(scales)
+        argv.extend(("--perturbation-scales", json.dumps(scales)))
     for key, flag, default in (("offline", "--offline", False), ("site_symmetry", "--site-symmetry", False),
                                ("energy_prune", "--energy-prune", False),
                                ("joint_torsions", "--joint-torsions", False),
+                               ("local_refinement", "--local-refinement", False),
+                               ("training_perturbations", "--training-perturbations", False),
                                ("experimental_multidentate", "--experimental-multidentate", False)):
         if values.get(key, default):
             argv.append(flag)

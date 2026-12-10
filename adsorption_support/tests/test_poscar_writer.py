@@ -1,5 +1,7 @@
 """Fixed-slab POSCAR templates preserve immutable rows and atom roles."""
 
+import hashlib
+
 import numpy as np
 from pymatgen.core import Lattice, Structure
 from pymatgen.io.vasp.inputs import Poscar
@@ -55,9 +57,14 @@ def test_cached_writer_matches_pymatgen_and_preserves_raw_substrate_rows(tmp_pat
     first_lines = None
     for index, coords in enumerate([base, base + [8, -2, 3], base + [-4, 6, -1]]):
         actual, expected = tmp_path / f"actual_{index}.vasp", tmp_path / f"reference_{index}.vasp"
-        writer.write(actual, coords)
+        digest = writer.write(actual, coords)
         reference_write(slab, symbols, order, coords, comment, expected)
-        assert actual.read_bytes() == expected.read_bytes()
+        actual_bytes = actual.read_bytes()
+        # pymatgen's text writer uses the platform newline. Our portable
+        # provenance contract fixes UTF-8/LF while preserving every other byte.
+        assert actual_bytes == expected.read_bytes().replace(b"\r\n", b"\n")
+        assert b"\r" not in actual_bytes
+        assert digest == hashlib.sha256(actual_bytes).hexdigest()
         lines = actual.read_text(encoding="utf-8").splitlines()
         start = coordinate_start(lines)
         if first_lines is None:

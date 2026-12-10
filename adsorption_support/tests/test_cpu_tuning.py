@@ -102,6 +102,31 @@ def test_real_work_probes_choose_knee_and_cache_it(tmp_path, monkeypatch):
     assert second.tuning['cache_hit']
 
 
+def test_cpu_probes_share_the_single_point_hard_budget(tmp_path):
+    from adsorption_support.runtime_budget import ModelEvaluationBudget
+    allowance = ModelEvaluationBudget(3)
+    assert allowance.claim("primary")
+    class Calculator:
+        calls = 0
+        current_threads = 1
+        model_info = {"checkpoint_sha256": "c" * 64, "dtype": "float64"}
+        single_point_evaluation_budget = allowance
+        def set_threads(self, value):
+            self.current_threads = value
+        def _request(self, payload):
+            self.calls += 1
+            return {"energy": -1., "forces": [[0., 0., 0.]]}
+    budget = RuntimeBudget(20, directory=tmp_path)
+    budget.expected_evaluations = 1000
+    budget.available_cpu_budget = lambda: 4
+    calculator = Calculator()
+    result = tune(calculator, {"action": "evaluate", "symbols": ["Cu"], "cell": np.eye(3).tolist(),
+                              "pbc": [True]*3, "positions": [[0., 0., 0.]]}, budget)
+    assert calculator.calls == allowance.used == 3
+    assert allowance.channels == {"primary": 1, "cpu_tuning": 2}
+    assert result["energy"] == -1.
+
+
 def test_busy_node_restores_measured_optimal_without_reprobing(monkeypatch):
     clock = [100.]
     cap = [2]

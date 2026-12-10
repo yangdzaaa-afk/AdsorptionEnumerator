@@ -199,6 +199,48 @@ def _optimize(graph, conformer_id, force_field, properties):
     return result
 
 
+def _reference_ensemble(reference, metadata, count, *, seed, optimize, rmsd_threshold, energy_window, rmsd_atoms, prune_energy):
+    """Retain exact input atoms first, then sample its graph in the same order."""
+    if count == 1:
+        return [reference], metadata
+    samples, sampled = build_conformers(reference, None, count=count-1, seed=seed, optimize=optimize,
+        rmsd_threshold=rmsd_threshold, energy_window=energy_window, rmsd_atoms=rmsd_atoms,
+        preserve_reference=False, prune_energy=prune_energy, reference_policy="resample")
+    target = _from_molblock(reference, reference.properties["source_molblock"])
+    target.RemoveAllConformers()
+    coordinates = Chem.Conformer(len(reference))
+    for i, point in enumerate(reference.cart_coords):
+        coordinates.SetAtomPosition(i, point)
+    target.AddConformer(coordinates)
+    comparison = Chem.RemoveHs(target) if rmsd_atoms == "heavy" and any(a.GetAtomicNum() > 1 for a in target.GetAtoms()) else target
+    output, audit = [reference], []
+    for sample in samples:
+        probe = Chem.Mol(target)
+        for i, point in enumerate(sample.cart_coords):
+            probe.GetConformer().SetAtomPosition(i, point)
+        if rmsd_atoms == "heavy" and len(comparison.GetAtoms()) != len(probe.GetAtoms()):
+            probe = Chem.RemoveHs(probe)
+        distance = rdMolAlign.GetBestRMS(probe, comparison, maxMatches=_MAX_RMSD_MATCHES, numThreads=1)
+        if distance < rmsd_threshold:
+            audit.append({"sampled_id": sample.properties["conformer_id"], "reason": "reference_equivalent", "rmsd_A": float(distance)})
+            continue
+        # The graph and atom order of every extra are inherited from input.
+        sample.properties.update(conformer_id=len(output), conformer_source="reference_graph_ensemble")
+        sample.properties.pop("reference_geometry", None)
+        output.append(sample)
+    metadata.update(method="reference_plus_ETKDGv3", status="sampled", kept_count=len(output),
+        reason="exact reference retained; finite graph-mapped ETKDG ensemble sampled and compared with reference",
+        force_field=sampled.get("force_field"),
+        optimization_summary=dict(Counter(m.properties.get("optimization_status", "unknown") for m in output)),
+        generated_count=sampled["generated_count"], reference_geometry_preserved=True,
+        energies_kcal_mol=[m.properties.get("energy_kcal_mol") for m in output],
+        ensemble_sampling=sampled, reference_equivalence_rejections=audit,
+        conformers=[{"conformer_id": m.properties["conformer_id"], "optimization_status": m.properties.get("optimization_status"),
+                     "energy_kcal_mol": m.properties.get("energy_kcal_mol"), "kept": True} for m in output],
+        coverage_scope="finite_ETKDG_samples;reference_first;not_exhaustive_internal_space")
+    return output, metadata
+
+
 def build_conformers(
     molecule: Molecule,
     smiles: str | None,
@@ -210,6 +252,7 @@ def build_conformers(
     rmsd_atoms: str = "all",
     preserve_reference: bool = True,
     prune_energy: bool = False,
+    reference_policy: str = "legacy",
 ) -> tuple[list[Molecule], dict]:
     """Generate, optionally optimize, and deduplicate molecular conformers.
 
@@ -230,6 +273,10 @@ def build_conformers(
     """
     if not isinstance(count, int) or isinstance(count, bool) or count < 1:
         raise ValueError("count must be a positive integer")
+    if not isinstance(reference_policy, str) or reference_policy not in {"legacy", "reference_only", "reference_ensemble", "resample"}:
+        raise ValueError("unknown conformer reference policy")
+    if reference_policy != "legacy":
+        preserve_reference = reference_policy != "resample"
     if not isinstance(seed, int) or not 0 <= seed <= 2147483647:
         raise ValueError("seed must be an integer from 0 to 2147483647")
     if not math.isfinite(rmsd_threshold) or rmsd_threshold < 0:
@@ -245,6 +292,8 @@ def build_conformers(
 
     metadata = {
         "input_atom_count": len(molecule),
+        "reference_policy": reference_policy,
+        "reference_policy_version": "reference-ensemble-1" if reference_policy != "legacy" else "legacy-reference-policy",
         "requested_count": count,
         "input_count": 1,
         "generated_count": 0,
@@ -317,7 +366,7 @@ def build_conformers(
          "order": bond.GetBondTypeAsDouble()}
         for bond in graph.GetBonds()
     ]
-    if preserve_reference and (not smiles or reference_marker):
+    if preserve_reference and (not smiles or reference_marker or reference_policy in {"reference_only", "reference_ensemble"}):
         if [atom.GetSymbol() for atom in graph.GetAtoms()] != [site.specie.symbol for site in molecule]:
             raise ValueError("reference coordinates and molecular graph require an explicit consistent atom mapping")
         reference = _copy_with_properties(
@@ -335,6 +384,9 @@ def build_conformers(
         metadata["optimization_summary"] = {"reference_preserved": 1}
         metadata["conformers"][0]["optimization_status"] = "reference_preserved"
         output[0].properties["optimization_status"] = "reference_preserved"
+        if reference_policy == "reference_ensemble":
+            return _reference_ensemble(output[0], metadata, count, seed=seed, optimize=optimize,
+                rmsd_threshold=rmsd_threshold, energy_window=energy_window, rmsd_atoms=rmsd_atoms, prune_energy=prune_energy)
         return output, metadata
     if graph.GetNumAtoms() == 1:
         metadata["method"] = "input_geometry"

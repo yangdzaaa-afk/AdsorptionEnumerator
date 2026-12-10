@@ -157,15 +157,25 @@ def _restore_camera(camera, state):
     camera.SetViewAngle(float(state["view_angle"]))
 
 
-def _bounded_size(value, interacting=False):
+def remote_preview():
+    """Keep X11-forwarded previews within the existing remote display budget."""
+    profile = os.environ.get("ADSORPTION_VIEWER_PROFILE")
+    if profile in {"local", "remote"}:
+        return profile == "remote"
+    display = os.environ.get("DISPLAY", "")
+    return sys.platform.startswith("linux") and display.startswith(("localhost:", "127.0.0.1:", "[::1]:"))
+
+
+def _bounded_size(value, interacting=False, *, remote=None):
     width, height = value or (800, 600)
     width, height = max(240, int(width)), max(180, int(height))
-    maximum = (650, 488) if interacting else (1600, 1200)
+    remote = remote_preview() if remote is None else remote
+    maximum = ((400, 300) if interacting else (720, 540)) if remote else ((650, 488) if interacting else (1600, 1200))
     scale = min(1.0, maximum[0] / width, maximum[1] / height)
     return max(1, round(width * scale)), max(1, round(height * scale))
 
 
-def _apply_camera_command(drawing, request):
+def _apply_camera_command(drawing, request, viewport_size=None):
     import numpy as np
 
     camera = drawing.renderer.GetActiveCamera()
@@ -181,7 +191,7 @@ def _apply_camera_command(drawing, request):
         right = np.cross(direction, up)
         right /= np.linalg.norm(right)
         up = np.cross(right, direction)
-        height = max(1, drawing.window.GetSize()[1])
+        height = max(1, (viewport_size or drawing.window.GetSize())[1])
         if camera.GetParallelProjection():
             units = 2 * camera.GetParallelScale() / height
         else:
@@ -218,8 +228,8 @@ def _run(output_dir):
     active_revision = -1
     camera_key = None
     camera_cache = {}
-    display = {"show_labels": True, "all_substrate": False,
-               "show_contacts": False, "show_cell": False}
+    display = {"show_labels": False, "all_substrate": True,
+               "show_contacts": False, "show_cell": True}
     highlight_actors = []
     selection_actors = []
     active_selection = []
@@ -228,6 +238,7 @@ def _run(output_dir):
     active_atom = None
     render_size = (800, 600)
     interacting = False
+    remote_mode = remote_preview()
     frame_number = 0
     last_render = 0.0
 
@@ -356,12 +367,12 @@ def _run(output_dir):
         nonlocal frame_number, last_render
         if drawing is None:
             return
-        # Avoid an unbounded event loop; incoming pointer motion is coalesced
-        # by the reader and parent, and frames remain capped at ~28 fps.
-        delay = 1 / 28 - (time.monotonic() - last_render)
+        # A Tk PhotoImage crosses X11 as pixels; cap remote traffic as well as
+        # GPU work. Pointer deltas are coalesced without losing camera motion.
+        delay = 1 / (8 if remote_mode else 28) - (time.monotonic() - last_render)
         if delay > 0:
             time.sleep(delay)
-        width, height = _bounded_size(render_size, interacting)
+        width, height = _bounded_size(render_size, interacting, remote=remote_mode)
         drawing.window.SetSize(width, height)
         drawing.set_interaction_quality(interacting)
         drawing.renderer.ResetCameraClippingRange()
@@ -420,6 +431,7 @@ def _run(output_dir):
             request_id = request.get("request_id")
             revision = int(request.get("revision", active_revision))
             if operation == "load":
+                remote_mode = bool(request.get("remote_preview", remote_preview()))
                 active_revision = revision
                 scene = build_scene(Path(request["path"]),
                                     Path(request["metadata_path"])
@@ -436,7 +448,7 @@ def _run(output_dir):
                 else:
                     window = vtkRenderWindow()
                     window.SetOffScreenRendering(True)
-                render_size = _bounded_size(request.get("size"))
+                render_size = _bounded_size(request.get("size"), remote=remote_mode)
                 window.SetSize(*render_size)
                 drawing = MolecularRenderer(scene, window)
                 highlight_actors = []
@@ -478,7 +490,7 @@ def _run(output_dir):
             elif operation == "size":
                 # Keep the requested settled resolution; interaction applies
                 # only a temporary pixel cap during render().
-                render_size = _bounded_size(request.get("size"))
+                render_size = _bounded_size(request.get("size"), remote=remote_mode)
                 if drawing is not None and revision == active_revision:
                     render(revision, request_id)
             elif operation == "quality":
@@ -487,7 +499,7 @@ def _run(output_dir):
                     render(revision, request_id)
             elif operation in {"rotate", "pan", "zoom"}:
                 if drawing is not None and revision == active_revision:
-                    _apply_camera_command(drawing, request)
+                    _apply_camera_command(drawing, request, render_size)
                     if "interacting" in request:
                         interacting = bool(request["interacting"])
                     render(revision, request_id)

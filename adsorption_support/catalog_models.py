@@ -14,6 +14,7 @@ import json
 import os
 from pathlib import Path, PurePosixPath, PureWindowsPath
 import re
+import stat
 import sys
 
 from .model_artifacts import file_digest, tree_digest
@@ -23,6 +24,28 @@ SCHEMA_VERSION = "shared-model-catalog-1"
 WEIGHTS_DIGEST_ALGORITHM = "catalog-manifest-tree-sha256-1"
 PACKAGES = {"sevennet": "sevenn", "mattersim": "mattersim", "mace": "mace-torch",
             "matgl": "matgl", "aimnet2": "aimnet", "orb": "orb-models", "upet": "upet"}
+
+
+class CatalogWeightError(ValueError):
+    """Metadata is readable; weight presence and verification remain separate."""
+
+    def __init__(self, message, state, *, file_present=True):
+        super().__init__(message)
+        self.validation_state = state
+        self.file_present = False if state == "weights_missing" else file_present
+        self.metadata_verifiable = True
+
+
+def _weight_present(path, *, directory=False):
+    try:
+        mode = path.stat().st_mode
+    except (FileNotFoundError, NotADirectoryError):
+        return False
+    except OSError as error:
+        raise CatalogWeightError("无法确认权重路径的文件状态。", "weights_unverifiable", file_present=None) from error
+    if not (stat.S_ISDIR(mode) if directory else stat.S_ISREG(mode)):
+        raise CatalogWeightError("权重路径的文件/目录类型与清单不符。", "weights_integrity_failed")
+    return True
 
 
 class _ImportPath(str):
@@ -264,18 +287,23 @@ class CatalogSnapshot:
         _check_pin(expected_adapter_sha256, self.adapter_hash, "公共适配器散列")
         _check_pin(expected_runtime_sha256, self._wrappers[wrapper], "运行库包装散列")
         _check_pin(expected_sha256, weights_hash, "权重清单内容散列")
-        missing = [row["path"] for row in manifest if not _inside(platform, row["path"]).is_file()]
-        present = (weights.is_dir() if directory else weights.is_file()) and not missing
+        missing = [row["path"] for row in manifest if not _weight_present(_inside(platform, row["path"]))]
+        present = _weight_present(weights, directory=directory) and not missing
         if verify_weights:
             if not present:
-                raise ValueError("公共模型本地权重缺失或文件清单不完整。")
+                raise CatalogWeightError("公共模型本地权重缺失或文件清单不完整。", "weights_missing")
             for row in manifest:
                 actual = _inside(platform, row["path"])
-                before = self._signature(actual)
-                if actual.stat().st_size != row["bytes"]:
-                    raise ValueError(f"公共模型文件大小与清单不一致：{row['path']}")
-                if file_digest(actual) != row["sha256"] or self._signature(actual) != before:
-                    raise ValueError(f"公共模型文件散列与清单不一致：{row['path']}")
+                try:
+                    before = self._signature(actual)
+                    if actual.stat().st_size != row["bytes"]:
+                        raise CatalogWeightError(f"公共模型文件大小与清单不一致：{row['path']}", "weights_integrity_failed")
+                    if file_digest(actual) != row["sha256"] or self._signature(actual) != before:
+                        raise CatalogWeightError(f"公共模型文件散列与清单不一致：{row['path']}", "weights_integrity_failed")
+                except FileNotFoundError as error:
+                    raise CatalogWeightError(f"核验时权重文件消失：{row['path']}", "weights_missing") from error
+                except OSError as error:
+                    raise CatalogWeightError(f"权重文件存在但无法读取核验：{row['path']}", "weights_unverifiable") from error
             self._weight_verifications += 1
         self._guard()
         return {"entry": deepcopy(entry), "catalog_root": str(root), "platform_root": str(platform),
@@ -286,6 +314,8 @@ class CatalogSnapshot:
                 "declared_weights_sha256": entry["weights_sha256"],
                 "weights_digest_algorithm": WEIGHTS_DIGEST_ALGORITHM, "manifest": manifest,
                 "file_present": bool(present), "missing_files": missing,
+                "validation_state": "weights_missing" if not present else "verified" if verify_weights else "present_unverified",
+                "metadata_verifiable": True,
                 "weights_verified": verify_weights, "package_verified": False,
                 "load_verified_this_run": False, "applicability_verified": False,
                 "catalog_status": entry["status"], "qualified": False}

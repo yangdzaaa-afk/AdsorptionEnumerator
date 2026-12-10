@@ -71,7 +71,15 @@ class AdaptiveSampler:
     earns at most one novel credit. No repair variant gets another budget.
     """
 
-    def __init__(self, streams, total_budget, per_stratum_cap, seed=61453):
+    def __init__(self, streams, total_budget, per_stratum_cap, seed=61453, *, novelty_policy="retention", chemical_exploration_limit=None):
+        if not isinstance(novelty_policy, str) or novelty_policy not in {"retention", "structural"}:
+            raise ValueError("novelty_policy 必须为 retention 或 structural。")
+        self.novelty_policy = novelty_policy
+        self._chemical_limit = (_integer(chemical_exploration_limit, "化学探索起点上限", minimum=0)
+                                if chemical_exploration_limit is not None else None)
+        self._chemical_streams = set()
+        self._chemical_draws = 0
+        self._chemical_closed = False
         self.total_budget = _integer(total_budget, "总起点预算")
         self.per_stratum_cap = _integer(per_stratum_cap, "单分层上限")
         self.seed = _integer(seed, "随机种子", minimum=0)
@@ -94,6 +102,8 @@ class AdaptiveSampler:
             if not math.isfinite(weight) or weight <= 0:
                 raise ValueError("分层优先级权重必须为有限正数。")
             hierarchy = _hierarchy(stream)
+            if stream.get("mode", {}).get("chemical_exploration"):
+                self._chemical_streams.add(len(self._rows))
             path = tuple(_canonical(value) for value in hierarchy.values())
             self._rows.append({"key": json.loads(key), "weight": weight,
                                "stable_id": hashlib.sha256(key.encode("utf-8")).hexdigest(),
@@ -109,6 +119,7 @@ class AdaptiveSampler:
         self._bootstrap_remaining = self._initial_count
         self._sampled = [0] * self._count
         self._novel = [0] * self._count
+        self._credits = [0.] * self._count
         self._duplicate = [0] * self._count
         self._exhausted = [False] * self._count
         self._revision = [0] * self._count
@@ -120,6 +131,7 @@ class AdaptiveSampler:
         self._draws = self._novel_total = self._duplicate_total = self._visited = self._exhausted_count = 0
         self._cycle_turn = self._heap_compactions = self._stale_pops = 0
         self._pending = self._pending_cycle = self._last_selection = None
+        self._cancelled = False
         self._heap_limit = max(32, 4 * self._count)
         self._heaps = {}
         self._build_heaps()
@@ -156,7 +168,7 @@ class AdaptiveSampler:
 
     def _entry(self, index, phase):
         if phase == "yield":
-            score = self._rows[index]["weight"] * (self._novel[index] / max(1, self._sampled[index]))
+            score = self._rows[index]["weight"] * (self._credits[index] / max(1, self._sampled[index]))
             priority = -score
         else:
             priority = self._sampled[index]
@@ -189,6 +201,8 @@ class AdaptiveSampler:
         return None
 
     def _stop_reason(self):
+        if self._cancelled:
+            return "cancelled"
         if self._draws >= self.total_budget:
             return "budget"
         if not self._active:
@@ -210,6 +224,9 @@ class AdaptiveSampler:
     def next_stream(self):
         if self._pending is not None:
             raise RuntimeError("上一预定起点尚未反馈或确认枯竭。")
+        if not self._chemical_closed and self._chemical_limit is not None and self._chemical_draws >= self._chemical_limit:
+            self._active.difference_update(self._chemical_streams)
+            self._chemical_closed = True
         if self._stop_reason() is not None:
             return None
         index, phase, cycle_slot = None, "coverage", None
@@ -243,18 +260,24 @@ class AdaptiveSampler:
             raise ValueError("该分层不是当前预定的待确认起点。")
         return int(index), self._pending[1]
 
-    def feedback(self, index, *, accepted=False, duplicate=False):
+    def feedback(self, index, *, accepted=False, duplicate=False, novelty_credit=None):
         index, phase = self._check_pending(index)
         if not isinstance(accepted, bool) or not isinstance(duplicate, bool):
             raise ValueError("每个原始起点的汇总反馈必须为布尔值。")
+        credit = float(accepted) if self.novelty_policy == "retention" else novelty_credit
+        if (isinstance(credit, bool) or not isinstance(credit, Real) or not math.isfinite(credit)
+                or not 0 <= credit <= 1 or (not accepted and credit != 0)):
+            raise ValueError("新颖性反馈需要 0–1 有限数；未保留的起点不得获得奖励。")
         cycle_slot = self._pending_cycle
         self._pending = None
         self._pending_cycle = None
         self._visited += self._sampled[index] == 0
         self._sampled[index] += 1
         self._novel[index] += accepted
+        self._credits[index] += credit
         self._duplicate[index] += duplicate
         self._draws += 1
+        self._chemical_draws += index in self._chemical_streams
         self._novel_total += accepted
         self._duplicate_total += duplicate
         self._phase_counts[index][phase] += 1
@@ -283,8 +306,17 @@ class AdaptiveSampler:
         self._revision[index] += 1
         self._compact_if_needed()
 
+    def cancel(self):
+        """Discard an unspent reservation when the caller ends this run."""
+        self._pending = self._pending_cycle = None
+        self._cancelled = True
+
     def summary(self):
-        return {"policy": VERSION, "seed": self.seed, "total_budget": self.total_budget,
+        return {"policy": VERSION, "novelty_policy": self.novelty_policy,
+                "chemical_exploration": {"limit": self._chemical_limit, "sampled": self._chemical_draws,
+                    "stream_count": len(self._chemical_streams), "shares_raw_budget": True},
+                "structural_credit": sum(self._credits) if self.novelty_policy == "structural" else None,
+                "seed": self.seed, "total_budget": self.total_budget,
                 "per_stratum_cap": self.per_stratum_cap, "stream_count": self._count,
                 "sampled": self._draws, "novel": self._novel_total, "duplicate": self._duplicate_total,
                 "visited_streams": self._visited, "unvisited_streams": self._count - self._visited,
@@ -297,7 +329,8 @@ class AdaptiveSampler:
                 "stop_reason": self._stop_reason(), "heap_entries": {phase: len(heap) for phase, heap in self._heaps.items()},
                 "heap_entry_limit": self._heap_limit, "heap_compactions": self._heap_compactions,
                 "stale_heap_pops": self._stale_pops, "energy_signal_used": False, "search_converged": False,
-                "confidence_estimated": False, "novelty_signal": "raw_pose_with_any_new_geometrically_retained_variant",
+                "confidence_estimated": False, "novelty_signal": ("maximum_structural_credit_over_retained_variants"
+                    if self.novelty_policy == "structural" else "raw_pose_with_any_new_geometrically_retained_variant"),
                 "duplicate_signal": "raw_pose_with_any_strict_duplicate_variant;may_overlap_novel",
                 "hierarchy": ["kind", "interaction", "contact_pattern", "approach", "environment", "conformer", "scale", "anchors", "face"],
                 "extension": "interleave_unvisited_coverage_weighted_geometric_yield_and_least_sampled_exploration",
@@ -308,6 +341,7 @@ class AdaptiveSampler:
         return [{**deepcopy(row), "index": index, "initial_quota": self._initial_allocations[index],
                  "allocation": self._sampled[index], "cap": self.per_stratum_cap,
                  "sampled": self._sampled[index], "novel": self._novel[index], "duplicate": self._duplicate[index],
+                 "feedback_credit": self._credits[index],
                  "exhausted": self._exhausted[index], "visit": self._sampled[index] > 0,
                  "visited": self._sampled[index] > 0, "phase_counts": dict(self._phase_counts[index]),
                  "geometric_novel_yield": self._novel[index] / self._sampled[index] if self._sampled[index] else None}
