@@ -88,6 +88,8 @@ def test_manual_candidate_retains_parent_catalog_and_exact_periodic_atoms():
     assert len(edited["sites"]) == len(payload["sites"]) + 1
     manual = next(s for s in edited["sites"] if s["sources"] == ["manual"])
     assert manual["surface_atoms"][0]["index"] == 8
+    assert 8 in manual["exposed_surface_indices"]
+    assert manual["direction_evidence"][0]["observations"][0]["sources"] == ["manual"]
     atom = manual["surface_atoms"][0]
     np.testing.assert_allclose(atom["coordinate"], slab[8].coords + np.array(atom["image"]) @ slab.lattice.matrix)
     assert edited["diagnostics"]["manual_edits"][0]["parent_catalog_sha256"] == payload["content_sha256"]

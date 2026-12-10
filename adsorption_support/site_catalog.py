@@ -110,7 +110,7 @@ def build_catalog(slab, parameters, *, cancel_event=None):
     start = time.monotonic()
     kwargs = dict(parameters)
     selected = kwargs.pop("site_types")
-    sites, diagnostics = enumerate_joint_sites(slab, selected, **kwargs, cancel_event=cancel_event, allow_partial=True)
+    sites, diagnostics = enumerate_joint_sites(slab, selected, **kwargs, cancel_event=cancel_event)
     if not sites:
         raise ValueError("所选表面和算法未生成位点；请检查基底、吸附侧与算法设置。")
     for site in sites:
@@ -138,7 +138,7 @@ def build_catalog(slab, parameters, *, cancel_event=None):
 
 
 def add_manual_site(payload, atom_images, *, displacement=(0., 0., 0.), normal=None):
-    from .site_backends import _Context
+    from .site_backends import _Context, _prepare_evidence
     slab = Structure.from_dict(payload["structure"])
     sites = validate_catalog(payload, slab)
     if not 1 <= len(atom_images) <= 8:
@@ -170,7 +170,11 @@ def add_manual_site(payload, atom_images, *, displacement=(0., 0., 0.), normal=N
         raise ValueError("手动位点类型未包含在当前库中，请启用对应类型后重新分析。")
     site.update(site_id=_site_id(site), environment_group="env-" + digest(site["budget_features"])[:12],
                 validation_status="manual_endpoint_and_direction_checked",
-                accessibility="user_proposed;probe_connectivity_unmeasured")
+                accessibility="user_proposed;probe_connectivity_unmeasured",
+                exposed_surface_indices=sorted({a["index"] for a in endpoints}
+                    | {i for s in sites if s["side"] == side for i in s.get("exposed_surface_indices", [])}),
+                exposure_basis="user_selected_endpoints_and_existing_surface_pool")
+    _prepare_evidence(site)
     if any(s["site_id"] == site["site_id"] for s in sites):
         raise ValueError("此候选位点已在库中，无需重复添加。")
     site["site_index"] = max((s["site_index"] for s in sites if s["site_type"] == site["site_type"]), default=0) + 1

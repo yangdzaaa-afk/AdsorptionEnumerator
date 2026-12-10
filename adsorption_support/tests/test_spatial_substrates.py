@@ -31,7 +31,8 @@ def test_native_particle_exposes_sides_bottom_and_edges_without_buried_center():
     assert np.min(normals[:, 2]) < -.9 and np.max(normals[:, 2]) > .9
     assert info["backends"]["catkit"]["top"]["status"] == "unsupported"
     assert all(a["image"] == [0, 0, 0] for s in sites for a in s["surface_atoms"])
-    assert all(s["accessibility"]["path"] == "continuous_outward_ray" for s in sites)
+    assert all(e["accessibility"]["path"] == "continuous_outward_ray" for s in sites
+               for d in s["direction_evidence"] for e in d["observations"])
 
 
 def test_particle_catalog_and_generation_share_exact_sites_and_nonperiodic_boundaries(tmp_path):
@@ -67,7 +68,7 @@ def test_real_optional_particle_backends_preserve_atomic_identity(backend):
     if not (root/backend).is_dir() and importlib.util.find_spec(backend) is None:
         pytest.skip("optional site package is absent")
     slab = particle()
-    sites, info = enumerate_joint_sites(slab, backends=("native", backend), off_symmetry=0, allow_partial=True)
+    sites, info = enumerate_joint_sites(slab, backends=("native", backend), off_symmetry=0)
     result = info["backends"][backend]["top"]
     assert result["status"] == "completed", result
     assert result["proposals"] > 0

@@ -283,7 +283,7 @@ def generate_periodic(poscar, adsorbate, output, *, sampling, site_types, repeat
                 slab, selected, off_symmetry=sampling.off_symmetry, seed=seed,
                 side=sampling.surface_side, cancel_event=cancel_event,
                 backends=site_options.site_backends, catkit_python=site_options.catkit_python,
-                catkit_path=site_options.catkit_path, max_image_extent=site_options.max_image_extent, allow_partial=True)
+                catkit_path=site_options.catkit_path, max_image_extent=site_options.max_image_extent)
     except InterruptedError:
         return _cancelled_preparation(output, source, sampling)
     if not sites:
@@ -312,6 +312,10 @@ def generate_periodic(poscar, adsorbate, output, *, sampling, site_types, repeat
         sampling._orientation_reduction_work = {"version": "strict-target-stabilizer-1", "proposed": 0, "omitted": 0,
             "scope": "single_anchor;strict_substrate_and_contact_stabilizer;graph_automorphisms;1e-7_A",
             "approximate_symmetry_deletes_poses": False}
+        sampling._prefit_registry = {"archives": {}, "count": 0, "work": {"version": "strict-multidentate-prefit-1",
+            "proposed": 0, "omitted": 0, "archive_limit_retained": 0,
+            "scope": "pair_triple_full_rigid_pose_and_contact_contract;before_joint_torsions;after_rigid_target_solve",
+            "max_entries": 512, "max_contracts": 64, "approximate_symmetry_deletes_poses": False}}
     if sampling.selected_site_ids:
         from .site_constraints import restrict_sites
         complete_count = len(sites)
@@ -582,6 +586,8 @@ def generate_periodic(poscar, adsorbate, output, *, sampling, site_types, repeat
                     "expected_contacts": contacts,
                     "surface_atoms": list(contact_atoms.values()),
                     "reference_site_atoms": site["surface_atoms"],
+                    "reference_site_id": site.get("site_id"),
+                    "reference_direction_index": site.get("reference_direction_index"),
                     "reference_position": site["coordinate"],
                     "actual_anchor_positions": [np.asarray(coords)[i] for i in anchors],
                     "approach_direction": variant["normal"],
@@ -786,6 +792,7 @@ def generate_periodic(poscar, adsorbate, output, *, sampling, site_types, repeat
         "molecular_input_provenance": molecule.properties.get("molecular_cif"),
         "sampling": asdict(sampling), "conformers": conformer_info, "stats": stats,
         "orientation_reduction": getattr(sampling, "_orientation_reduction_work", None),
+        "multidentate_prefit_reduction": getattr(sampling, "_prefit_registry", {}).get("work"),
         "surface_normal": normal.tolist(), "repeat": repeat, "site_types": selected,
         "input_slab_atom_count": input_slab_atom_count,
         "input_surface_index_by_slab_index": expanded_input_indices,

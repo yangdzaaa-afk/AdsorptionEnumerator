@@ -11,6 +11,40 @@ from .provenance import file_identity
 
 
 SUITE_VERSION = "independent-search-suite12-1"
+
+
+def site_candidate_audit(sites, records):
+    """Join actual candidate outcomes to reference sites; source counts overlap."""
+    from collections import Counter
+    from .site_backends import site_quality
+    from .site_identity import topology_key
+    by_site = {}
+    for row in records:
+        by_site.setdefault(row.get("reference_site_id"), []).append(row)
+    sources = sorted({source for site in sites for source in site["sources"]})
+    result = {}
+    for source in sources:
+        pool = [s for s in sites if source in s["sources"]]
+        exclusive = [s for s in pool if s["sources"] == [source]]
+        def summary(values):
+            poses = [r for s in values for r in by_site.get(s["site_id"], [])]
+            return {"sites": len(values), "visited_sites": sum(s["site_id"] in by_site for s in values),
+                "common_probe_contact_sites": sum(site_quality(s)["common_probe_contact_directions"] > 0 for s in values),
+                "finite_range_only_sites": sum(site_quality(s)["finite_range_accessible_directions"] > 0
+                    and site_quality(s)["verified_accessible_directions"] == 0 for s in values),
+                "candidate_attempts_including_repairs": len(poses),
+                "geometry_valid_attempts": sum(bool(r.get("geometry_valid")) for r in poses),
+                "target_preserved_valid_attempts": sum(bool(r.get("geometry_valid"))
+                    and r.get("contact_status") == "contact_preserved" for r in poses),
+                "independent_outputs": sum(bool(r.get("file")) for r in poses)}
+        result[source] = {"all_contributions": summary(pool), "exclusive_contributions": summary(exclusive)}
+    topologies = Counter(repr(topology_key(s)) for s in sites)
+    return {"version": "reference-site-candidate-quality-1", "sites": len(sites),
+        "strict_equivalence_groups": len({s.get("exact_equivalence_id", s["site_id"]) for s in sites}),
+        "same_topology_position_variants": sum(count-1 for count in topologies.values()),
+        "by_source": result, "scope": "reference_site_attribution;source_counts_overlap;unvisited_are_unmeasured;no_DFT"}
+
+
 CASES = (
     ("Cu111-water", "fcc111", "Cu", "O", "development", {}),
     ("Cu100-carbon-monoxide", "fcc100", "Cu", "[C-]#[O+]", "holdout", {}),

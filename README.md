@@ -160,3 +160,5 @@ start_windows.bat            Windows 启动入口
 本仓库只维护当前版本。当前计算规范为 `unified-science-4.0`，输出 schema `adsorption-enumerator-3.2`、化学规则与来源标识显式记录，不实现旧版本迁移；后续修改通过 Git 历史追踪。
 
 可选三维探针、ACAT/AutoAdsorbate 来源及 `--geometry-mode particle` 独立颗粒模式已经接入同一构型引擎。桌面“表面模式”选择“独立颗粒（三维非周期）”；位点面板可选择额外来源。使用、依赖安装和实际验收范围见[统一规范增量报告](docs/SCIENCE4_INCREMENTAL_REVIEW.zh-CN.md)。
+
+各位点/接近方向的来源证据、共同接触、有限可达性和逐位点实测见[联合位点质量报告](docs/SITE_QUALITY_REVIEW.zh-CN.md)。GUI 详情会区分这些证据等级；完整位点池和自动化 CLI 共用同一引擎。

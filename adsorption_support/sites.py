@@ -256,6 +256,67 @@ def _hollow_kind(count):
     return {3: "threefold", 4: "fourfold", 6: "sixfold"}.get(count, f"{count}fold")
 
 
+def _common_probe_center(positions, radii, direction):
+    """Exact equal-shell intersection; a free ray alone is not multi-contact."""
+    positions, direction = np.asarray(positions), np.asarray(direction)
+    if len(positions) == 1:
+        return positions[0]+radii[0]*direction, direction
+    differences = positions[1:]-positions[0]
+    if np.linalg.matrix_rank(differences, tol=1e-8) != len(positions)-1:
+        return None
+    rhs = radii[0]**2-radii[1:]**2+np.sum(differences**2, axis=1)
+    offset = np.linalg.lstsq(2*differences, rhs, rcond=None)[0]
+    height2 = radii[0]**2-np.dot(offset, offset)
+    if height2 < -1e-8:
+        return None
+    _, _, basis = np.linalg.svd(differences, full_matrices=True)
+    nullspace = basis[len(positions)-1:]
+    approach = (direction @ nullspace.T) @ nullspace
+    if np.linalg.norm(approach) < 1e-8:
+        return None
+    approach = _unit(approach)
+    return positions[0]+offset+np.sqrt(max(0., height2))*approach, approach
+
+
+def _probe_path(context, start, direction, radii, probe, *, query_budget=20000):
+    """Verify a whole finite-particle ray or an exact periodic vacuum-exit segment.
+
+    Near-horizontal paths that exceed the neighbor-work budget stay finite-range
+    observations. Missing periodic images can never certify global accessibility.
+    """
+    vectors = context.cloud-start
+    closest = vectors-np.maximum(0., vectors @ direction)[:, None]*direction
+    if np.min(np.linalg.norm(closest, axis=1)-(radii+probe)) < -.03:
+        return None
+    evidence = {"method": "straight_rolling_probe-2", "probe_radius_A": probe,
+                "clearance_tolerance_A": .03, "complete_pore_connectivity": False,
+                "neighbor_query_budget": query_budget, "path": "continuous_outward_ray"}
+    if context.particle:
+        return {**evidence, "status": "verified_accessible", "obstacle_scope": "all_finite_atoms",
+                "periodic_image_extent": 0}
+    normal = context.normal if direction @ context.normal >= 0 else -context.normal
+    projection = float(direction @ normal)
+    envelope = float(np.max(context.cloud @ normal+radii+probe))
+    distance = max(0., envelope-float(start @ normal))/projection if projection > 1e-8 else np.inf
+    radius = distance/2+float(radii.max())+probe
+    extents = np.ceil(2*radius*np.linalg.norm(np.linalg.inv(context.cell), axis=0))+3 if np.isfinite(radius) else None
+    estimate = np.prod(extents[context.pbc])*len(context.slab) if extents is not None else np.inf
+    if estimate > query_budget:
+        return {**evidence, "status": "finite_range_accessible", "obstacle_scope": "finite_periodic_cloud",
+                "periodic_image_extent": 2, "global_verification": "neighbor_work_budget_or_no_planar_exit"}
+    from .geometry import GeometryLattice, _radii
+    lattice = GeometryLattice(context.cell, pbc=context.pbc)
+    fractions, _, indices, _ = lattice.get_points_in_sphere(
+        context.original.frac_coords, start+distance/2*direction, radius, zip_results=False)
+    vectors = fractions @ context.cell-start
+    closest = vectors-np.clip(vectors @ direction, 0., distance)[:, None]*direction
+    atom_radii = _radii([s.specie.symbol for s in context.original])
+    if np.min(np.linalg.norm(closest, axis=1)-(atom_radii[indices]+probe), initial=np.inf) < -.03:
+        return None
+    return {**evidence, "status": "verified_accessible", "obstacle_scope": "all_images_intersecting_vacuum_exit_segment",
+            "vacuum_exit_distance_A": distance, "neighbor_images_checked": len(indices)}
+
+
 def enumerate_spatial_sites(slab, site_types=("ontop", "bridge", "hollow"), *, side="top", cancel_event=None):
     """Finite local 3D patches with an explicit straight rolling-probe path.
 
@@ -299,6 +360,8 @@ def enumerate_spatial_sites(slab, site_types=("ontop", "bridge", "hollow"), *, s
             continue
         ids = list(patch)
         positions = cloud[ids]
+        if len(ids) == 3 and np.linalg.matrix_rank(positions-positions.mean(axis=0), tol=1e-8) < 2:
+            continue
         if any(np.linalg.norm(cloud[i]-cloud[j]) > 1.45 * (radii[i]+radii[j]) for i, j in combinations(ids, 2)):
             continue
         center = positions.mean(axis=0)
@@ -310,7 +373,7 @@ def enumerate_spatial_sites(slab, site_types=("ontop", "bridge", "hollow"), *, s
         if len(patch) == 3:
             normal = np.cross(positions[1]-positions[0], positions[2]-positions[0])
             directions.extend((normal, -normal))
-        unique = []
+        unique, evidence, partial = [], [], []
         for direction in directions:
             if np.linalg.norm(direction) < 1e-8:
                 continue
@@ -330,25 +393,58 @@ def enumerate_spatial_sites(slab, site_types=("ontop", "bridge", "hollow"), *, s
                 continue
             height = float(np.max(along+np.sqrt(shell2)))
             start = center+height*direction
-            vectors = cloud-start
-            # Continuous ray clearance: its closest point is at max(0, projection).
-            projection = np.maximum(0., vectors @ direction)
-            clearance = np.linalg.norm(vectors-projection[:, None]*direction, axis=1)-(radii+probe)
-            if np.min(clearance) < -.03:
+            partial_start = start.copy()
+            path = _probe_path(context, start, direction, radii, probe)
+            joint = _common_probe_center(positions, radii[ids]+probe, direction)
+            if joint is not None:
+                start, approach = joint
+                wrong_side = not context.particle and ((side == "top" and approach @ context.normal < -1e-8)
+                    or (side == "bottom" and approach @ context.normal > 1e-8))
+                joint_path = None if wrong_side else _probe_path(context, start, approach, radii, probe)
+            else:
+                joint_path = None
+            if joint_path is None:
+                if path is None:
+                    continue
+                gaps = np.linalg.norm(partial_start-positions, axis=1)-(radii[ids]+probe)
+                partial.append((direction, path, {"topology": "valid_local_patch", "common_contact": "not_verified",
+                    "reason": "no_shared_probe_sphere" if joint is None else "shared_probe_path_blocked_or_wrong_side",
+                    "basis": "one_sphere_must_touch_all_targets;probe_is_not_adsorbate", "endpoint_gaps_A": gaps.tolist()}))
                 continue
-            unique.append(direction)
+            if any(np.dot(approach, prior) > .999 for prior in unique):
+                continue
+            residual = np.abs(np.linalg.norm(start-positions, axis=1)-(radii[ids]+probe))
+            unique.append(approach)
+            evidence.append({"sources": ["spatial"], "normal": approach.tolist(), "label": "spatial_probe",
+                "accessibility": joint_path, "quality": {"topology": "valid_local_patch", "common_contact": "verified_for_probe",
+                    "contact_residual_max_A": float(residual.max()), "probe_center_A": start.tolist(),
+                    "basis": "exact_shared_sphere;not_adsorbate_or_energy_validation"}, "flags": []})
+        if not unique and partial:
+            # Retain explicitly unverified proposals for adsorbate-specific
+            # exploration, without promoting shielded endpoints to exposed atoms.
+            for direction, path, quality in partial:
+                if any(np.dot(direction, prior) > .999 for prior in unique):
+                    continue
+                unique.append(direction)
+                evidence.append({"sources": ["spatial"], "normal": direction.tolist(), "label": "spatial_probe_partial",
+                    "accessibility": path, "quality": quality, "flags": ["multi_endpoint_contact_unverified"]})
         if not unique:
             continue
         face = "bottom" if not context.particle and np.mean(unique, axis=0) @ context.normal < 0 else "top"
         record = context.record(center, [atoms[i] for i in ids], face, "spatial", direction=unique[0])
-        record.update(normals=unique, normal_labels=["spatial_probe"]*len(unique),
-            accessibility={"method": "straight_rolling_probe-1", "probe_radius_A": probe,
-                           "path": "continuous_outward_ray", "complete_pore_connectivity": False,
-                           "obstacle_scope": "all_finite_atoms" if context.particle else "finite_periodic_cloud",
-                           "periodic_image_extent": 0 if context.particle else 2},
-            coverage="finite_local_3D_patches;not_exhaustive", flags=["spatial_probe_accessible"])
+        for observation in evidence:
+            if "probe_center_A" in observation["quality"]:
+                observation["quality"]["probe_center_A"] = (np.asarray(observation["quality"]["probe_center_A"])
+                    +record["coordinate"]-center).tolist()
+        verified = any(e["quality"]["common_contact"] == "verified_for_probe" for e in evidence)
+        record.update(normals=unique, normal_labels=[e["label"] for e in evidence],
+            direction_evidence=[{"normal": list(n), "observations": [e]} for n, e in zip(unique, evidence, strict=True)],
+            quality={"topology": "valid_local_patch", "common_contact": "verified_for_probe" if verified else "not_verified"},
+            coverage="finite_local_3D_patches;not_exhaustive",
+            flags=sorted(set(record.get("flags", [])+["spatial_probe_accessible"]
+                             +([] if verified else ["multi_endpoint_contact_unverified"]))))
         result.append(record)
-    exposed = sorted({a["index"] for s in result for a in s["surface_atoms"]})
+    exposed = sorted({a["index"] for s in result if s["quality"]["common_contact"] == "verified_for_probe" for a in s["surface_atoms"]})
     for site in result:
         site["exposed_surface_indices"] = exposed
     return merge_sites(slab, result)

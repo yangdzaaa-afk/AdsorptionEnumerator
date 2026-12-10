@@ -238,16 +238,86 @@ def _external(context, side, name, *, cancel_event=None):
                                     direction=np.asarray(raw["normal"]) @ frame.T)
             record["external_site_label"] = raw.get("site_label")
             records.append(record)
+    exposed = sorted({atom["index"] for record in records for atom in record["surface_atoms"]})
+    for record in records:
+        record["exposed_surface_indices"] = exposed
     return records, {key: value for key, value in {**reply, "ambiguous_image_proposals_skipped": ambiguous}.items()
                      if key not in {"sites", "ok"}}
+
+
+def _evidence_key(value):
+    return json.dumps(value, sort_keys=True, separators=(",", ":"),
+                      default=lambda v: v.tolist() if isinstance(v, np.ndarray) else v.item())
+
+
+def _unique_evidence(values):
+    unique = {_evidence_key(value): value for value in values}
+    return [unique[key] for key in sorted(unique)]
+
+
+def _prepare_evidence(site):
+    """Keep actual per-source and per-direction observations, without recursion."""
+    sources = sorted(site.get("sources", ["unspecified"]))
+    if "exposed_surface_indices" not in site:
+        site["exposed_surface_indices"] = sorted({a["index"] for a in site["surface_atoms"]})
+        site["exposure_basis"] = "proposal_endpoints_without_independent_exposure_test"
+    # Native's nonperiodic implementation uses the spatial routine internally.
+    # This is one algorithm contribution, not independent corroboration.
+    if site.get("site_evidence") and any(set(e["sources"])-set(sources) for e in site["site_evidence"]):
+        for evidence in [*site["site_evidence"],
+                         *(e for d in site.get("direction_evidence", []) for e in d["observations"])]:
+            evidence["implementation_sources"] = evidence["sources"]
+            evidence["sources"] = sources
+    if not site.get("site_evidence"):
+        ignored = {"site_evidence", "direction_evidence", "quality_summary", "normals", "normal_labels",
+                   "site_index", "site_id", "evidence_version"}
+        observation = {key: deepcopy(value) for key, value in site.items() if key not in ignored}
+        observation["sources"] = sources
+        site["site_evidence"] = [observation]
+    if "direction_evidence" not in site:
+        site["direction_evidence"] = [{"normal": list(normal), "observations": [{
+            "sources": sources, "normal": list(normal), "label": label,
+            "accessibility": deepcopy(site.get("accessibility")),
+            "quality": deepcopy(site.get("quality")), "flags": sorted(site.get("flags", []))}]}
+            for normal, label in zip(site["normals"], site["normal_labels"], strict=True)]
+    site["evidence_version"] = "site-direction-evidence-1"
+    return site
+
+
+def site_quality(site):
+    directions = site.get("direction_evidence") or [{"normal": n, "observations": []} for n in site.get("normals", [])]
+    common = sum(any((e.get("quality") or {}).get("common_contact") == "verified_for_probe"
+                     for e in d["observations"]) for d in directions)
+    verified = sum(any(isinstance(e.get("accessibility"), dict) and
+                       e["accessibility"].get("status") == "verified_accessible" for e in d["observations"])
+                   for d in directions)
+    finite = sum(any(isinstance(e.get("accessibility"), dict) and
+                     e["accessibility"].get("status") == "finite_range_accessible" for e in d["observations"])
+                 and not any(isinstance(e.get("accessibility"), dict) and
+                             e["accessibility"].get("status") == "verified_accessible" for e in d["observations"])
+                 for d in directions)
+    return {"directions": len(directions), "common_probe_contact_directions": common,
+            "verified_accessible_directions": verified, "finite_range_accessible_directions": finite,
+            "scope": "probe_evidence;adsorbate_matching_and_energy_separate"}
+
+
+def quality_label(site):
+    quality = site_quality(site)
+    return (f"共同探针接触 {quality['common_probe_contact_directions']}/{quality['directions']} 个方向；"
+            f"路径已核验 {quality['verified_accessible_directions']}、有限范围 {quality['finite_range_accessible_directions']}。"
+            f"其余 {quality['directions']-quality['verified_accessible_directions']-quality['finite_range_accessible_directions']} 个方向可达性未知。"
+            "实际吸附物匹配及稳定性另行评价。")
 
 
 def merge_sites(slab, records, tolerance=1e-5):
     """Merge only coincident proposals with identical coherent topology."""
     result, groups = [], defaultdict(list)
     lattice = GeometryLattice(slab.lattice.matrix, pbc=boundary_conditions(slab)["geometry_search_pbc"])
-    for value in records:
-        site = deepcopy(value)
+    priority = {name: i for i, name in enumerate(("native", "spatial", "pymatgen", "voronoi", "catkit", "acat", "autoadsorbate"))}
+    ordered = sorted(records, key=lambda s: (min(priority.get(name, 100) for name in s.get("sources", ["unspecified"])),
+                     repr(topology_key(s)), tuple(s["coordinate"]), _evidence_key(s)))
+    for value in ordered:
+        site = _prepare_evidence(deepcopy(value))
         key = topology_key(site)
         for prior in groups[key]:
             distance = lattice.get_distance_and_image(
@@ -256,16 +326,36 @@ def merge_sites(slab, records, tolerance=1e-5):
                 jimage=None)[0]
             if distance <= tolerance:
                 prior["sources"] = sorted(set(prior["sources"]) | set(site["sources"]))
-                for normal, label in zip(site["normals"], site["normal_labels"], strict=True):
-                    if not any(np.dot(normal, n) > .999 for n in prior["normals"]):
+                prior["flags"] = sorted(set(prior.get("flags", [])) | set(site.get("flags", [])))
+                prior["exposed_surface_indices"] = sorted(set(prior.get("exposed_surface_indices", []))
+                    | set(site.get("exposed_surface_indices", [])))
+                prior["site_evidence"] = _unique_evidence(prior["site_evidence"]+site["site_evidence"])
+                for normal, label, evidence in zip(site["normals"], site["normal_labels"], site["direction_evidence"], strict=True):
+                    match = next((i for i, n in enumerate(prior["normals"])
+                                  if np.linalg.norm(np.asarray(normal)-n) <= 1e-7), None)
+                    if match is None:
                         prior["normals"].append(normal)
                         prior["normal_labels"].append(label)
+                        prior["direction_evidence"].append(evidence)
+                    else:
+                        existing = prior["direction_evidence"][match]
+                        existing["observations"] = _unique_evidence(existing["observations"]+evidence["observations"])
                 break
         else:
             groups[key].append(site)
             result.append(site)
     counts = Counter()
+    exposed_by_side = defaultdict(set)
     for site in result:
+        exposed_by_side[site["side"]].update(site.get("exposed_surface_indices", []))
+        if "exposed_surface_indices" not in site:
+            exposed_by_side[site["side"]].update(a["index"] for a in site["surface_atoms"])
+    for site in result:
+        site["exposed_surface_indices"] = sorted(exposed_by_side[site["side"]])
+        accessible = _unique_evidence([e["accessibility"] for d in site["direction_evidence"] for e in d["observations"]
+                                      if e.get("accessibility") is not None])
+        site["accessibility"] = {"status": "direction_dependent" if accessible else "unknown", "evidence": accessible}
+        site["quality_summary"] = site_quality(site)
         counts[site["site_type"]] += 1
         site["site_index"] = counts[site["site_type"]]
     return result
@@ -303,28 +393,31 @@ def _tessellation_artifact(proposal, polygons):
 def enumerate_joint_sites(slab, site_types=("ontop", "bridge", "hollow"), *,
                           backends=("native", "voronoi", "catkit"), off_symmetry=2,
                           seed=61453, side="top", catkit_python=None, catkit_path=None,
-                          cancel_event=None, max_image_extent=4, allow_partial=False):
+                          cancel_event=None, max_image_extent=4):
     backends = tuple(dict.fromkeys(backends))
     if not backends or set(backends) - {"native", "spatial", "voronoi", "catkit", "pymatgen", "acat", "autoadsorbate"}:
         raise ValueError("位点后端必须为 native / spatial / voronoi / catkit / pymatgen / acat / autoadsorbate。")
     if isinstance(max_image_extent, bool) or int(max_image_extent) != max_image_extent or max_image_extent < 2:
         raise ValueError("周期 Voronoi 最大复制范围必须为至少 2 的整数。")
-    native_issue = None
-    try:
-        native = enumerate_periodic_sites(slab, ("ontop", "bridge", "hollow"),
-                                          off_symmetry=off_symmetry if "native" in backends else 0,
-                                          seed=seed, side=side, cancel_event=cancel_event)
-    except InterruptedError:
-        raise
-    except (ValueError, RuntimeError) as error:
-        if not allow_partial or "pymatgen" not in backends:
+    native_issue, native = None, []
+    needs_native = bool(set(backends) & {"native", "voronoi", "catkit"})
+    if needs_native:
+        try:
+            native = enumerate_periodic_sites(slab, ("ontop", "bridge", "hollow"),
+                                              off_symmetry=off_symmetry if "native" in backends else 0,
+                                              seed=seed, side=side, cancel_event=cancel_event)
+        except InterruptedError:
             raise
-        native, native_issue = [], str(error)
+        except Exception as error:
+            native_issue = f"{type(error).__name__}: {error}"
     records = [{**s, "sources": ["native"]} for s in native] if "native" in backends else []
     diagnostics = {"version": SITE_BACKENDS_VERSION, "requested": list(backends), "backends": {}}
     if "native" in backends:
         diagnostics["backends"]["native"] = ({"status": "failed", "reason": native_issue, "proposals": 0}
                                               if native_issue else {"status": "completed", "proposals": len(records)})
+    elif needs_native:
+        diagnostics["dependencies"] = {"native": {"status": "failed" if native_issue else "completed",
+                                                   "reason": native_issue, "proposals": len(native)}}
     if set(backends) - {"native"}:
         context = _Context(slab, native, sides=("top", "bottom") if side == "both" else (side,))
         default_path = Path(__file__).resolve().parents[1] / ".backends" / "catkit"
@@ -335,6 +428,10 @@ def enumerate_joint_sites(slab, site_types=("ontop", "bridge", "hollow"), *,
                 raise InterruptedError("联合位点枚举已取消。")
             for name in ("spatial", "pymatgen", "voronoi", "catkit", "acat", "autoadsorbate"):
                 if name not in backends:
+                    continue
+                if name in {"voronoi", "catkit"} and native_issue:
+                    diagnostics["backends"].setdefault(name, {})[face] = {
+                        "status": "dependency_missing", "dependency": "native_exposure", "reason": native_issue, "proposals": 0}
                     continue
                 if context.particle and name in {"pymatgen", "voronoi", "catkit"}:
                     diagnostics["backends"].setdefault(name, {})[face] = {
@@ -375,9 +472,7 @@ def enumerate_joint_sites(slab, site_types=("ontop", "bridge", "hollow"), *,
                         **info, "status": "completed", "proposals": len(proposals)}
                 except InterruptedError:
                     raise
-                except (ValueError, RuntimeError, ImportError, OSError) as error:
-                    if not allow_partial:
-                        raise
+                except Exception as error:
                     diagnostics["backends"].setdefault(name, {})[face] = {
                         "status": "failed", "reason": f"{type(error).__name__}: {error}", "proposals": 0}
     polygons = [s for s in native if s["site_type"] == "hollow" and len(s["surface_atoms"]) >= 4]
@@ -387,8 +482,16 @@ def enumerate_joint_sites(slab, site_types=("ontop", "bridge", "hollow"), *,
     selected = set(site_types) | ({"off_symmetry"} if off_symmetry and "native" in backends else set())
     records = [s for s in records if s["site_type"] in selected]
     sites = merge_sites(slab, records)
+    if not sites:
+        raise ValueError("所有适用位点后端均未产生有效位点：" + json.dumps(diagnostics["backends"], ensure_ascii=False))
     diagnostics["exclusive_union_sites"] = {name: sum(s["sources"] == [name] for s in sites) for name in backends}
+    diagnostics["quality"] = {"common_contact_verified_sites": sum(s["quality_summary"]["common_probe_contact_directions"] > 0 for s in sites),
+        "finite_range_only_sites": sum(s["quality_summary"]["finite_range_accessible_directions"] > 0
+                                        and not s["quality_summary"]["verified_accessible_directions"] for s in sites),
+        "scope": "probe_evidence;not_physical_site_recall_or_energy_stability"}
     diagnostics.update(proposals=len(records), union_sites=len(sites), merged=len(records) - len(sites),
-        surface_selection={name: ("independent_ASF_height" if name == "pymatgen" else "native_exposure")
-                           for name in backends})
+        surface_selection={name: {"native": "native_geometry_exposure", "spatial": "independent_3D_probe",
+            "pymatgen": "independent_ASF_height", "acat": "independent_ACAT_input",
+            "autoadsorbate": "independent_shrinkwrap", "voronoi": "native_exposure_dependency",
+            "catkit": "native_exposure_dependency"}[name] for name in backends})
     return sites, diagnostics

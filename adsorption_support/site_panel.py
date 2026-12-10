@@ -322,8 +322,9 @@ class SitePanel:
         endpoints = "; ".join(f"{a['index'] + 1}:{a['element']} 镜像 {tuple(a['image'])}" for a in site["surface_atoms"])
         point = ", ".join(f"{v:.3f}" for v in site["coordinate"])
         label = TYPE_NAMES.get(site["site_type"], site["site_type"]) + str(site["site_index"])
+        from .site_backends import quality_label
         self.detail.set(f"{label} · 实际坐标 ({point}) Å\n端点：{endpoints}\n"
-                        f"局部方向 {len(site['normals'])} 个；{site['environment']}")
+                        f"局部方向 {len(site['normals'])} 个；{site['environment']}\n{quality_label(site)}")
         self.sync_sites(site["site_id"])
 
     def tree_clicked(self, event):

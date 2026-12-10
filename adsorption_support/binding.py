@@ -1018,6 +1018,40 @@ def _triple_poses(conformer, site, mode, options, normal, periodic=None):
                       flags=["contact_prior_residual"] if residual > 0.05 else [], score=residual)
 
 
+def _prefit_duplicate(conformer, pose, options):
+    registry = _option(options, "_prefit_registry", None)
+    symmetry = _option(options, "_substrate_symmetry", None)
+    if registry is None or symmetry is None or symmetry.slab_tolerance > 1e-5:
+        return False
+    from .equivalence import ContactEquivalence
+    contract = tuple(sorted((int(e["molecule_index"]), e.get("contact_class", "chemical"), e.get("contact_type", ""),
+                             float(e.get("target_distance", 0.)), tuple(float(v) for v in e["interval"])) for e in pose["contacts"]))
+    key = (int(conformer.properties.get("conformer_id", 0)), pose["mode"]["kind"], contract)
+    archives, work = registry["archives"], registry["work"]
+    work["proposed"] += 1
+    if key not in archives:
+        if len(archives) >= 64 or registry["count"] >= 512:
+            work["archive_limit_retained"] += 1
+            return False
+        archives[key] = (ContactEquivalence(symmetry.slab, conformer, 1e-7,
+            approximate=True, substrate_symmetry=symmetry), [])
+    matcher, normals = archives[key]
+    match = matcher.match_or_add(pose["coords"], pose["contacts"], side=pose["site"].get("side", "top"), add=False)
+    if match is not None:
+        rotation, _ = symmetry.operations[match["operation_index"]]
+        if np.linalg.norm(np.asarray(pose["normal"]) @ rotation.T-normals[match["index"]]) <= 1e-7:
+            work["omitted"] += 1
+            return True
+        return False
+    if registry["count"] < 512:
+        matcher.match_or_add(pose["coords"], pose["contacts"], side=pose["site"].get("side", "top"))
+        normals.append(np.asarray(pose["normal"]))
+        registry["count"] += 1
+    else:
+        work["archive_limit_retained"] += 1
+    return False
+
+
 def _site_poses(conformer, site, mode, options, rng, surface_atoms, tree, periodic=None):
     normals = site.get("normals", [site.get("normal", [0, 0, 1])])
     streams = []
@@ -1032,6 +1066,15 @@ def _site_poses(conformer, site, mode, options, rng, surface_atoms, tree, period
         else:
             streams.append(_face_poses(conformer, site, mode, options, normal, rng, surface_atoms, periodic))
     for pose in _round_robin(streams):
+        if mode["kind"] in {"pair", "triple"}:
+            from .site_constraints import pose_allowed
+            if not pose_allowed(pose, options):
+                continue
+            selected = _option(options, "_prefit_region_indices", ())
+            if selected and not pose_matches_region(pose, set(selected), _option(options, "surface_region_rule", "any")):
+                continue
+        if mode["kind"] in {"pair", "triple"} and _prefit_duplicate(conformer, pose, options):
+            continue
         if pose.get("orientation") is None:
             source_center = conformer.cart_coords.mean(axis=0)
             target_center = pose["coords"].mean(axis=0)
@@ -1124,7 +1167,8 @@ def _lazy_site_poses(conformer, sites, mode, options, rng, atoms, tree, periodic
             check()
             site_options = copy(options)
             values = {"orientation_phase": int(_option(options, "orientation_phase", 0)) + site_rank,
-                      "orientation_seed": seed_identity, "orientation_site_rank": site_rank}
+                      "orientation_seed": seed_identity, "orientation_site_rank": site_rank,
+                      "_prefit_region_indices": tuple(selected_surface) if region else ()}
             if isinstance(site_options, dict):
                 site_options.update(values)
             else:
@@ -1524,7 +1568,10 @@ def pose_streams(conformer, sites, modes, options, seed=61453, *, max_streams=No
             occurrence = occurrences[label]
             occurrences[label] += 1
             branch = label if occurrence == 0 else f"{label}:{occurrence}"
-            local = {**site, "normals": [normal], "normal_labels": [branch], "approach_label": branch}
+            local = {**site, "normals": [normal], "normal_labels": [branch], "approach_label": branch,
+                     "reference_direction_index": index}
+            if site.get("direction_evidence"):
+                local["direction_evidence"] = [site["direction_evidence"][index]]
             grouped[environment, branch].append(local)
     conformer_id = int(conformer.properties.get("conformer_id", 0))
     maximum = int(_option(options, "max_denticity", 2))

@@ -163,6 +163,7 @@ def run_case(program, poscar, root, case_id, smiles, seed, strategy, budget, *, 
         poses = Counter(pose_summary(record["coords"], slab, symbols, record["surface_side"])["label"]
                         for record in retained)
         contacts = Counter(record["binding_mode"] for record in retained)
+        from adsorption_support.search_benchmark import site_candidate_audit
         from adsorption_support.provenance import file_identity, freeze_selection
         selection_path = Path(result["output"]) / "benchmark_selection.json"
         freeze_selection(result["output"], [r["candidate_id"] for r in retained[:20]], selection_path,
@@ -180,7 +181,9 @@ def run_case(program, poscar, root, case_id, smiles, seed, strategy, budget, *, 
                    search_preparation=metadata.get("search_preparation"),
                    generation_work=metadata.get("generation_work"), conformers=metadata.get("conformers"),
                    orientation_reduction=metadata.get("orientation_reduction"),
+                   multidentate_prefit_reduction=metadata.get("multidentate_prefit_reduction"),
                    site_backends=metadata.get("site_backends"),
+                   site_candidate_audit=site_candidate_audit(metadata["sites"], records),
                    coverage_assessment=metadata.get("coverage_assessment"),
                    surface_internal_sampling=metadata.get("surface_internal_sampling"),
                    selection_manifest=file_identity(selection_path),
