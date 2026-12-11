@@ -159,7 +159,7 @@ class EmbeddedPreview(ttk.Frame):
     """
 
     def __init__(self, parent, *, on_expand=None, on_key=None, on_error=None,
-                 on_state=None, on_atom=None, on_site=None, on_sites=None):
+                 on_state=None, on_atom=None, on_site=None, on_sites=None, adaptive_controls=False):
         super().__init__(parent)
         self.on_expand, self.on_key, self.on_error = on_expand, on_key, on_error
         self.on_state, self.on_atom = on_state, on_atom
@@ -183,6 +183,8 @@ class EmbeddedPreview(ttk.Frame):
         self._request_pending = False
         self._last_activity = time.monotonic()
         self._expanded = False
+        self._comparing = False
+        self._compact_toolbar = False
         self._remote_preview = remote_preview()
         self._image = None
         self._image_position = None
@@ -212,6 +214,18 @@ class EmbeddedPreview(ttk.Frame):
         self.info.grid(row=1, column=0, sticky="ew", pady=(5, 0))
         controls = ttk.Frame(self)
         controls.grid(row=2, column=0, sticky="ew", pady=(5, 0))
+        compact = None
+        if adaptive_controls:
+            compact = ttk.Frame(controls)
+            menus = []
+            for label in ("视角", "显示"):
+                button = ttk.Menubutton(compact, text=label, width=4)
+                menu = tk.Menu(button, tearoff=False)
+                button.configure(menu=menu)
+                button.pack(side="left", padx=(0, 4))
+                menus.append(menu)
+            view_menu, display_menu = menus
+            self._show_structure_info = tk.BooleanVar(self, value=False)
         views = ttk.Frame(controls)
         views.pack(anchor="w")
         view_rows = [ttk.Frame(views) for _ in range(5)]
@@ -219,11 +233,17 @@ class EmbeddedPreview(ttk.Frame):
         for label, view in (("俯视", "top"), ("侧视", "side"), ("等轴", "isometric")):
             view_buttons.append(ttk.Button(views, text=label, width=4,
                                            command=lambda value=view: self.choose_view(value)))
+            if compact is not None:
+                view_menu.add_command(label=label, command=lambda value=view: self.choose_view(value))
         view_buttons.append(ttk.Button(views, text="吸附物", width=6, command=lambda: self.choose_focus("adsorbate")))
         more = ttk.Menubutton(views, text="更多")
         menu = tk.Menu(more, tearoff=False)
-        menu.add_command(label="聚焦全结构", command=lambda: self.choose_focus("whole"))
-        menu.add_command(label="导出截图…", command=self._choose_export)
+        if compact is not None:
+            view_menu.add_command(label="吸附物", command=lambda: self.choose_focus("adsorbate"))
+        for label, command in (("聚焦全结构", lambda: self.choose_focus("whole")), ("导出截图…", self._choose_export)):
+            menu.add_command(label=label, command=command)
+            if compact is not None:
+                view_menu.add_command(label=label, command=command)
         more.configure(menu=menu)
         view_buttons.append(more)
         options = ttk.Frame(controls)
@@ -237,8 +257,30 @@ class EmbeddedPreview(ttk.Frame):
                                       ("show_cell", "晶胞", True)):
             self.display[field] = tk.BooleanVar(self, value=default)
             option_buttons.append(ttk.Checkbutton(options, text=label, variable=self.display[field], command=self._display_changed))
+            if compact is not None:
+                display_menu.add_checkbutton(label=label, variable=self.display[field], command=self._display_changed)
+        if compact is not None:
+            display_menu.add_separator()
+            display_menu.add_checkbutton(label="结构与操作说明", variable=self._show_structure_info,
+                                         command=self._update_info_visibility)
 
         def arrange(event):
+            if compact is not None:
+                required_width = sum(button.winfo_reqwidth() + 3 for button in view_buttons)
+                use_compact = event.width < required_width or event.height < 330
+                if use_compact != self._compact_toolbar:
+                    self._compact_toolbar = use_compact
+                    if use_compact:
+                        views.pack_forget()
+                        options.pack_forget()
+                        compact.pack(anchor="w")
+                    else:
+                        compact.pack_forget()
+                        views.pack(anchor="w")
+                        options.pack(anchor="w", pady=(4, 0))
+                    self._update_info_visibility()
+                if use_compact:
+                    return
             for buttons, rows in ((view_buttons, view_rows), (option_buttons, option_rows)):
                 row, column, used = 0, 0, 0
                 for button in buttons:
@@ -437,10 +479,15 @@ class EmbeddedPreview(ttk.Frame):
         self._resize()
 
     def set_comparing(self, comparing):
-        if comparing:
-            self.info.grid_remove()
-        else:
+        self._comparing = bool(comparing)
+        self._update_info_visibility()
+
+    def _update_info_visibility(self):
+        visible = self._show_structure_info.get() if self._compact_toolbar else not self._comparing
+        if visible and not self.info.winfo_manager():
             self.info.grid()
+        elif not visible and self.info.winfo_manager():
+            self.info.grid_remove()
 
     def _message(self, text):
         if self._message_visible and self._status_text == str(text):
@@ -498,6 +545,9 @@ class EmbeddedPreview(ttk.Frame):
                 elif event.get("event") == "exported":
                     self.info_text.set(f"图像已保存：{event['path']}")
                     self._last_preview_info = None
+                    if self._compact_toolbar:
+                        self._show_structure_info.set(True)
+                        self._update_info_visibility()
             if latest_frame is not None:
                 try:
                     if self._image is None:
@@ -698,6 +748,7 @@ class EmbeddedPreview(ttk.Frame):
 
 
 def create_embedded_preview(parent, on_expand=None, on_key=None, on_error=None,
-                            on_state=None, on_atom=None, on_site=None, on_sites=None):
+                            on_state=None, on_atom=None, on_site=None, on_sites=None, *, adaptive_controls=False):
     return EmbeddedPreview(parent, on_expand=on_expand, on_key=on_key, on_error=on_error,
-                           on_state=on_state, on_atom=on_atom, on_site=on_site, on_sites=on_sites)
+                           on_state=on_state, on_atom=on_atom, on_site=on_site, on_sites=on_sites,
+                           adaptive_controls=adaptive_controls)

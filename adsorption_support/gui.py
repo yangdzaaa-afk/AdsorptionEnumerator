@@ -1351,6 +1351,7 @@ class AdsorptionApp:
             self.preview_frame, on_expand=self.toggle_preview_size,
             on_key=self._browser_key, on_error=self._preview_error,
             on_atom=self._result_atom_picked, on_state=self._preview_state_changed,
+            adaptive_controls=True,
         )
         inspector_body, _ = self._scrollable(self.browser_split.right)
         inspector = ttk.Frame(inspector_body, padding=(6, 0, 0, 0))
@@ -4310,7 +4311,7 @@ class AdsorptionApp:
             self.reference_label.grid(row=0, column=0, sticky="w", padx=5)
             ttk.Label(host, text="当前").grid(row=0, column=1, sticky="w", padx=5)
             preview = make_embedded_preview(
-                host, on_key=self._browser_key, on_error=self._preview_error,
+                host, on_key=self._browser_key, on_error=self._preview_error, adaptive_controls=True,
                 on_state=lambda state: self._reference_state_changed(self._reference_previews[0], state)
                 if self._reference_previews else None)
             preview.grid(row=1, column=0, sticky="nsew", padx=(0, 4))

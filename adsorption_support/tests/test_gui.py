@@ -684,13 +684,28 @@ def test_minimum_result_window_keeps_real_preview_canvas_visible_after_escape(tk
     tk_root.deiconify()
     app.notebook.select(app.results_tab)
     tk_root.update()
-    assert app.embedded_preview.canvas.winfo_height() >= 80
+    assert app.embedded_preview.canvas.winfo_height() >= 160
     assert app.embedded_preview.canvas.winfo_width() >= 280
     preview = app.embedded_preview
     toolbar, = preview.grid_slaves(row=2, column=0)
-    controls = [control for group in toolbar.winfo_children() for control in group.winfo_children()
-                if isinstance(control, (gui.ttk.Button, gui.ttk.Menubutton, gui.ttk.Checkbutton))]
-    assert len(controls) == 9
+
+    def visible_controls():
+        return [control for group in toolbar.winfo_children() for control in group.winfo_children()
+                if isinstance(control, (gui.ttk.Button, gui.ttk.Menubutton, gui.ttk.Checkbutton)) and control.winfo_viewable()]
+
+    views, display = visible_controls()
+    assert (views.cget("text"), display.cget("text")) == ("视角", "显示")
+    view_menu = views.nametowidget(str(views.cget("menu")))
+    display_menu = display.nametowidget(str(display.cget("menu")))
+    view_menu.invoke("侧视")
+    assert preview.get_state()["view"] == "side"
+    display_menu.invoke("编号")
+    assert preview.get_state()["display"]["show_labels"]
+    assert not preview.info.winfo_viewable()
+    display_menu.invoke("结构与操作说明")
+    tk_root.update()
+    assert preview.info.winfo_viewable()
+    display_menu.invoke("结构与操作说明")
     for sash in (260, 350):
         app.browser_split.sashpos(0, sash)
         tk_root.update()
@@ -700,17 +715,20 @@ def test_minimum_result_window_keeps_real_preview_canvas_visible_after_escape(tk
         assert app.embedded_preview.canvas.winfo_height() >= 100
         app._browser_key("Escape")
         tk_root.update()
-        assert app.embedded_preview.canvas.winfo_height() >= 80
+        assert app.embedded_preview.canvas.winfo_height() >= 160
         assert app.tree.winfo_height() >= 80
         assert abs(app.browser_split.sashpos(0) - saved_sash) <= 1
         assert app.preview_frame.winfo_rootx() >= app.table_frame.winfo_rootx() + app.table_frame.winfo_width()
         assert app.preview_frame.winfo_width() < app.browser_split.winfo_width()
         assert app.preview_frame.winfo_height() <= app.browser_split.winfo_height()
         right = preview.winfo_rootx() + preview.winfo_width()
-        for control in controls:
-            assert control.winfo_ismapped()
+        for control in visible_controls():
             assert control.winfo_width() >= control.winfo_reqwidth(), control.cget("text")
             assert control.winfo_rootx() + control.winfo_width() <= right, control.cget("text")
+    tk_root.geometry("1240x840+30+30")
+    tk_root.update()
+    assert len(visible_controls()) == 9
+    assert preview.get_state()["display"]["show_labels"]
 
 
 def test_worker_progress_and_result_table_use_the_main_loop(tk_root, settings, tmp_path):

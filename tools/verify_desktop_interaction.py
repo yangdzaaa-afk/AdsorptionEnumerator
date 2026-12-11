@@ -123,6 +123,7 @@ def run(evidence, work, *, record=False):
     surface = ROOT / "adsorption_support/examples/POSCAR_Cu111"
     evidence.mkdir(parents=True, exist_ok=True)
     timing = {}
+    viewport_sizes = {}
     frames = []
     errors = []
     choices = dict(gui.DEFAULTS, poscar="", adsorbate="", output=str(work / "outputs"),
@@ -145,6 +146,12 @@ def run(evidence, work, *, record=False):
         def grab():
             with capture_lock:
                 return capture_native().convert("RGB")
+
+        def canvas_size(view):
+            wait_for(root, lambda: view._image is not None and not view._message_visible
+                     and not view._request_pending and view._image.width() <= view.canvas.winfo_width()
+                     and view._image.height() <= view.canvas.winfo_height())
+            return [view.canvas.winfo_width(), view.canvas.winfo_height()]
 
         movie = WindowRecording(grab) if record else None
 
@@ -353,6 +360,10 @@ def run(evidence, work, *, record=False):
             measure("share_comparison_zoom", lambda: current_view.canvas.event_generate("<MouseWheel>", delta=120),
                     lambda: comparison_ready() and camera_view(current_view) != start_view
                     and camera_view(reference_view) == camera_view(current_view))
+            root.geometry(compact_size)
+            wait_for(root, lambda: (root.winfo_width(), root.winfo_height()) == (min(820, width), min(690, height)))
+            viewport_sizes["compact_comparison"] = [canvas_size(view) for view in app._reference_previews]
+            capture("06a-comparison-compact")
             app.theme.set("dark")
             app._refresh_theme()
             app.toggle_reference()
@@ -362,6 +373,7 @@ def run(evidence, work, *, record=False):
                      and viewport._image.width() <= viewport.canvas.winfo_width()
                      and viewport._image.height() <= viewport.canvas.winfo_height())
             window_sizes["compact"] = [root.winfo_width(), root.winfo_height()]
+            viewport_sizes["compact_result"] = canvas_size(viewport)
             capture("07-dark-compact")
             assert app.embedded_preview.canvas.winfo_width() >= 280
             app.result_actions_menu.invoke("选择与排列结果列…")
@@ -432,6 +444,7 @@ def run(evidence, work, *, record=False):
             assert "模拟后处理初始化失败" in app.recovery_text.get()
             assert app.recovery_button.cget("text") == "重试后处理" and app.recovery_button.winfo_viewable()
             assert not app.catalog_bar.winfo_manager()
+            viewport_sizes["compact_backend_recovery"] = canvas_size(app.embedded_preview)
             capture("10-backend-recovery")
             assert not errors, errors
         except (AssertionError, RuntimeError):
@@ -460,7 +473,8 @@ def run(evidence, work, *, record=False):
     if movie is not None:
         movie.save(evidence / "desktop-recording.gif")
     record = {"platform": platform.platform(), "tk": gui.tk.TkVersion, "actions": {"site_clicks": 3, "element_keypresses": 1},
-              "window_sizes_px": window_sizes, "timing_ms": timing, "callback_errors": errors, "result": result}
+              "window_sizes_px": window_sizes, "viewport_sizes_px": viewport_sizes,
+              "timing_ms": timing, "callback_errors": errors, "result": result}
     (evidence / "desktop.json").write_text(json.dumps(record, ensure_ascii=False, indent=2), encoding="utf-8")
     return result
 
