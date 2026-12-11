@@ -423,6 +423,12 @@ class EmbeddedPreview(ttk.Frame):
         self._expanded = bool(expanded)
         self._resize()
 
+    def set_comparing(self, comparing):
+        if comparing:
+            self.info.grid_remove()
+        else:
+            self.info.grid()
+
     def _message(self, text):
         if self._message_visible and self._status_text == str(text):
             return
@@ -501,7 +507,10 @@ class EmbeddedPreview(ttk.Frame):
                     self._position_image()
                     info = latest_frame.get("info", {})
                     self._last_frame_info = deepcopy(info)
-                    anchors = ", ".join(f"#{index}" for index in info.get("anchors", [])) or "未指定"
+                    selected_anchors = sorted({index for group in info.get("selection", [])
+                                               if group["kind"] in {"allowed_anchor", "required_anchor"}
+                                               for index in group["indices"]})
+                    anchors = ", ".join(f"#{index}" for index in (info.get("anchors") or selected_anchors)) or "未指定"
                     preview_info = (
                         f"{info.get('bond_source', '分子键来源未知')} · 锚点 {anchors}"
                         + f" · 周期镜像球 {info.get('periodic_images', 0)}"

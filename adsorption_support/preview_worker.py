@@ -469,6 +469,8 @@ def _run(output_dir):
                     camera_cache[camera_key] = request["camera"]
                 if camera_key is not None and camera_key in camera_cache:
                     _restore_camera(drawing.renderer.GetActiveCamera(), camera_cache[camera_key])
+                elif not drawing.show_cell:
+                    drawing.focus("whole")
                 interacting = False
                 if requests.newer_load_exists(revision):
                     drawing.window.Finalize()

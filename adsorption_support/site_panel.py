@@ -38,6 +38,8 @@ def analyze_request(values, directory, preview_directory, backends, cancel):
 
 class SitePanel:
     page_size = 200
+    selection_modes = {"pool": "限定结合中心池", "reference": "仅限定参考起点", "combination": "指定所选多齿组合"}
+    sampling_policies = {"all": "稳定全池轮转", "representative_first_v1": "代表优先＋补采（实验）"}
 
     def __init__(self, app):
         self.app = app
@@ -53,6 +55,7 @@ class SitePanel:
         self.rows = []
         self.visible_rows = []
         self.selected_ids = set()
+        self.scope_pending = False
         self.undo_stack, self.redo_stack = [], []
         self.active_site = None
         self.view_mode = tk.StringVar(self.window, value="完整位点")
@@ -127,7 +130,7 @@ class SitePanel:
         self.selection_text = tk.StringVar(self.window, value="已选 0 个位点")
         ttk.Label(summary, textvariable=self.selection_text, font=("TkDefaultFont", 11, "bold")).pack(anchor="w")
         ttk.Combobox(summary, textvariable=self.selection_mode, state="readonly", width=20,
-            values=("限定结合中心池", "仅限定参考起点", "指定所选多齿组合")).pack(fill="x", pady=3)
+            values=tuple(self.selection_modes.values())).pack(fill="x", pady=3)
         self.full_button = ttk.Button(summary, text="改用完整位点池", command=lambda: self.apply(full_pool=True), state="disabled")
         self.full_button.pack(fill="x", pady=(3, 6))
         _wrap(ttk.Label(summary, textvariable=self.status, wraplength=222), minimum=120).pack(fill="x")
@@ -160,7 +163,7 @@ class SitePanel:
             button.pack(anchor="w")
             self.engine_widgets.append(button)
         ttk.Combobox(engines, textvariable=self.sampling_policy, state="readonly", width=17,
-            values=("稳定全池轮转", "代表优先＋补采（实验）")).pack(fill="x", pady=3)
+            values=tuple(self.sampling_policies.values())).pack(fill="x", pady=3)
         self.run_button = ttk.Button(engines, text="重新分析", command=self.analyze)
         self.run_button.pack(fill="x", pady=2)
         self.cancel_button = ttk.Button(engines, text="停止分析", command=self.cancel.set, state="disabled")
@@ -170,6 +173,8 @@ class SitePanel:
         properties.grid(row=4, column=0, sticky="ew", pady=(7, 0))
         _wrap(ttk.Label(properties, textvariable=self.detail, wraplength=205, justify="left"), minimum=120).pack(fill="x")
         self.poll_id = None
+        self.selection_mode.trace_add("write", self.scope_edited)
+        self.sampling_policy.trace_add("write", self.scope_edited)
 
     def mount_preview(self):
         if self.closed:
@@ -185,22 +190,22 @@ class SitePanel:
     def sync_sites(self, site_id=None):
         if site_id is not None:
             self.active_site = site_id
-        lookup = {s["site_id"]: s for s in self.rows}
-        active = lookup.get(self.active_site)
-        group = {s["site_id"] for s in self.rows if active and
-                 s["exact_equivalence_id"] == active["exact_equivalence_id"]}
         mode = self.view_mode.get()
         visible = None
+        highlighted = []
         if mode in {"严格代表", "近似代表"}:
             field = "exact_equivalence_id" if mode == "严格代表" else "approximate_equivalence_id"
             visible = sorted({s[field] for s in self.rows})
         elif mode == "当前等价组":
-            visible = sorted(group)
+            active = next((site for site in self.rows if site["site_id"] == self.active_site), None)
+            highlighted = sorted(site["site_id"] for site in self.rows
+                                 if active and site["exact_equivalence_id"] == active["exact_equivalence_id"])
+            visible = highlighted
         if self.filter.get() != "全部":
             matching = self.filtered_ids()
             visible = sorted(matching if visible is None else matching.intersection(visible))
         self.preview.select_site(self.active_site, selected_ids=sorted(self.selected_ids),
-                                 visible_ids=visible, highlighted_ids=sorted(group))
+                                 visible_ids=visible, highlighted_ids=highlighted)
 
     def select_current_group(self):
         active = next((s for s in self.rows if s["site_id"] == self.active_site), None)
@@ -214,6 +219,7 @@ class SitePanel:
         self.result = self.active_site = None
         self.rows = []
         self.selected_ids.clear()
+        self.scope_pending = False
         self.manual_atoms.clear()
         self.undo_stack.clear()
         self.redo_stack.clear()
@@ -237,6 +243,23 @@ class SitePanel:
         elif not self.apply(full_pool=not self.selected_ids):
             self.app.status.set(self.status.get())
 
+    def scope_edited(self, *_args):
+        if self.result is not None:
+            self.scope_pending = True
+
+    def restore_scope(self, values):
+        self.selected_ids.clear()
+        mode = "pool"
+        if self.result and values["site_catalog"] == self.result["path"]:
+            ids = set(re.split(r"[,，\s]+", values["selected_site_ids"]))
+            self.selected_ids.update(site["site_id"] for site in self.rows if site["site_id"] in ids)
+            mode = values["site_selection_mode"]
+        self.selection_mode.set(self.selection_modes.get(mode, self.selection_modes["pool"]))
+        self.sampling_policy.set(self.sampling_policies.get(values["site_sampling_policy"], self.sampling_policies["all"]))
+        self.scope_pending = False
+        self.undo_stack.clear()
+        self.redo_stack.clear()
+
     def change_selection(self, selection):
         if self.busy or selection == self.selected_ids:
             return
@@ -244,6 +267,7 @@ class SitePanel:
         self.undo_stack = self.undo_stack[-100:]
         self.redo_stack.clear()
         self.selected_ids = selection
+        self.scope_edited()
         self.show_page(self.page)
         self.sync_sites()
         self.refresh_actions()
@@ -253,6 +277,7 @@ class SitePanel:
         if prior and not self.busy:
             after.append(self.selected_ids)
             self.selected_ids = prior.pop()
+            self.scope_edited()
             self.show_page(self.page)
             self.sync_sites()
             self.refresh_actions()
@@ -363,12 +388,11 @@ class SitePanel:
                 payload = result["catalog"]
                 self.rows = payload["sites"]
                 self.active_site = None
-                valid = {s["site_id"] for s in self.rows}
                 applied = self.app.values["site_catalog"].get() == result["path"]
-                if applied:
-                    self.selected_ids = valid.intersection(self.app.values["selected_site_ids"].get().split(","))
+                if applied and not self.scope_pending:
+                    self.restore_scope(self.app._settings_snapshot())
                 else:
-                    self.selected_ids &= valid
+                    self.selected_ids.intersection_update(s["site_id"] for s in self.rows)
                 self.show_page(0)
                 self.mount_preview()
                 counts = "、".join(f"{TYPE_NAMES.get(k, k)} {v}" for k, v in payload["summary"]["by_type"].items())
@@ -486,11 +510,13 @@ class SitePanel:
         self.change_selection({s["symmetry_group"] for s in self.rows})
         self.status.set("已选择保守对称组代表；多齿搜索建议保留完整位点池，以覆盖不同距离和方向的组合。")
 
-    def apply(self, *, full_pool=False):
+    def apply(self, *, full_pool=False, advance=True):
         if not self.result or self.busy:
+            if self.busy:
+                self.status.set("请等位点分析完成后再应用搜索范围。")
             return
         if not self.selected_ids and not full_pool:
-            self.status.set("请至少选择一个位点。多选表示独立候选；是否组合为多齿由结合方式决定。")
+            self.status.set("请至少选择一个位点，或返回基底页明确使用完整位点池。")
             return
         if not self.app._can_accept_drop():
             self.status.set("请等待当前生成或结果操作结束后再应用位点库。")
@@ -508,14 +534,18 @@ class SitePanel:
             or params["seed"] != int(current["seed"]) or set(params["site_types"]) != set(current["site_types"])):
             self.status.set("此位点库的吸附侧、偏心采样或种子与当前设置不同，请重新分析。")
             return
-        mode = "pool" if full_pool else {"限定结合中心池": "pool", "仅限定参考起点": "reference",
-                                         "指定所选多齿组合": "combination"}[self.selection_mode.get()]
+        mode = "pool" if full_pool else next(key for key, label in self.selection_modes.items()
+                                                if label == self.selection_mode.get())
         if mode == "combination" and not 2 <= len(self.selected_ids) <= 3:
             self.status.set("指定多齿组合需要恰好选择 2–3 个位点；一般多选请使用限定结合中心池。")
             return
+        if full_pool:
+            self.change_selection(set())
+            self.selection_mode.set(self.selection_modes["pool"])
+        self.scope_pending = False
         self.app.values["site_catalog"].set(self.result["path"])
-        self.app.values["site_sampling_policy"].set(
-            "representative_first_v1" if self.sampling_policy.get() == "代表优先＋补采（实验）" else "all")
+        self.app.values["site_sampling_policy"].set(next(key for key, label in self.sampling_policies.items()
+                                                         if label == self.sampling_policy.get()))
         ids = sorted(self.selected_ids)
         # Selecting the complete catalog means the entire periodic surface,
         # including long-range images required by multidentate placement.
@@ -524,7 +554,8 @@ class SitePanel:
         self.app.values["site_combinations"].set(json.dumps([ids] if mode == "combination" else []))
         self.status.set("当前任务使用完整位点库。" if full_pool else f"当前任务使用 {len(ids)} 个指定位置。")
         self.app.status.set(self.status.get())
-        self.app.notebook.select(self.app.basic_tab)
+        if advance:
+            self.app.notebook.select(self.app.basic_tab)
         return True
 
     def close(self):

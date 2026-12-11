@@ -168,14 +168,19 @@ def build_preparation(app):
         host.grid(row=0, column=0, sticky="nsew")
     app.preparation_preview = preview_host
     app.molecule_view_visible = False
+    drawing_tools = ttk.Frame(panes.left)
 
     def show_drawing():
         app.molecule_view_visible = False
+        drawing_tools.pack(fill="x")
+        drawing_properties.pack(fill="x", before=electron)
         edit_host.tkraise()
         app._molecule_editor.canvas.focus_set()
 
     def show_molecule():
         app.molecule_view_visible = True
+        drawing_tools.pack_forget()
+        drawing_properties.pack_forget()
         preview_host.tkraise()
 
     app.show_drawing = show_drawing
@@ -195,11 +200,17 @@ def build_preparation(app):
     _wrap(ttk.Label(preview_host, textvariable=app.molecule_status, wraplength=280), minimum=125).pack(fill="x")
     app.molecule_preview = make_embedded_preview(preview_host, on_error=app._preview_error,
         on_atom=lambda atom: app._input_atom_picked(atom, "molecule"))
+    if hasattr(app.molecule_preview, "display"):
+        app.molecule_preview.display["show_cell"].set(False)
+        app.molecule_preview.display["show_labels"].set(True)
     app.molecule_preview.pack(fill="both", expand=True)
     app.molecule_preview.clear("输入分子或从画布生成三维。")
     right = ttk.Frame(panes.right, padding=(8, 0, 3, 0))
     right.pack(fill="both", expand=True)
-    app.build_molecule_editor(edit_host, (panes.left, right))
+    drawing_properties = ttk.Frame(right)
+    drawing_tools.pack(fill="x")
+    drawing_properties.pack(fill="x")
+    app.build_molecule_editor(edit_host, (drawing_tools, drawing_properties))
     electron = ttk.Frame(right)
     electron.pack(fill="x", pady=(14, 0))
     electron.columnconfigure(1, weight=1)

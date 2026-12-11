@@ -7,7 +7,8 @@ from rdkit import Chem
 from pymatgen.core import Molecule
 
 from adsorption_support.drawing_chemistry import (
-    drawing_from_source, graph_from_drawing, inspect_drawing, save_drawing,
+    align_ring, drawing_from_clipboard, drawing_from_source, drawing_to_clipboard,
+    graph_from_drawing, inspect_drawing, merge_drawings, save_drawing,
 )
 from adsorption_support.conformers import build_conformers
 
@@ -45,6 +46,36 @@ def test_explicit_zero_hydrogens_does_not_turn_intermediate_into_parent():
     assert info["hydrogens"] == 1 and info["radicals"] == 2
     drawing["atoms"][0]["hydrogens"] = 0
     assert inspect_drawing(drawing)["hydrogens"] == 0
+
+
+@pytest.mark.parametrize("source", ["[OH-]", "[O]", "[NH]O", "F/C=C\\F", "F[C@](Cl)(Br)I", "[13CH3]CO"])
+def test_standard_clipboard_preserves_chemical_identity(source):
+    drawing = drawing_from_source(source)
+    drawing["anchors"] = [0]
+    block = drawing_to_clipboard(drawing)
+    assert "M  END" in block and "AdsorptionAnchors" in block
+    restored = drawing_from_clipboard(block.replace("\n", "\r\n"))
+    before, after = inspect_drawing(drawing), inspect_drawing(restored)
+    for key in ("formula", "charge", "radicals", "smiles", "anchors"):
+        assert before[key] == after[key]
+    smiles = drawing_to_clipboard(drawing, smiles=True)
+    assert unmap_smiles(Chem.MolFromSmiles(smiles)) == unmap_smiles(Chem.MolFromSmiles(source))
+    assert unmap_smiles(graph_from_drawing(drawing_from_clipboard(smiles))) == unmap_smiles(Chem.MolFromSmiles(source))
+
+
+def test_ring_fusion_reuses_edge_and_preserves_surface_anchor_mapping():
+    benzene = drawing_from_source("c1ccccc1")
+    benzene["anchors"] = [0]
+    template = drawing_from_source("c1ccccc1")
+    edge_points, shared = align_ring(template, benzene, 0)
+    for atom, (x, y) in zip(template["atoms"], edge_points):
+        atom.update(x=x, y=y)
+    fused = merge_drawings(benzene, template, shared=shared)
+    assert fused["atoms"][:6] == benzene["atoms"]
+    assert fused["anchors"] == [0]
+    assert len(fused["atoms"]) == 10 and len(fused["bonds"]) == 11
+    assert unmap_smiles(graph_from_drawing(fused)) == "c1ccc2ccccc2c1"
+    assert align_ring(template, drawing_from_source("CC"), 0) is None
 
 
 def test_dummy_atoms_disconnected_graphs_and_bad_valence_are_rejected():

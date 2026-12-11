@@ -7,6 +7,8 @@ from __future__ import annotations
 
 from copy import deepcopy
 from hashlib import sha256
+from io import BytesIO
+import math
 from pathlib import Path
 import json
 
@@ -93,10 +95,16 @@ def drawing_from_source(value):
         molecule = Chem.MolFromSmiles(value)
     if molecule is None:
         raise ValueError("无法读取；请输入明确的 SMILES 或选择 MOL/SDF 文件。")
-    # Export stereo as wedge/hash directions in the freshly computed layout.
-    AllChem.Compute2DCoords(molecule)
+    return drawing_from_molecule(molecule)
+
+
+def drawing_from_molecule(molecule, *, keep_layout=False):
+    # Convert the molecule's stereo assignments into wedge and hash directions.
+    anchors = molecule.GetProp("AdsorptionAnchors") if molecule.HasProp("AdsorptionAnchors") else ""
+    if not (keep_layout and molecule.GetNumConformers() and not molecule.GetConformer().Is3D()):
+        AllChem.Compute2DCoords(molecule)
     Chem.WedgeMolBonds(molecule, molecule.GetConformer())
-    result = {"atoms": [], "bonds": [], "anchors": []}
+    result = {"atoms": [], "bonds": [], "anchors": [int(token) - 1 for token in anchors.split()]}
     conf = molecule.GetConformer()
     for atom in molecule.GetAtoms():
         position = conf.GetAtomPosition(atom.GetIdx())
@@ -114,6 +122,38 @@ def drawing_from_source(value):
     return result
 
 
+def drawing_to_clipboard(drawing, *, smiles=False):
+    molecule = graph_from_drawing(drawing, connected=False)
+    if smiles:
+        for atom in molecule.GetAtoms():
+            atom.SetAtomMapNum(0)
+        return Chem.MolToSmiles(molecule, isomericSmiles=True)
+    block = Chem.MolToMolBlock(molecule)
+    if drawing["anchors"]:
+        anchors = " ".join(str(index + 1) for index in drawing["anchors"])
+        return block + f">  <AdsorptionAnchors>\n{anchors}\n\n$$$$\n"
+    return block
+
+
+def drawing_from_clipboard(text):
+    if isinstance(text, str) and text.lstrip().startswith("{"):
+        payload = json.loads(text)
+        return validate_clipboard_drawing(payload.get("adsorption-drawing") if isinstance(payload, dict) else None)
+    text = text.replace("\r\n", "\n").replace("\r", "\n")
+    if "\nM  END" in text:
+        if "$$$$" in text:
+            records = list(Chem.ForwardSDMolSupplier(BytesIO(text.encode("utf-8")), removeHs=False))
+            molecule = records[0] if len(records) == 1 else None
+        else:
+            molecule = Chem.MolFromMolBlock(text, removeHs=False)
+    else:
+        source = text.strip()
+        molecule = Chem.MolFromSmiles(source[7:] if source.casefold().startswith("smiles:") else source)
+    if molecule is None or not molecule.GetNumAtoms():
+        raise ValueError("剪贴板中没有可用的单分子 MOL、SDF 或 SMILES。")
+    return validate_clipboard_drawing(drawing_from_molecule(molecule, keep_layout=True))
+
+
 def validate_clipboard_drawing(drawing):
     if not isinstance(drawing, dict) or not all(isinstance(drawing.get(k), list) for k in ("atoms", "bonds", "anchors")):
         raise ValueError("剪贴板中没有可用的分子图。")
@@ -121,6 +161,74 @@ def validate_clipboard_drawing(drawing):
     if any(type(index) is not int or not 0 <= index < len(drawing["atoms"]) for index in drawing["anchors"]):
         raise ValueError("剪贴板分子图含无效锚点。")
     return drawing
+
+
+def align_ring(template, drawing, bond_index):
+    """Fit a ring on a compatible bond. Keep the existing atoms and bond."""
+    bond = drawing["bonds"][bond_index]
+    atoms = drawing["atoms"]
+    first, second = atoms[bond["i"]], atoms[bond["j"]]
+    dx, dy = second["x"] - first["x"], second["y"] - first["y"]
+    template_atoms = template["atoms"]
+    if bond.get("stereo") or math.hypot(dx, dy) < 1e-6:
+        return None
+    targets = first["symbol"], second["symbol"]
+    candidates = []
+    for edge in template["bonds"]:
+        i, j = edge["i"], edge["j"]
+        if edge["order"] != bond["order"]:
+            continue
+        symbols = template_atoms[i]["symbol"], template_atoms[j]["symbol"]
+        if symbols == targets[::-1]:
+            i, j = j, i
+        elif symbols != targets:
+            continue
+        a, b = template_atoms[i], template_atoms[j]
+        sx, sy = b["x"] - a["x"], b["y"] - a["y"]
+        length_sq = sx * sx + sy * sy
+        if length_sq < 1e-6:
+            continue
+        for sign in (1, -1):
+            points = []
+            for atom in template_atoms:
+                x, y = atom["x"] - a["x"], atom["y"] - a["y"]
+                along = (x * sx + y * sy) / length_sq
+                across = sign * (y * sx - x * sy) / length_sq
+                points.append((first["x"] + along * dx - across * dy,
+                               first["y"] + along * dy + across * dx))
+            clearance = min((math.hypot(x - atom["x"], y - atom["y"])
+                             for index, (x, y) in enumerate(points) if index not in (i, j)
+                             for atom in atoms if atom is not first and atom is not second), default=float("inf"))
+            candidates.append((clearance, points, {i: bond["i"], j: bond["j"]}))
+    if not candidates:
+        return None
+    clearance, points, shared = max(candidates, key=lambda item: item[0])
+    if clearance < 0.32 * math.hypot(dx, dy):
+        return None
+    return points, shared
+
+
+def merge_drawings(drawing, fragment, *, shared=None):
+    """Append a fragment while remapping its graph indices and preserving existing identities."""
+    shared = shared or {}
+    merged = deepcopy(drawing)
+    atoms = merged["atoms"]
+    index_map = dict(shared)
+    next_map = max((int(atom.get("map", index + 1)) for index, atom in enumerate(atoms)), default=0) + 1
+    for index, atom in enumerate(fragment["atoms"]):
+        if index in index_map:
+            continue
+        index_map[index] = len(atoms)
+        atoms.append({**atom, "map": next_map})
+        next_map += 1
+    for bond in fragment["bonds"]:
+        i, j = bond["i"], bond["j"]
+        if i in shared and j in shared:
+            continue
+        merged["bonds"].append({**bond, "i": index_map[i], "j": index_map[j],
+                                "stereo_atoms": [index_map[a] for a in bond.get("stereo_atoms", [])]})
+    merged["anchors"] = list(dict.fromkeys([*merged["anchors"], *(index_map[i] for i in fragment["anchors"])]))
+    return merged
 
 
 def place_drawing(drawing, x, y):

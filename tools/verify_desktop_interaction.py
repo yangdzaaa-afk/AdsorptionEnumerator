@@ -136,6 +136,8 @@ def run(evidence, work, *, record=False):
         root.lift()
         root.update()
         window_sizes = {"initial": [root.winfo_width(), root.winfo_height()]}
+        width, height = window_sizes["initial"]
+        compact_size = f"{min(820, width)}x{min(690, height)}"
         capture_lock = threading.Lock()
         capture_native = native_window_capture(root)
 
@@ -202,6 +204,9 @@ def run(evidence, work, *, record=False):
             ids = sorted(panel.selected_ids)
             capture("02-substrate")
             assert "选中的 3 个位点" in app.next_substrate_button.cget("text")
+            measure("apply_sites_from_generation_tab", lambda: app.notebook.select(app.enumeration_tab),
+                    lambda: not panel.scope_pending and app.values["selected_site_ids"].get().split(",") == ids)
+            app.notebook.select(app.site_tab)
             measure("apply_sites_and_open_adsorbate", app.next_substrate_button.invoke,
                     lambda: app.notebook.select() == str(app.basic_tab))
             assert ids == app.values["selected_site_ids"].get().split(",")
@@ -216,25 +221,64 @@ def run(evidence, work, *, record=False):
                     lambda: editor.drawing["atoms"][0]["symbol"] == "N")
             assert inspect_drawing(editor.drawing)["formula"] == "H3NO"
             editor.clear()
+
+            def click_canvas(x, y):
+                editor.canvas.event_generate("<ButtonPress-1>", x=x, y=y)
+                editor.canvas.event_generate("<ButtonRelease-1>", x=x, y=y)
+
+            editor.ring_buttons["苯"].invoke()
+            wait_for(root, lambda: editor.tool.get() == "环模板")
+            x, y = editor.canvas.winfo_width() // 2, editor.canvas.winfo_height() // 2
+            editor.canvas.event_generate("<Motion>", x=x, y=y)
+            assert editor.canvas.find_withtag("hover")
+            measure("place_benzene_on_canvas", lambda: click_canvas(x, y), lambda: len(editor.drawing["atoms"]) == 6)
+            edge = editor.drawing["bonds"][0]
+            a, b = [editor.drawing["atoms"][edge[key]] for key in ("i", "j")]
+            mid_x, mid_y = editor.screen_point((a["x"] + b["x"]) / 2, (a["y"] + b["y"]) / 2)
+            x = round(mid_x - editor.canvas.canvasx(0))
+            y = round(mid_y - editor.canvas.canvasy(0))
+            measure("fuse_ring_on_existing_bond", lambda: click_canvas(x, y),
+                    lambda: len(editor.drawing["atoms"]) == 10)
+            assert inspect_drawing(editor.drawing)["formula"] == "C10H8"
+            editor.choose_tool("选择/移动")
+            editor.fit_view()
+            sketch = json.dumps(editor.drawing, sort_keys=True)
+            zoom = editor.zoom
+            x, y = editor.canvas.winfo_width() // 2, editor.canvas.winfo_height() // 2
+            measure("zoom_drawing", lambda: editor.canvas.event_generate("<MouseWheel>", x=x, y=y, delta=120),
+                    lambda: editor.zoom > zoom)
+            assert json.dumps(editor.drawing, sort_keys=True) == sketch
+            editor.fit_view()
+            capture("03a-ring-fusion")
+            root.geometry(compact_size)
+            wait_for(root, lambda: root.winfo_width() == min(820, width) and root.winfo_height() == min(690, height))
+            editor.fit_view()
+            capture("03b-drawing-compact")
+            for button in (*editor.tool_buttons.values(), *editor.bond_buttons.values(), *editor.ring_buttons.values()):
+                assert button.winfo_viewable() and button.winfo_width() >= button.winfo_reqwidth(), button.cget("text")
+            root.geometry(f"{width}x{height}")
+            wait_for(root, lambda: (root.winfo_width(), root.winfo_height()) == (width, height))
+            editor.clear()
+            editor.choose_bond("单键")
             x, y = editor.canvas.winfo_width() // 2, editor.canvas.winfo_height() // 2
 
             def draw_hydroxide():
-                editor.element.set("O")
-                editor.canvas.event_generate("<ButtonPress-1>", x=x, y=y)
-                editor.canvas.event_generate("<ButtonRelease-1>", x=x, y=y)
+                editor.element_buttons["O"].invoke()
+                click_canvas(x, y)
                 assert editor.atom_status.get().startswith("O  #1")
                 editor.charge.set("-1")
+                editor.property_fields[0].event_generate("<<ComboboxSelected>>")
                 editor.hydrogens.set("1")
-                editor.apply_atom_button.invoke()
-                editor.tool.set("吸附锚点")
-                editor.canvas.event_generate("<ButtonPress-1>", x=x, y=y)
-                editor.canvas.event_generate("<ButtonRelease-1>", x=x, y=y)
+                editor.property_fields[2].event_generate("<<ComboboxSelected>>")
+                editor.tool_buttons["吸附锚点"].invoke()
+                click_canvas(x, y)
                 editor.check_button.invoke()
 
             measure("draw_and_verify_hydroxide", draw_hydroxide, lambda: editor.checked_revision == editor.revision)
             assert "电荷 -1" in editor.status.get() and "H 数 1" in editor.status.get() and "锚点 [1]" in editor.status.get()
             capture("03-charged-drawing")
-            measure("charged_drawing_to_3d", editor.accept_button.invoke, lambda: app.molecule_preview._image is not None)
+            measure("charged_drawing_to_3d", editor.accept_button.invoke,
+                    lambda: app.molecule_preview._image is not None and "锚点 #1" in app.molecule_preview.info_text.get())
             assert app.values["molecular_charge"].get() == "-1"
             assert app.values["anchors"].get() == "1"
             capture("04-anchors")
@@ -256,8 +300,6 @@ def run(evidence, work, *, record=False):
             measure("edit_common_budget", change_budget, lambda: "总起点预算 64" in app.effective_settings_short.get())
             assert app.collect_config()["options"]["max_candidates"] == 64
             capture("05-generation")
-            width, height = window_sizes["initial"]
-            compact_size = f"{min(820, width)}x{min(690, height)}"
             root.geometry(compact_size)
             capture("05a-generation-compact")
             measure("review_site_and_candidate_budgets", app.generation_review_button.invoke,

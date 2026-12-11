@@ -758,6 +758,9 @@ class AdsorptionApp:
         if not hasattr(self, "back_to_setup_button"):
             return
         selected = self.notebook.select()
+        if (selected == str(self.enumeration_tab) and getattr(self, "_site_panel", None) is not None
+                and self._can_accept_drop()):
+            self._apply_pending_site_scope()
         if self.running or getattr(self, "_queue_running", False):
             target = self.cancel_button
         elif hasattr(self, "site_tab") and selected == str(self.site_tab):
@@ -854,6 +857,8 @@ class AdsorptionApp:
                 "queue_visible": bool(queue_inputs and self._queue_host.winfo_manager()),
                 "surface_camera": self.input_preview.get_state(), "molecule_camera": self.molecule_preview.get_state(),
                 "site_filter": panel.filter.get(), "site_view": panel.view_mode.get(),
+                "site_scope_pending": panel.scope_pending, "site_draft_mode": panel.selection_mode.get(),
+                "site_draft_sampling": panel.sampling_policy.get(),
                 "site_draft_ids": sorted(panel.selected_ids), "site_source": self.values["poscar"].get()}
 
     def _restore_desktop_session(self):
@@ -880,6 +885,11 @@ class AdsorptionApp:
         panel.view_mode.set(saved.get("site_view", "完整位点"))
         if saved.get("site_source") == self.values["poscar"].get():
             panel.selected_ids.update(saved.get("site_draft_ids", []))
+            if saved.get("site_draft_mode") in panel.selection_modes.values():
+                panel.selection_mode.set(saved["site_draft_mode"])
+            if saved.get("site_draft_sampling") in panel.sampling_policies.values():
+                panel.sampling_policy.set(saved["site_draft_sampling"])
+            panel.scope_pending = bool(saved.get("site_scope_pending", False))
         editor = self._molecule_editor
         drawing = saved.get("drawing")
         if isinstance(drawing, dict) and not editor.busy:
@@ -1457,7 +1467,8 @@ class AdsorptionApp:
         self.close_viewer_button = ttk.Button(actions, text="关闭三维窗口", command=self.close_native_preview, state="disabled")
         selection_actions = ttk.Frame(tools)
         selection_actions.grid(row=1, column=0, columnspan=3, sticky="ew", pady=(5, 0))
-        self.export_selected_button = ttk.Button(selection_actions, text="导出勾选的 POSCAR…", command=self.export_checked, state="disabled")
+        self.export_selected_button = ttk.Button(selection_actions, text="导出勾选的 POSCAR…", command=self.export_checked,
+                                                 state="disabled", style="Primary.TButton")
         self.export_selected_button.pack(side="right")
         ttk.Button(selection_actions, text="导出预览", command=self.preview_export).pack(side="right", padx=5)
         self.retry_excel_button = ttk.Button(selection_actions, text="重试 Excel 导出", command=self.retry_excel, state="disabled")
@@ -1574,7 +1585,19 @@ class AdsorptionApp:
         if path:
             self.values["output"].set(path)
 
+    def _apply_pending_site_scope(self):
+        panel = getattr(self, "_site_panel", None)
+        if panel is None or not panel.scope_pending:
+            return True
+        if panel.apply(advance=False):
+            return True
+        self.status.set(panel.status.get())
+        self.search_scope.set(f"待确认 · {len(panel.selected_ids)} 个位点")
+        return False
+
     def collect_config(self) -> dict:
+        if not self._apply_pending_site_scope():
+            raise InputError("site_catalog", self._site_panel.status.get())
         return parse_settings(self._settings_snapshot())
 
     def _refresh_recent(self):
@@ -1713,6 +1736,9 @@ class AdsorptionApp:
         self._show_generation_settings()
         self.generation_review.pack(fill="both", expand=True, pady=(8, 0))
         self.generation_review_text.focus_set()
+        if not self._apply_pending_site_scope():
+            self.summary_text.set(self._site_panel.status.get())
+            return
         snapshot = self._settings_snapshot()
         if self._summary_worker is not None and self._summary_worker.is_alive():
             if self._summary_config_key != snapshot:
@@ -1856,7 +1882,7 @@ class AdsorptionApp:
     def return_to_generation_setting(self, field):
         if self.running or self._closing:
             return
-        if field in {"poscar", "surface_side", "surface_region_indices", "surface_region_rule"}:
+        if field in {"poscar", "surface_side", "surface_region_indices", "surface_region_rule", "site_catalog"}:
             tab = getattr(self, "site_tab", self.basic_tab)
         elif field in {"adsorbate", "molecular_charge", "molecular_multiplicity"}:
             tab = self.basic_tab
@@ -1866,7 +1892,7 @@ class AdsorptionApp:
         if field.startswith("surface_region") and hasattr(self, "region_options"):
             from .guided_setup import open_region_options
             open_region_options(self)
-        widget = self._entries.get(field)
+        widget = self._entries.get(field) if field != "site_catalog" else None
         if widget is not None:
             self._reveal_setting(widget)
             widget.focus_set()
@@ -1897,7 +1923,8 @@ class AdsorptionApp:
             ttk.Button(switch, text="返回生成设置", command=self._show_generation_settings).pack(side="right", padx=5)
             panel = QueuePanel(host, self._settings_snapshot(), self._generate_queued,
                                on_open_result=open_result_directory, store=self.task_store, embedded=True,
-                               can_start=self._can_accept_drop, on_running=self._queue_running_changed,
+                               can_start=lambda: self._can_accept_drop() and not self._site_panel.scope_pending,
+                               on_running=self._queue_running_changed,
                                settings_provider=self._settings_snapshot)
             panel.pack(fill="both", expand=True)
             panel.show_single(getattr(self, "_single_task", None))
@@ -2120,7 +2147,9 @@ class AdsorptionApp:
         _set_text(self.generation_inputs, f"基底\n{surface}\n\n吸附物\n{molecule}")
         ids = [item for item in values["selected_site_ids"].split(",") if item]
         scope = {"pool": "指定中心", "reference": "指定起点", "combination": "指定多齿组合"}
-        if ids:
+        if self._site_panel.scope_pending:
+            scope_text = f"待确认 · {len(self._site_panel.selected_ids)} 个位点"
+        elif ids:
             scope_text = f"{scope.get(values['site_selection_mode'], '指定位置')} · {len(ids)} 个"
         elif values["surface_region_indices"]:
             scope_text = "表面原子选区"
@@ -2265,7 +2294,7 @@ class AdsorptionApp:
         self.notebook.select(self.site_tab)
         self.status.set("新任务已准备；请选择表面文件并输入分子。之前结果保留在原目录。")
 
-    def _apply_settings(self, values):
+    def _apply_settings(self, values, *, preserve_site_draft=False):
         self._input_pick_undo = []
         previous = self._applying_settings
         self._applying_settings = True
@@ -2273,6 +2302,16 @@ class AdsorptionApp:
             self._apply_settings_values(values)
         finally:
             self._applying_settings = previous
+        current = self._settings_snapshot()
+        panel = self._site_panel
+        if (panel.result or panel.busy) and not panel.matches_settings(current):
+            panel.invalidate()
+            self._queue_surface_preview(show=False)
+        if not preserve_site_draft:
+            panel.restore_scope(current)
+            panel.show_page(panel.page)
+            panel.sync_sites()
+            panel.refresh_actions()
         self._update_controls()
 
         if hasattr(self, "effective_settings"):
@@ -2327,7 +2366,8 @@ class AdsorptionApp:
 
     def reuse_task(self, change):
         from .task_store import reuse_settings
-        self._apply_settings(reuse_settings(self._settings_snapshot(), change=change))
+        self._apply_settings(reuse_settings(self._settings_snapshot(), change=change),
+                             preserve_site_draft=change == "molecule")
         self.notebook.select(self.basic_tab if change == "molecule" else self.site_tab)
         self.status.set("已沿用基底；请填写新分子并重新选择分子锚点。" if change == "molecule" else "已沿用分子；请选择新基底并重新指定表面区域。")
 
@@ -4028,6 +4068,7 @@ class AdsorptionApp:
         self._reference_window = None
         if window is not None and self.embedded_preview in previews:
             self.embedded_preview.grid(in_=self.preview_frame, row=1, column=0, sticky="nsew")
+            self.embedded_preview.set_comparing(False)
             self.compare_button.configure(text="同视角对照")
         for preview in previews:
             if preview is self.embedded_preview:
@@ -4104,6 +4145,8 @@ class AdsorptionApp:
             self.embedded_preview.grid(in_=host, row=1, column=1, sticky="nsew", pady=0)
             # grid(in_=...) changes the geometry container, not the viewport's Tk parent.
             self.embedded_preview.lift(host)
+            preview.set_comparing(True)
+            self.embedded_preview.set_comparing(True)
             self._reference_window = host
             self._reference_previews = [preview, self.embedded_preview]
             self.compare_button.configure(text="关闭对照")

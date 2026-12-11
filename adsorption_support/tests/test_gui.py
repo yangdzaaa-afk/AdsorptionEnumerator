@@ -177,6 +177,9 @@ def tk_root(monkeypatch):
         def set_expanded(self, value):
             self.expanded = value
 
+        def set_comparing(self, value):
+            self.comparing = value
+
         def get_state(self):
             return self.state
 

@@ -15,6 +15,38 @@ import tkinter as tk
 from tkinter import filedialog, ttk
 
 
+TOOLS = (("画键", "绘制原子和键"), ("选择/移动", "框选或移动"), ("删除", "删除原子或键"), ("吸附锚点", "标记吸附锚点"))
+BONDS = (("单键", "1"), ("双键", "2"), ("三键", "3"), ("芳香键", ""), ("实楔键", ""), ("虚楔键", ""))
+RINGS = (("苯", "c1ccccc1"), ("吡啶", "n1ccccc1"), ("呋喃", "o1cccc1"),
+         ("咪唑", "c1ncc[nH]1"), ("萘", "c1ccc2ccccc2c1"))
+TOOL_PATHS = {
+    "画键": (((3, 15), (15, 3), (18, 6), (6, 18), (3, 18), (3, 15)),),
+    "选择/移动": (((4, 3), (4, 17), (8, 13), (11, 18), (14, 16), (11, 11), (17, 10), (4, 3)),),
+    "删除": (((3, 12), (11, 4), (17, 10), (10, 17), (7, 17), (3, 12)), ((7, 8), (13, 14))),
+    "吸附锚点": (((5, 10), (10, 5), (15, 10), (10, 15), (5, 10)),
+             ((10, 2), (10, 5)), ((10, 15), (10, 18)), ((2, 10), (5, 10)), ((15, 10), (18, 10))),
+    "单键": (((3, 10), (17, 10)),),
+    "双键": (((3, 7), (17, 7)), ((3, 13), (17, 13))),
+    "三键": (((3, 5), (17, 5)), ((3, 10), (17, 10)), ((3, 15), (17, 15))),
+    "芳香键": (((3, 6), (17, 6)), ((3, 13), (6, 13)), ((9, 13), (11, 13)), ((14, 13), (17, 13))),
+    "实楔键": (((3, 10), (17, 5), (17, 15), (3, 10)), ((6, 10), (17, 8)), ((6, 10), (17, 12))),
+    "虚楔键": (((5, 9), (5, 11)), ((9, 8), (9, 12)), ((13, 6), (13, 14)), ((17, 4), (17, 16))),
+    "缩小": (((4, 10), (16, 10)),),
+    "放大": (((4, 10), (16, 10)), ((10, 4), (10, 16))),
+    "适合画布": (((3, 8), (3, 3), (8, 3)), ((12, 3), (17, 3), (17, 8)),
+                 ((17, 12), (17, 17), (12, 17)), ((8, 17), (3, 17), (3, 12))),
+}
+
+
+def ring_icon(size, radius=8):
+    return tuple((10 + radius * math.sin(2 * math.pi * index / size),
+                  10 - radius * math.cos(2 * math.pi * index / size)) for index in range(size + 1))
+
+
+TOOL_PATHS.update({f"{size} 元环": (ring_icon(size),) for size in range(3, 9)})
+TOOL_PATHS["苯"] = (ring_icon(6), ring_icon(16, radius=4))
+
+
 def _chemistry(name, *args, **kwargs):
     from . import drawing_chemistry
     return getattr(drawing_chemistry, name)(*args, **kwargs)
@@ -38,6 +70,9 @@ class MoleculeEditor:
         self.checked_valences = []
         self.events = queue.Queue()
         self.busy = self.closed = False
+        self.zoom = 1.0
+        self.template = self.template_name = None
+        self.pointer = None
         self.tool = tk.StringVar(self.window, value="画键")
         self.element = tk.StringVar(self.window, value="C")
         self.order = tk.StringVar(self.window, value="单键")
@@ -48,46 +83,37 @@ class MoleculeEditor:
         self.status = tk.StringVar(self.window, value="点击添加原子，拖动画键。")
         box = ttk.Frame(self.window, padding=8)
         box.pack(fill="both", expand=True)
-        line = ttk.Frame(box)
-        line.pack(fill="x", pady=(0, 6))
-        for name, label in (("画键", "画键"), ("选择/移动", "选择"), ("删除", "删除"), ("吸附锚点", "锚点")):
-            ttk.Radiobutton(line, text=label, value=name, variable=self.tool).pack(side="left", padx=(0, 6))
+        self.build_tools(box)
         if sidebars:
             left, right = sidebars
         else:
             left = right = box
-        palette = ttk.Frame(left, padding=(2, 8))
+        palette = ttk.Frame(left, padding=(3, 4))
         palette.pack(fill="x")
         ttk.Label(palette, text="元素").grid(row=0, column=0, columnspan=3, sticky="w")
         for index, symbol in enumerate(("C", "N", "O", "S", "H", "P")):
-            ttk.Radiobutton(palette, text=symbol, variable=self.element, value=symbol).grid(
-                row=1 + index // 3, column=index % 3, sticky="w", padx=(0, 6), pady=3)
+            button = ttk.Button(palette, text=symbol, width=3, style="Tool.TButton",
+                                command=lambda value=symbol: self.element.set(value))
+            button.grid(row=1 + index // 3, column=index % 3, sticky="w", padx=(0, 4), pady=2)
+            self.element_buttons[symbol] = button
         ttk.Combobox(palette, textvariable=self.element, values=("F", "Cl", "Br", "I", "B", "Si"),
                      width=6).grid(row=3, column=0, columnspan=3, sticky="w")
-        ttk.Label(palette, text="键型").grid(row=4, column=0, columnspan=3, sticky="w", pady=(8, 2))
-        ttk.Combobox(palette, textvariable=self.order, values=("单键", "双键", "三键", "芳香键", "实楔键", "虚楔键"),
-                     state="readonly", width=10).grid(row=5, column=0, columnspan=3, sticky="w")
-        templates = ttk.Menubutton(palette, text="环模板")
-        templates.grid(row=6, column=0, columnspan=3, sticky="w", pady=(8, 0))
-        menu = tk.Menu(templates, tearoff=False)
-        for size in range(3, 9):
-            menu.add_command(label=f"{size} 元环", command=lambda n=size: self.insert_template("C1" + "C" * (n - 1) + "1"))
-        for label, smiles in (("苯", "c1ccccc1"), ("吡啶", "n1ccccc1"), ("呋喃", "o1cccc1"),
-                              ("咪唑", "c1ncc[nH]1"), ("萘", "c1ccc2ccccc2c1")):
-            menu.add_command(label=label, command=lambda graph=smiles: self.insert_template(graph))
-        templates.configure(menu=menu)
         props = ttk.LabelFrame(right, text="选中原子", padding=8)
         props.pack(fill="x", pady=(4, 8))
         self.atom_status = tk.StringVar(self.window, value="从画布选择原子")
         ttk.Label(props, textvariable=self.atom_status).grid(row=0, column=0, columnspan=2, sticky="w")
+        self.property_atom = None
+        self.property_fields = []
         for row, (title, variable, values) in enumerate((
             ("电荷", self.charge, ("-2", "-1", "0", "1", "2")),
             ("自由基电子", self.radicals, ("0", "1", "2")),
             ("显式氢", self.hydrogens, ("自动", "0", "1", "2", "3", "4"))), 1):
             ttk.Label(props, text=title).grid(row=row, column=0, sticky="w", padx=(0, 6), pady=2)
-            ttk.Combobox(props, textvariable=variable, values=values, width=5).grid(row=row, column=1, sticky="w")
-        self.apply_atom_button = ttk.Button(props, text="应用属性", command=self.apply_atom)
-        self.apply_atom_button.grid(row=4, column=0, columnspan=2, sticky="w", pady=(5, 0))
+            field = ttk.Combobox(props, textvariable=variable, values=values, width=5, state="disabled")
+            field.grid(row=row, column=1, sticky="w")
+            for event in ("<<ComboboxSelected>>", "<Return>", "<FocusOut>"):
+                field.bind(event, self.apply_atom)
+            self.property_fields.append(field)
         self.canvas = tk.Canvas(box, background="white", highlightthickness=1,
                                 highlightbackground="#CBD5E1", takefocus=True,
                                 scrollregion=(-12000, -12000, 12000, 12000), confine=False)
@@ -101,7 +127,10 @@ class MoleculeEditor:
         self.canvas.bind("<KeyRelease-space>", lambda _: setattr(self, "pan_mode", False))
         self.canvas.bind("<FocusOut>", lambda _: setattr(self, "pan_mode", False))
         self.canvas.bind("<Motion>", self.pointer_moved)
-        self.canvas.bind("<Leave>", lambda _: setattr(self, "hover_atom", None))
+        self.canvas.bind("<Leave>", self.pointer_left)
+        self.canvas.bind("<MouseWheel>", self.wheel_zoom)
+        self.canvas.bind("<Button-4>", lambda event: self.wheel_zoom(event, 1))
+        self.canvas.bind("<Button-5>", lambda event: self.wheel_zoom(event, -1))
         for event in ("<Button-3>", "<Control-Button-1>"):
             self.canvas.bind(event, self.context_menu)
         self.pan_mode = False
@@ -127,8 +156,107 @@ class MoleculeEditor:
             self.window.protocol("WM_DELETE_WINDOW", self.close)
         self.timer_host = parent
         self.poll_id = None
+        for variable in (self.tool, self.order, self.element):
+            variable.trace_add("write", self.refresh_tools)
+        from .desktop_workbench import PALETTES
+        background, panel, ink, muted, border, accent, selected = PALETTES["light"]
+        self.recolor(dict(background=background, panel=panel, ink=ink, muted=muted,
+                          border=border, accent=accent, selected=selected))
         if source:
             self.load_source(source)
+
+    def build_tools(self, box):
+        from .desktop_workbench import hint
+
+        self.tool_buttons, self.bond_buttons, self.element_buttons, self.ring_buttons = {}, {}, {}, {}
+        self.icon_buttons = {}
+        row = ttk.Frame(box)
+        row.pack(fill="x")
+
+        def arrange_groups(container, first, second):
+            first.grid(row=0, column=0, sticky="w")
+            second.grid(row=1, column=0, sticky="w")
+            stacked = True
+
+            def arrange(event):
+                nonlocal stacked
+                gap = 8
+                narrow = event.width < first.winfo_reqwidth() + second.winfo_reqwidth() + gap
+                if narrow != stacked:
+                    stacked = narrow
+                    second.grid_configure(row=1 if stacked else 0, column=0 if stacked else 1,
+                                          padx=(0, 0) if stacked else (gap, 0))
+
+            container.bind("<Configure>", arrange)
+
+        def icon(parent, name, help_text, command):
+            button = ttk.Button(parent, text=name, style="Tool.TButton", command=command)
+            button.pack(side="left", padx=(0, 2))
+            hint(button, help_text)
+            self.icon_buttons[name] = button
+            return button
+
+        drawing_tools, bond_tools = ttk.Frame(row), ttk.Frame(row)
+        for name, help_text in TOOLS:
+            self.tool_buttons[name] = icon(drawing_tools, name, help_text, lambda value=name: self.choose_tool(value))
+        for name, key in BONDS:
+            help_text = f"{name} ({key})" if key else name
+            self.bond_buttons[name] = icon(bond_tools, name, help_text, lambda value=name: self.choose_bond(value))
+        arrange_groups(row, drawing_tools, bond_tools)
+
+        rings = ttk.Frame(box)
+        rings.pack(fill="x", pady=(2, 5))
+        common_rings = ttk.Frame(rings)
+        for size in range(3, 9):
+            label = f"{size} 元环"
+            smiles = "C1" + "C" * (size - 1) + "1"
+            button = ttk.Button(common_rings, text=str(size), style="Tool.TButton",
+                                command=lambda graph=smiles, title=label: self.insert_template(graph, title))
+            button.pack(side="left", padx=(0, 2))
+            hint(button, label)
+            self.ring_buttons[label] = button
+            self.icon_buttons[label] = button
+        label, smiles = RINGS[0]
+        benzene = ttk.Button(common_rings, text=label, style="Tool.TButton", command=lambda: self.insert_template(smiles, label))
+        benzene.pack(side="left", padx=(1, 2))
+        hint(benzene, "苯环 · 点击放置，可沿相容键稠合")
+        self.ring_buttons[label] = benzene
+        self.icon_buttons[label] = benzene
+        templates = ttk.Menubutton(rings, text="杂环与稠环")
+        menu = tk.Menu(templates, tearoff=False)
+        for title, graph in RINGS[1:]:
+            menu.add_command(label=title, command=lambda value=graph, name=title: self.insert_template(value, name))
+        templates.configure(menu=menu)
+        arrange_groups(rings, common_rings, templates)
+
+        view = ttk.Frame(box)
+        view.pack(side="bottom", fill="x", pady=(3, 0))
+        icon(view, "适合画布", "适合画布", self.fit_view)
+        icon(view, "缩小", "缩小画布", lambda: self.zoom_canvas(1 / 1.2))
+        icon(view, "放大", "放大画布", lambda: self.zoom_canvas(1.2))
+        self.zoom_text = tk.StringVar(self.window, value="100%")
+        ttk.Label(view, textvariable=self.zoom_text).pack(side="left", padx=3)
+
+    def choose_tool(self, name):
+        if not self.busy:
+            self.tool.set(name)
+            self.canvas.focus_set()
+
+    def choose_bond(self, name):
+        if not self.busy:
+            self.order.set(name)
+            self.choose_tool("画键")
+
+    def refresh_tools(self, *_args):
+        for buttons, selected in (
+            (self.tool_buttons, self.tool.get()),
+            (self.bond_buttons, self.order.get() if self.tool.get() == "画键" else None),
+            (self.element_buttons, self.element.get()),
+            (self.ring_buttons, self.template_name if self.tool.get() == "环模板" else None),
+        ):
+            for name, button in buttons.items():
+                button.state(("selected",) if name == selected else ("!selected",))
+        self.draw_hover()
 
     def load_source(self, source):
         if not source:
@@ -145,7 +273,8 @@ class MoleculeEditor:
         self.drawing = deepcopy(drawing)
         self.selected = None
         self.selected_atoms.clear()
-        self.atom_status.set("从画布选择原子")
+        self.hover_atom = None
+        self._refresh_atom_properties()
         self.changed()
 
     def checkpoint(self):
@@ -158,21 +287,23 @@ class MoleculeEditor:
         self.checked_revision = None
         self.checked_valences = []
         self.accept_button.configure(state="disabled")
-        self.status.set("绘图已修改；请重新核对分子式、电荷、氢数与自由基。")
+        self.status.set("绘图已修改，核对化学身份后可生成三维。")
         self.redraw()
 
     def atom_at(self, x, y):
         hits = [(math.hypot(a["x"] - x, a["y"] - y), i) for i, a in enumerate(self.drawing["atoms"])]
-        return min(hits)[1] if hits and min(hits)[0] < 21 else None
+        return min(hits)[1] if hits and min(hits)[0] * self.zoom < 16 else None
 
     def bond_at(self, x, y):
+        hits = []
         for index, bond in enumerate(self.drawing["bonds"]):
             a, b = (self.drawing["atoms"][bond[key]] for key in ("i", "j"))
             dx, dy = b["x"] - a["x"], b["y"] - a["y"]
             t = max(0, min(1, ((x - a["x"]) * dx + (y - a["y"]) * dy) / max(1, dx * dx + dy * dy)))
-            if math.hypot(a["x"] + t * dx - x, a["y"] + t * dy - y) < 8:
-                return index
-        return None
+            if .12 <= t <= .88:
+                distance = math.hypot(a["x"] + t * dx - x, a["y"] + t * dy - y)
+                hits.append((distance, index))
+        return min(hits)[1] if hits and min(hits)[0] * self.zoom < 9 else None
 
     def new_atom(self, x, y):
         self.drawing["atoms"].append({"symbol": self.element.get().strip(), "x": x, "y": y,
@@ -185,7 +316,37 @@ class MoleculeEditor:
                 "stereo": {"实楔键": "wedge", "虚楔键": "dash"}.get(self.order.get())}
 
     def pointer_moved(self, event):
-        self.hover_atom = self.atom_at(self.canvas.canvasx(event.x), self.canvas.canvasy(event.y))
+        self.pointer = self.graph_point(event.x, event.y)
+        self.hover_atom = self.atom_at(*self.pointer)
+        self.draw_hover()
+
+    def pointer_left(self, _event):
+        self.pointer = self.hover_atom = None
+        self.canvas.delete("hover")
+
+    def draw_hover(self):
+        self.canvas.delete("hover")
+        if self.pointer is None or self.busy or self.gesture is not None:
+            return
+        if self.tool.get() == "环模板" and self.template is not None:
+            proposal = self.ring_placement(*self.pointer)
+            if proposal is None:
+                x, y = self.screen_point(*self.pointer)
+                self.canvas.create_oval(x - 8, y - 8, x + 8, y + 8, outline=self.invalid_ink, width=2, tags="hover")
+            else:
+                points, _shared = proposal
+                for bond in self.template["bonds"]:
+                    a, b = (self.screen_point(*points[bond[k]]) for k in ("i", "j"))
+                    self.canvas.create_line(*a, *b, dash=(4, 3), fill=self.accent, width=2, tags="hover")
+        elif self.hover_atom is not None and self.hover_atom < len(self.drawing["atoms"]):
+            atom = self.drawing["atoms"][self.hover_atom]
+            x, y = self.screen_point(atom["x"], atom["y"])
+            self.canvas.create_oval(x - 16, y - 16, x + 16, y + 16, outline=self.accent, dash=(3, 2), tags="hover")
+        elif (bond_index := self.bond_at(*self.pointer)) is not None:
+            bond = self.drawing["bonds"][bond_index]
+            a, b = (self.drawing["atoms"][bond[key]] for key in ("i", "j"))
+            start, end = self.screen_point(a["x"], a["y"]), self.screen_point(b["x"], b["y"])
+            self.canvas.create_line(*start, *end, dash=(3, 3), fill=self.accent, width=3, tags="hover")
 
     def active_atoms(self):
         return self.selected_atoms or ({self.selected} if self.selected is not None else set())
@@ -199,6 +360,9 @@ class MoleculeEditor:
         self.redraw()
 
     def _refresh_atom_properties(self):
+        self.property_atom = self.selected if len(self.active_atoms()) == 1 else None
+        for field in self.property_fields:
+            field.configure(state="normal" if self.property_atom is not None and not self.busy else "disabled")
         if self.selected is None:
             self.atom_status.set("从画布选择原子")
         else:
@@ -214,6 +378,8 @@ class MoleculeEditor:
         symbol = event.keysym.upper()
         command = bool(event.state & (0x0004 | (0x0008 if self.window.tk.call("tk", "windowingsystem") == "aqua" else 0)))
         if command and symbol in {"A", "C", "V", "Z", "Y"}:
+            if self.busy:
+                return "break"
             if symbol == "A":
                 self.select(range(len(self.drawing["atoms"])))
             elif symbol == "C":
@@ -238,15 +404,14 @@ class MoleculeEditor:
         elif symbol in {"C", "N", "O", "S", "H", "P"}:
             self.replace_element(symbol)
         elif symbol in {"1", "2", "3"}:
-            self.order.set({"1": "单键", "2": "双键", "3": "三键"}[symbol])
-            self.tool.set("画键")
+            self.choose_bond({"1": "单键", "2": "双键", "3": "三键"}[symbol])
         else:
             return None
         return "break"
 
     def replace_element(self, symbol):
         self.element.set(symbol)
-        index = self.selected if self.selected is not None else self.hover_atom
+        index = self.hover_atom if self.hover_atom is not None else self.selected
         if index is not None and not self.busy:
             record = self.drawing["atoms"][index]
             if record["symbol"] != symbol:
@@ -259,7 +424,7 @@ class MoleculeEditor:
         if self.busy:
             return
         self.canvas.focus_set()
-        x, y = self.canvas.canvasx(event.x), self.canvas.canvasy(event.y)
+        x, y = self.graph_point(event.x, event.y)
         atom = self.atom_at(x, y)
         tool = self.tool.get()
         self.drag_origin = (x, y)
@@ -267,6 +432,9 @@ class MoleculeEditor:
         if self.pan_mode:
             self.gesture = "pan"
             self.canvas.scan_mark(event.x, event.y)
+            return
+        if tool == "环模板":
+            self.place_template(x, y)
             return
         if tool == "删除":
             if atom is not None:
@@ -334,7 +502,7 @@ class MoleculeEditor:
         if self.gesture == "pan":
             self.canvas.scan_dragto(event.x, event.y, gain=1)
             return
-        x, y = self.canvas.canvasx(event.x), self.canvas.canvasy(event.y)
+        x, y = self.graph_point(event.x, event.y)
         ox, oy = self.drag_origin
         if self.gesture == "move":
             for index in self.active_atoms():
@@ -343,14 +511,17 @@ class MoleculeEditor:
             self.redraw()
             return
         self.canvas.delete("rubber")
+        self.canvas.delete("hover")
         if self.gesture == "box":
-            self.canvas.create_rectangle(ox, oy, x, y, outline="#238098", dash=(4, 3), tags="rubber")
+            self.canvas.create_rectangle(*self.screen_point(ox, oy), *self.screen_point(x, y),
+                                         outline=self.accent, dash=(4, 3), tags="rubber")
         elif self.gesture == "bond":
             target, x, y = self.bond_end(x, y)
             if target is not None:
                 x, y = self.drawing["atoms"][target]["x"], self.drawing["atoms"][target]["y"]
             atom = self.drawing["atoms"][self.selected]
-            self.canvas.create_line(atom["x"], atom["y"], x, y, fill="#238098", tags="rubber", dash=(4, 3))
+            self.canvas.create_line(*self.screen_point(atom["x"], atom["y"]), *self.screen_point(x, y),
+                                    fill=self.accent, tags="rubber", dash=(4, 3))
 
     def release(self, event):
         gesture, self.gesture = self.gesture, None
@@ -358,7 +529,7 @@ class MoleculeEditor:
             return
         if gesture == "pan":
             return
-        x, y = self.canvas.canvasx(event.x), self.canvas.canvasy(event.y)
+        x, y = self.graph_point(event.x, event.y)
         ox, oy = self.drag_origin
         if gesture == "box":
             xmin, xmax = sorted((ox, x))
@@ -367,7 +538,7 @@ class MoleculeEditor:
                        if xmin <= atom["x"] <= xmax and ymin <= atom["y"] <= ymax}
             self.select(indices | self.active_atoms() if self.additive_selection else indices)
             return
-        if gesture == "bond" and math.hypot(x - ox, y - oy) > 20:
+        if gesture == "bond" and math.hypot(x - ox, y - oy) * self.zoom > 15:
             other, x, y = self.bond_end(x, y)
             if other is None:
                 other = self.new_atom(x, y)
@@ -393,10 +564,12 @@ class MoleculeEditor:
         if self.gesture in {"move", "bond"}:
             self.drawing = self.gesture_drawing
         self.gesture = self.drag_origin = None
+        if self.tool.get() == "环模板":
+            self.tool.set("画键")
         self.select(())
 
-    def apply_atom(self):
-        if self.selected is None or self.busy:
+    def apply_atom(self, _event=None):
+        if self.property_atom is None or self.property_atom != self.selected or self.busy:
             return
         try:
             charge, radicals = int(self.charge.get()), int(self.radicals.get())
@@ -406,8 +579,12 @@ class MoleculeEditor:
         except ValueError:
             self.status.set("请输入整数电荷、0–8 个自由基电子及显式氢数。")
             return
+        record = self.drawing["atoms"][self.property_atom]
+        changes = {"charge": charge, "radicals": radicals, "hydrogens": hydrogens}
+        if all(record.get(key, -1 if key == "hydrogens" else 0) == value for key, value in changes.items()):
+            return
         self.checkpoint()
-        self.drawing["atoms"][self.selected].update(charge=charge, radicals=radicals, hydrogens=hydrogens)
+        record.update(changes)
         self.changed()
         self._refresh_atom_properties()
 
@@ -435,10 +612,10 @@ class MoleculeEditor:
         return {"atoms": atoms, "bonds": bonds,
                 "anchors": [mapping[index] for index in self.drawing["anchors"] if index in mapping]}
 
-    def copy_selection(self):
+    def copy_selection(self, *, smiles=False):
         if self.active_atoms():
-            self.canvas.clipboard_clear()
-            self.canvas.clipboard_append(json.dumps({"adsorption-drawing": self.graph_subset(self.active_atoms())}))
+            drawing = self.graph_subset(self.active_atoms())
+            self.work("copy", lambda: _chemistry("drawing_to_clipboard", drawing, smiles=smiles))
 
     def paste(self):
         if self.busy:
@@ -447,40 +624,93 @@ class MoleculeEditor:
             text = self.canvas.clipboard_get()
         except tk.TclError:
             return
-        try:
-            graph = json.loads(text)["adsorption-drawing"]
-        except (TypeError, ValueError, KeyError):
-            self.work("insert", lambda: _chemistry("drawing_from_source", text))
-        else:
-            self.work("insert", lambda: _chemistry("validate_clipboard_drawing", graph))
+        self.work("insert", lambda: _chemistry("drawing_from_clipboard", text))
 
-    def insert_template(self, smiles):
-        self.work("insert", lambda: _chemistry("drawing_from_source", smiles))
+    def insert_template(self, smiles, title="环模板"):
+        self.work("template", lambda: (title, _chemistry("drawing_from_source", smiles)))
+
+    def ring_placement(self, x, y):
+        if (bond := self.bond_at(x, y)) is not None:
+            return _chemistry("align_ring", self.template, self.drawing, bond)
+        atoms = self.template["atoms"]
+        center_x = (min(a["x"] for a in atoms) + max(a["x"] for a in atoms)) / 2
+        center_y = (min(a["y"] for a in atoms) + max(a["y"] for a in atoms)) / 2
+        points = [(x + atom["x"] - center_x, y + atom["y"] - center_y) for atom in atoms]
+        if any(math.hypot(px - atom["x"], py - atom["y"]) < 24
+               for px, py in points for atom in self.drawing["atoms"]):
+            return None
+        return points, {}
+
+    def place_template(self, x, y):
+        proposal = self.ring_placement(x, y) if self.template is not None else None
+        if proposal is None:
+            self.status.set("请选择相容的键拼接，或将环放在画布空白处。")
+            return
+        points, shared = proposal
+        fragment = deepcopy(self.template)
+        for atom, (px, py) in zip(fragment["atoms"], points):
+            atom.update(x=px, y=py)
+        drawing = deepcopy(self.drawing)
+
+        def place():
+            merged = _chemistry("merge_drawings", drawing, fragment, shared=shared)
+            return _chemistry("validate_clipboard_drawing", merged)
+
+        self.work("place", place)
 
     def add_graph(self, graph):
-        from .drawing_chemistry import place_drawing
         self.checkpoint()
         count = len(self.drawing["atoms"])
         center = self.view_center()
         if count:
             center = (max(a["x"] for a in self.drawing["atoms"]) + 135, center[1])
-        place_drawing(graph, *center)
-        self.drawing["atoms"].extend({**a, "map": count + index + 1} for index, a in enumerate(graph["atoms"]))
-        self.drawing["bonds"].extend({**b, "i": b["i"] + count, "j": b["j"] + count,
-                                      "stereo_atoms": [i + count for i in b.get("stereo_atoms", [])]} for b in graph["bonds"])
-        self.drawing["anchors"].extend(i + count for i in graph.get("anchors", []))
+        _chemistry("place_drawing", graph, *center)
+        self.drawing = _chemistry("merge_drawings", self.drawing, graph)
         self.select(range(count, len(self.drawing["atoms"])))
         self.changed()
         self.fit_view()
 
     def view_center(self):
-        return (self.canvas.canvasx(max(300, self.canvas.winfo_width()) / 2),
-                self.canvas.canvasy(max(250, self.canvas.winfo_height()) / 2))
+        return self.graph_point(self.canvas.winfo_width() / 2, self.canvas.winfo_height() / 2)
+
+    def graph_point(self, x, y):
+        return self.canvas.canvasx(x) / self.zoom, self.canvas.canvasy(y) / self.zoom
+
+    def screen_point(self, x, y):
+        return x * self.zoom, y * self.zoom
+
+    def _set_view(self, zoom, center, screen):
+        self.zoom = min(3.0, max(.35, zoom))
+        cx, cy = self.screen_point(*center)
+        self.canvas.xview_moveto((cx - screen[0] + 12000) / 24000)
+        self.canvas.yview_moveto((cy - screen[1] + 12000) / 24000)
+        self.zoom_text.set(f"{self.zoom:.0%}")
+        self.redraw()
+
+    def zoom_canvas(self, factor, x=None, y=None):
+        if self.gesture is not None:
+            return
+        point = (self.canvas.winfo_width() / 2 if x is None else x,
+                 self.canvas.winfo_height() / 2 if y is None else y)
+        self._set_view(self.zoom * factor, self.graph_point(*point), point)
+
+    def wheel_zoom(self, event, direction=None):
+        units = direction if direction is not None else event.delta / 120
+        if direction is None and self.window.tk.call("tk", "windowingsystem") == "aqua" and abs(event.delta) < 120:
+            units = event.delta
+        self.zoom_canvas(1.12 ** max(-5, min(5, units)), event.x, event.y)
+        return "break"
 
     def fit_view(self):
-        from .drawing_chemistry import place_drawing
-        place_drawing(self.drawing, *self.view_center())
-        self.redraw()
+        if not self.drawing["atoms"]:
+            self._set_view(1.0, self.view_center(), (self.canvas.winfo_width() / 2, self.canvas.winfo_height() / 2))
+            return
+        xs, ys = ([atom[axis] for atom in self.drawing["atoms"]] for axis in ("x", "y"))
+        width, height = self.canvas.winfo_width(), self.canvas.winfo_height()
+        zoom = min(1.45, max(1, width - 54) / max(65, max(xs) - min(xs)),
+                   max(1, height - 54) / max(65, max(ys) - min(ys)))
+        center = ((min(xs) + max(xs)) / 2, (min(ys) + max(ys)) / 2)
+        self._set_view(zoom, center, (width / 2, height / 2))
 
     def rotate_selection(self, degrees=30):
         indices = self.active_atoms()
@@ -503,7 +733,8 @@ class MoleculeEditor:
         if self.hover_atom is not None and self.hover_atom not in self.active_atoms():
             self.select({self.hover_atom}, self.hover_atom)
         menu = tk.Menu(self.canvas, tearoff=False)
-        for label, command in (("复制", self.copy_selection), ("粘贴", self.paste), ("删除选择", self.delete_selected),
+        for label, command in (("复制分子", self.copy_selection), ("复制 SMILES", lambda: self.copy_selection(smiles=True)),
+                               ("粘贴分子", self.paste), ("删除选择", self.delete_selected),
                                ("顺时针旋转 30°", self.rotate_selection), ("自动排版", self.layout),
                                ("撤销", self.undo), ("重做", self.redo), ("清空绘图", self.clear)):
             menu.add_command(label=label, command=command)
@@ -541,7 +772,8 @@ class MoleculeEditor:
         for bond in self.drawing["bonds"]:
             bonded.update((bond["i"], bond["j"]))
             a, b = atoms[bond["i"]], atoms[bond["j"]]
-            x1, y1, x2, y2 = a["x"], a["y"], b["x"], b["y"]
+            x1, y1 = self.screen_point(a["x"], a["y"])
+            x2, y2 = self.screen_point(b["x"], b["y"])
             length = max(1, math.hypot(x2 - x1, y2 - y1))
             ox, oy = -(y2 - y1) / length * 4, (x2 - x1) / length * 4
             if bond.get("stereo") == "wedge":
@@ -558,12 +790,13 @@ class MoleculeEditor:
                     self.canvas.create_line(x1 + offset * ox, y1 + offset * oy, x2 + offset * ox,
                                             y2 + offset * oy, width=2, fill=ink, **options)
         selected = self.active_atoms()
+        font_size = max(10, min(21, round(14 * self.zoom ** .4)))
         for index, atom in enumerate(atoms):
-            x, y = atom["x"], atom["y"]
+            x, y = self.screen_point(atom["x"], atom["y"])
             anchor = index in self.drawing["anchors"]
             if index in selected or anchor:
                 self.canvas.create_oval(x - 19, y - 19, x + 19, y + 19,
-                    outline="#D97706" if anchor else "#2785a0", width=2)
+                    outline=self.anchor_ink if anchor else self.accent, width=2)
             caption = (str(atom["isotope"]) if atom.get("isotope") else "") + atom["symbol"]
             h = atom.get("hydrogens", -1)
             if h > 0:
@@ -572,16 +805,27 @@ class MoleculeEditor:
             caption += (str(abs(charge)) if abs(charge) > 1 else "") + ("+" if charge > 0 else "−" if charge < 0 else "")
             caption += "·" * atom.get("radicals", 0)
             if caption != "C" or index not in bonded or index in selected or anchor:
-                label = self.canvas.create_text(x, y, text=caption, font=("TkDefaultFont", 14), fill=ink)
+                label = self.canvas.create_text(x, y, text=caption, font=("TkDefaultFont", font_size), fill=ink)
                 mask = self.canvas.create_rectangle(*self.canvas.bbox(label), fill=background, outline=background)
                 self.canvas.tag_lower(mask, label)
             if index in selected or anchor:
                 self.canvas.create_text(x + 16, y + 17, text=str(index + 1), fill=ink, font=("TkDefaultFont", 9))
+        self.draw_hover()
 
     def recolor(self, palette):
+        from .desktop_workbench import toolbar_icons
+
         self.ink = palette["ink"]
+        self.accent = palette["accent"]
+        self.invalid_ink = "#FCA5A5" if palette.get("dark") else "#B42318"
+        self.anchor_ink = "#FBBF24" if palette.get("dark") else "#B45309"
+        self.tool_images = toolbar_icons(self.window, self.ink, TOOL_PATHS)
+        for name, button in self.icon_buttons.items():
+            if name in self.tool_images:
+                button.configure(image=self.tool_images[name], compound="none")
         self.canvas.configure(background=palette["panel"], highlightbackground=palette["border"],
                               highlightcolor=palette["accent"])
+        self.refresh_tools()
         self.redraw()
 
     def work(self, operation, callback):
@@ -590,6 +834,8 @@ class MoleculeEditor:
         self.busy = True
         self.check_button.configure(state="disabled")
         self.accept_button.configure(state="disabled")
+        for field in self.property_fields:
+            field.configure(state="disabled")
         self.status.set("正在校验分子图…" if operation != "save" else "正在生成三维坐标…")
         def run():
             try:
@@ -636,6 +882,9 @@ class MoleculeEditor:
         else:
             self.busy = False
             self.check_button.configure(state="normal")
+            self._refresh_atom_properties()
+            if self.checked_revision == self.revision:
+                self.accept_button.configure(state="normal")
             if error:
                 self.status.set("未完成：" + error)
             elif operation == "import":
@@ -644,6 +893,18 @@ class MoleculeEditor:
                 self.fit_view()
             elif operation == "insert":
                 self.add_graph(value)
+            elif operation == "template":
+                self.template_name, self.template = value
+                self.choose_tool("环模板")
+                self.status.set(f"{self.template_name} · 在空白处放置，或点击相容的键拼接。")
+            elif operation == "place":
+                self.checkpoint()
+                self.pointer = None
+                self.restore(value)
+            elif operation == "copy":
+                self.canvas.clipboard_clear()
+                self.canvas.clipboard_append(value)
+                self.status.set("已复制所选分子结构。")
             elif operation == "check":
                 self.checked_revision = self.revision
                 self.checked_valences = value["valences"]

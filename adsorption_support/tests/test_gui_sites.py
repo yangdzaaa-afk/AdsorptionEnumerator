@@ -49,7 +49,11 @@ def test_independent_site_stage_shares_viewport_and_applies_real_selection(ui_ro
         panel.sync_sites(site_id)
         assert len(panel.preview.site_display["visible_ids"]) == 1
         assert len(panel.selected_ids) == 4
-        assert panel.preview.site_display["highlighted_ids"]
+        assert not panel.preview.site_display["highlighted_ids"]
+        panel.view_mode.set("当前等价组")
+        panel.sync_sites()
+        assert site_id in panel.preview.site_display["highlighted_ids"]
+        assert len(panel.selected_ids) == 4
         panel.clear_selection()
         panel.select_current_group()
         assert panel.selected_ids
@@ -125,6 +129,68 @@ def test_invalid_combination_does_not_partly_apply_catalog(ui_root, tmp_path):
         assert app.notebook.select() == str(app.site_tab)
         assert not app.values["site_catalog"].get()
         assert app.values["site_sampling_policy"].get() == "all"
+        app.notebook.select(app.enumeration_tab)
+        ui_root.update()
+        assert app.search_scope.get().startswith("待确认")
+        with pytest.raises(gui.InputError, match="2–3"):
+            app.collect_config()
+        panel.selection_mode.set("限定结合中心池")
+        config = app.collect_config()
+        assert config["options"]["selected_site_ids"] == (panel.rows[0]["site_id"],)
+        assert app.notebook.select() == str(app.enumeration_tab)
+        panel.clear_selection()
+        with pytest.raises(gui.InputError, match="至少选择"):
+            app.collect_config()
+        assert panel.apply(full_pool=True, advance=False)
+        assert app.collect_config()["options"]["selected_site_ids"] == ()
+    finally:
+        panel.close()
+
+
+def test_loading_settings_restores_scope_even_if_settings_match_applied_scope(ui_root, tmp_path, monkeypatch):
+    source = Path(__file__).parents[1] / "examples/POSCAR_Cu111"
+    app = gui.create_app(ui_root, lambda **kwargs: None, dict(gui.DEFAULTS,
+        poscar=str(source), output=str(tmp_path / "output"), off_symmetry=0))
+    app.analyze_substrate_sites()
+    panel = app._site_panel
+    try:
+        wait(ui_root, lambda: not panel.busy)
+        saved_id, draft_id = [site["site_id"] for site in panel.rows[:2]]
+        panel.toggle_site(saved_id)
+        assert panel.apply(advance=False)
+        settings_file = tmp_path / "settings.json"
+        monkeypatch.setattr(gui.filedialog, "asksaveasfilename", lambda **kw: str(settings_file))
+        app.save_settings()
+
+        panel.toggle_site(draft_id)
+        assert panel.scope_pending
+        monkeypatch.setattr(gui.filedialog, "askopenfilename", lambda **kw: str(settings_file))
+        app.load_settings()
+        app.notebook.select(app.enumeration_tab)
+        ui_root.update()
+        assert panel.selected_ids == {saved_id}
+        assert app.collect_config()["options"]["selected_site_ids"] == (saved_id,)
+    finally:
+        panel.close()
+
+
+def test_reusing_the_substrate_keeps_a_site_draft_until_starting_a_new_task(ui_root, tmp_path):
+    source = Path(__file__).parents[1] / "examples/POSCAR_Cu111"
+    app = gui.create_app(ui_root, lambda **kwargs: None, dict(gui.DEFAULTS,
+        poscar=str(source), output=str(tmp_path / "output"), off_symmetry=0))
+    app.analyze_substrate_sites()
+    panel = app._site_panel
+    try:
+        wait(ui_root, lambda: not panel.busy)
+        site_id = panel.rows[0]["site_id"]
+        panel.toggle_site(site_id)
+        app.reuse_task("molecule")
+        assert panel.scope_pending and panel.selected_ids == {site_id}
+
+        app.new_task(recommended=False)
+        assert panel.result is None
+        assert not panel.scope_pending and not panel.selected_ids
+        assert not app.values["site_catalog"].get()
     finally:
         panel.close()
 

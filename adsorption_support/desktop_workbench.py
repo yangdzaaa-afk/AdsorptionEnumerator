@@ -55,6 +55,9 @@ def apply_theme(root, mode):
     style.configure("TButton", padding=(8, 4), width=0, borderwidth=1, relief="flat", focuscolor=accent)
     style.map("TButton", background=[("pressed", selected), ("active", panel)],
               foreground=[("disabled", muted)])
+    style.configure("Tool.TButton", padding=(5, 4), anchor="center")
+    style.map("Tool.TButton", background=[("pressed", selected), ("selected", selected), ("active", panel)],
+              foreground=[("disabled", muted), ("selected", accent)])
     style.configure("Primary.TButton", background=accent, foreground="#18212c" if dark else "#ffffff")
     style.map("Primary.TButton", background=[("disabled", background), ("active", accent)],
               foreground=[("disabled", muted)])
@@ -76,7 +79,7 @@ def apply_theme(root, mode):
             "border": border, "accent": accent, "selected": selected, "dark": dark}
 
 
-def toolbar_icons(root, ink):
+def toolbar_icons(root, ink, paths=ICONS):
     try:
         from PIL import Image, ImageDraw, ImageTk
     except ImportError:
@@ -84,7 +87,7 @@ def toolbar_icons(root, ink):
     size = max(16, round(root.winfo_fpixels("14p")))
     scale = size / 5
     icons = {}
-    for name, strokes in ICONS.items():
+    for name, strokes in paths.items():
         image = Image.new("RGBA", (size * 4, size * 4))
         draw = ImageDraw.Draw(image)
         for stroke in strokes:
