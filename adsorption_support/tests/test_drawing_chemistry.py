@@ -44,8 +44,21 @@ def test_explicit_zero_hydrogens_does_not_turn_intermediate_into_parent():
                "bonds": [], "anchors": [0]}
     info = inspect_drawing(drawing)
     assert info["hydrogens"] == 1 and info["radicals"] == 2
-    drawing["atoms"][0]["hydrogens"] = 0
-    assert inspect_drawing(drawing)["hydrogens"] == 0
+    drawing["atoms"][0].update(hydrogens=0, radicals=3)
+    info = inspect_drawing(drawing)
+    assert info["hydrogens"] == 0 and info["radicals"] == 3
+
+
+@pytest.mark.parametrize(("source", "declared"), [("[OH]", 0), ("[O]", 1), ("[OH-]", 1)])
+def test_inconsistent_radical_count_is_not_silently_rewritten(source, declared, tmp_path):
+    drawing = drawing_from_source(source)
+    drawing["atoms"][0]["radicals"] = declared
+    with pytest.raises(ValueError, match="原子 #1.*自由基电子"):
+        inspect_drawing(drawing)
+    with pytest.raises(ValueError, match="原子 #1.*自由基电子"):
+        save_drawing(drawing, tmp_path)
+    assert drawing["atoms"][0]["radicals"] == declared
+    assert not list(tmp_path.iterdir())
 
 
 @pytest.mark.parametrize("source", ["[OH-]", "[O]", "[NH]O", "F/C=C\\F", "F[C@](Cl)(Br)I", "[13CH3]CO"])

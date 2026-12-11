@@ -909,7 +909,7 @@ class MoleculeEditor:
             try:
                 self.events.put((operation, callback(), None))
             except Exception as error:
-                self.events.put((operation, None, str(error)))
+                self.events.put((operation, getattr(error, "atom_index", None), str(error)))
         threading.Thread(target=run, name="molecule-drawing", daemon=True).start()
         self.poll_id = self.timer_host.after(50, self.poll)
         self._update_actions(saving_changed=self.saving)
@@ -961,6 +961,8 @@ class MoleculeEditor:
                 self._update_actions()
                 return
             if error:
+                if operation in {"check", "save"} and isinstance(value, int):
+                    self.select({value}, value)
                 self.status.set("未完成：" + error)
             elif operation in {"import", "load"}:
                 self.checkpoint()

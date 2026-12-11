@@ -16,6 +16,12 @@ from rdkit import Chem
 from rdkit.Chem import AllChem, rdMolDescriptors
 
 
+class DrawingAtomError(ValueError):
+    def __init__(self, atom_index, message):
+        self.atom_index = atom_index
+        super().__init__(f"原子 #{atom_index + 1} {message}")
+
+
 def graph_from_drawing(drawing, *, connected=True):
     atoms = drawing.get("atoms", [])
     if not atoms or len(atoms) > 500:
@@ -31,7 +37,7 @@ def graph_from_drawing(drawing, *, connected=True):
         atom.SetIsotope(int(record.get("isotope", 0)))
         hydrogen = int(record.get("hydrogens", -1))
         if int(record.get("radicals", 0)) > 0 and hydrogen < 0:
-            raise ValueError(f"原子 {index + 1} 有自由基电子，请明确显式氢数（可以为 0）。")
+            raise DrawingAtomError(index, "有自由基电子，请明确显式氢数（可以为 0）。")
         if hydrogen >= 0:
             atom.SetNoImplicit(True)
             atom.SetNumExplicitHs(hydrogen)
@@ -58,6 +64,15 @@ def graph_from_drawing(drawing, *, connected=True):
         conformer.SetAtomPosition(index, (float(atom["x"]) / 65, -float(atom["y"]) / 65, 0.))
     molecule.AddConformer(conformer)
     Chem.SanitizeMol(molecule)
+    for index, record in enumerate(atoms):
+        if "radicals" in record:
+            entered = int(record["radicals"])
+            assigned = molecule.GetAtomWithIdx(index).GetNumRadicalElectrons()
+            if entered != assigned:
+                raise DrawingAtomError(
+                    index, f"的自由基电子填写为 {entered}，当前键级、电荷和氢数对应 {assigned}。"
+                    "请修正该原子的设置后重新核对。"
+                )
     Chem.AssignChiralTypesFromBondDirs(molecule)
     Chem.AssignStereochemistry(molecule, cleanIt=True, force=True)
     for record in drawing.get("bonds", []):

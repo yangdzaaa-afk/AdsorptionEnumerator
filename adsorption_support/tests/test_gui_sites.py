@@ -2,6 +2,7 @@
 import json
 from pathlib import Path
 import time
+from unittest.mock import Mock
 
 import pytest
 
@@ -48,7 +49,7 @@ def test_independent_site_stage_shares_viewport_and_applies_real_selection(ui_ro
         panel.select_representatives()
         assert len(panel.selected_ids) == 4
         panel.view_mode.set("严格代表")
-        panel.sync_sites(site_id)
+        panel.sync_sites()
         assert len(panel.preview.site_display["visible_ids"]) == 1
         assert len(panel.selected_ids) == 4
         assert not panel.preview.site_display["highlighted_ids"]
@@ -94,6 +95,45 @@ def test_manual_atom_selection_adds_a_preserved_user_candidate(ui_root, tmp_path
         wait(ui_root, lambda: not panel.busy)
         assert len(panel.rows) == 25, panel.status.get()
         assert any(s["sources"] == ["manual"] for s in panel.rows)
+    finally:
+        panel.close()
+
+
+def test_3d_pick_reveals_the_site_and_selection_history_keeps_its_row(ui_root, tmp_path, monkeypatch):
+    source = Path(__file__).parents[1] / "examples/POSCAR_Cu111"
+    app = gui.create_app(ui_root, lambda **kwargs: None, dict(gui.DEFAULTS,
+        poscar=str(source), adsorbate="name:CO2", output=str(tmp_path / "output"), off_symmetry=0))
+    panel = app._site_panel
+    panel.page_size = 4
+    app.analyze_substrate_sites()
+    try:
+        wait(ui_root, lambda: not panel.busy)
+        chosen = panel.rows[5]
+        site_id = chosen["site_id"]
+        assert not panel.tree.exists(site_id)
+        preview_update = Mock(wraps=panel.preview.select_site)
+        monkeypatch.setattr(panel.preview, "select_site", preview_update)
+        panel.preview.callbacks["on_site"](site_id)
+        ui_root.update()
+        assert panel.page == 1
+        assert panel.tree.selection() == (site_id,)
+        assert panel.tree.focus() == site_id
+        assert str(chosen["site_index"]) in panel.tree.set(site_id, "type")
+        assert "实际坐标" in panel.detail.get()
+        assert panel.selected_ids == {site_id}
+        assert preview_update.call_count == 1
+        panel.selection_history()
+        assert panel.tree.selection() == (site_id,)
+        assert not panel.tree.set(site_id, "type").startswith("✓")
+        panel.selection_history(redo=True)
+        assert panel.tree.selection() == (site_id,)
+        assert panel.tree.set(site_id, "type").startswith("✓")
+        panel.filter.set("顶位" if chosen["site_type"] != "ontop" else "桥位")
+        panel.show_page(0)
+        panel.sync_sites()
+        assert not panel.tree.exists(site_id)
+        assert site_id not in panel.preview.site_display["visible_ids"]
+        assert app.collect_config()["options"]["selected_site_ids"] == (site_id,)
     finally:
         panel.close()
 

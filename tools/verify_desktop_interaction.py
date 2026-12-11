@@ -208,6 +208,8 @@ def run(evidence, work, *, record=False):
                     view.canvas.event_generate("<ButtonRelease-1>", x=x, y=y, when="now")
                 measure(f"pick_site_{index}", click, lambda: site_id in panel.selected_ids
                         and view._last_frame_info.get("site_selected_count") == index)
+                assert panel.tree.selection() == (site_id,) and panel.active_site == site_id
+                assert "实际坐标" in panel.detail.get()
             assert len(panel.selected_ids) == 3
             ids = sorted(panel.selected_ids)
             capture("02-substrate")

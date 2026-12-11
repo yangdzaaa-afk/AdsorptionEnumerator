@@ -16,6 +16,10 @@ from tkinter import filedialog, ttk
 TYPE_NAMES = {"ontop": "顶位", "bridge": "桥位", "hollow": "空穴位", "off_symmetry": "偏心探索"}
 
 
+def site_label(site):
+    return f"{TYPE_NAMES.get(site['site_type'], site['site_type'])} {site['site_index']}"
+
+
 def analyze_request(values, directory, preview_directory, backends, cancel):
     from .site_catalog import analyze_substrate, site_parameters, write_preview
     repeat = values.get("repeat", (1, 1, 1))
@@ -117,7 +121,7 @@ class SitePanel:
         scroll.pack(side="right", fill="y")
         self.tree.bind("<<TreeviewSelect>>", self.selected)
         self.tree.bind("<ButtonRelease-1>", self.tree_clicked)
-        self.tree.bind("<space>", lambda _: self.toggle_site(self.active_site))
+        self.tree.bind("<space>", self.tree_space)
         pages = ttk.Frame(left)
         pages.pack(fill="x", pady=(4, 0))
         ttk.Button(pages, text="‹", width=3, command=lambda: self.show_page(self.page - 1)).pack(side="left")
@@ -199,9 +203,7 @@ class SitePanel:
                 focus("sites")
             self._site_camera_keys.add(key)
 
-    def sync_sites(self, site_id=None):
-        if site_id is not None:
-            self.active_site = site_id
+    def sync_sites(self):
         mode = self.view_mode.get()
         visible = None
         highlighted = []
@@ -247,6 +249,7 @@ class SitePanel:
 
     def refresh_actions(self):
         available = self.result is not None and not self.busy
+        self.selection_text.set(f"已选 {len(self.selected_ids)} / {len(self.rows)} 个位点")
         self.full_button.configure(state="normal" if available and self.selected_ids else "disabled")
         label = "吸附物 →"
         if available:
@@ -282,9 +285,16 @@ class SitePanel:
         self.undo_stack.append(self.selected_ids.copy())
         self.undo_stack = self.undo_stack[-100:]
         self.redo_stack.clear()
+        self._set_selection(selection)
+
+    def _set_selection(self, selection):
+        changed = self.selected_ids ^ selection
         self.selected_ids = selection
         self.scope_edited()
-        self.show_page(self.page)
+        for site in self.visible_rows:
+            site_id = site["site_id"]
+            if site_id in changed:
+                self.tree.set(site_id, "type", self._row_label(site))
         self.sync_sites()
         self.refresh_actions()
 
@@ -292,11 +302,7 @@ class SitePanel:
         prior, after = (self.redo_stack, self.undo_stack) if redo else (self.undo_stack, self.redo_stack)
         if prior and not self.busy:
             after.append(self.selected_ids)
-            self.selected_ids = prior.pop()
-            self.scope_edited()
-            self.show_page(self.page)
-            self.sync_sites()
-            self.refresh_actions()
+            self._set_selection(prior.pop())
         elif not redo:
             self.app.undo_input_pick()
 
@@ -410,14 +416,15 @@ class SitePanel:
                 valid_ids = {site["site_id"] for site in self.rows}
                 if self.active_site not in valid_ids:
                     self.active_site = None
+                    self.detail.set("选择位点以查看坐标、配位和来源。")
+                else:
+                    self._inspect_site(next(site for site in self.rows if site["site_id"] == self.active_site))
                 applied = self.app.values["site_catalog"].get() == result["path"]
                 if applied and not self.scope_pending:
                     self.restore_scope(self.app._settings_snapshot())
                 else:
                     self.selected_ids.intersection_update(valid_ids)
                 self.show_page(self.page)
-                if self.active_site and self.tree.exists(self.active_site):
-                    self.tree.selection_set(self.active_site)
                 self.mount_preview(reload=True)
                 counts = "、".join(f"{TYPE_NAMES.get(k, k)} {v}" for k, v in payload["summary"]["by_type"].items())
                 self.status.set(f"{'复用缓存' if result['cache_hit'] else '分析完成'}：{len(self.rows)} 个完整位点；{counts}。"
@@ -434,8 +441,7 @@ class SitePanel:
             self.poll_id = self.app.root.after(80, self.poll)
 
     def show_page(self, page):
-        name = self.filter.get()
-        rows = [s for s in self.rows if name == "全部" or TYPE_NAMES.get(s["site_type"]) == name]
+        rows = self._filtered_sites()
         self.page = max(0, min(page, (len(rows) - 1) // self.page_size))
         self.visible_rows = rows[self.page * self.page_size:(self.page + 1) * self.page_size]
         self.tree.delete(*self.tree.get_children())
@@ -443,41 +449,66 @@ class SitePanel:
             composition = Counter(a["element"] for a in site["surface_atoms"])
             label = "".join(f"{k}{v if v != 1 else ''}" for k, v in sorted(composition.items()))
             self.tree.insert("", "end", iid=site["site_id"], values=(
-                ("✓ " if site["site_id"] in self.selected_ids else "") + TYPE_NAMES.get(site["site_type"], site["site_type"]) + f"/{len(site['surface_atoms'])}",
-                label, "+".join(site["sources"])))
+                self._row_label(site), label, "+".join(site["sources"])))
+        if self.active_site and self.tree.exists(self.active_site):
+            self.tree.selection_set(self.active_site)
+            self.tree.focus(self.active_site)
         self.page_text.set(f"{self.page + 1}/{max(1, (len(rows) + self.page_size - 1) // self.page_size)} 页 · {len(rows)} 位点")
-        self.selection_text.set(f"已选 {len(self.selected_ids)} / {len(self.rows)} 个位点")
+
+    def _row_label(self, site):
+        return ("✓ " if site["site_id"] in self.selected_ids else "") + site_label(site)
 
     def selected(self, _event=None):
         selection = self.tree.selection()
-        if not selection:
+        if not selection or selection[0] == self.active_site:
             return
         site = next(s for s in self.visible_rows if s["site_id"] == selection[0])
+        self._inspect_site(site)
+        self.sync_sites()
+
+    def _inspect_site(self, site):
+        self.active_site = site["site_id"]
         endpoints = "; ".join(f"{a['index'] + 1}:{a['element']} 镜像 {tuple(a['image'])}" for a in site["surface_atoms"])
         point = ", ".join(f"{v:.3f}" for v in site["coordinate"])
-        label = TYPE_NAMES.get(site["site_type"], site["site_type"]) + str(site["site_index"])
         from .site_backends import quality_label
-        self.detail.set(f"{label} · 实际坐标 ({point}) Å\n端点：{endpoints}\n"
+        self.detail.set(f"{site_label(site)} · 实际坐标 ({point}) Å\n端点：{endpoints}\n"
                         f"局部方向 {len(site['normals'])} 个；{site['environment']}\n{quality_label(site)}")
-        self.sync_sites(site["site_id"])
 
     def tree_clicked(self, event):
         site_id = self.tree.identify_row(event.y)
         if site_id:
             self.toggle_site(site_id)
 
+    def tree_space(self, _event):
+        if selection := self.tree.selection():
+            self.toggle_site(selection[0])
+        return "break"
+
     def toggle_site(self, site_id):
-        if self.busy or not self.result or not any(s["site_id"] == site_id for s in self.rows):
+        if self.busy or not self.result:
             return
-        self.change_selection(self.selected_ids ^ {site_id})
-        if site_id in {s["site_id"] for s in self.visible_rows}:
-            self.tree.selection_set(site_id)
+        site = next((site for site in self.rows if site["site_id"] == site_id), None)
+        if site is None:
+            return
+        self._inspect_site(site)
+        if not self.tree.exists(site_id):
+            for index, row in enumerate(self._filtered_sites()):
+                if row["site_id"] == site_id:
+                    self.show_page(index // self.page_size)
+                    break
+        if self.tree.exists(site_id):
+            if self.tree.selection() != (site_id,):
+                self.tree.selection_set(site_id)
+            self.tree.focus(site_id)
             self.tree.see(site_id)
-        self.sync_sites(site_id)
+        self.change_selection(self.selected_ids ^ {site_id})
+
+    def _filtered_sites(self):
+        name = self.filter.get()
+        return [site for site in self.rows if name == "全部" or TYPE_NAMES.get(site["site_type"]) == name]
 
     def filtered_ids(self):
-        name = self.filter.get()
-        return {s["site_id"] for s in self.rows if name == "全部" or TYPE_NAMES.get(s["site_type"]) == name}
+        return {site["site_id"] for site in self._filtered_sites()}
 
     def select_filtered(self):
         self.change_selection(self.selected_ids | self.filtered_ids())

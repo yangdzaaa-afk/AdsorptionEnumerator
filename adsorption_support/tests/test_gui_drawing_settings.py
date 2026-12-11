@@ -170,6 +170,15 @@ def test_drawing_spin_is_validated_and_applied_with_the_drawing(ui_root, tmp_pat
     drawing["anchors"] = [0]
     editor.restore(drawing)
     assert editor.multiplicity.get() == ""
+    editor.drawing["atoms"][0]["radicals"] = 0
+    app.next_molecule_button.invoke()
+    wait(ui_root, lambda: not editor.busy)
+    assert "自由基电子填写为 0" in editor.status.get()
+    assert editor.selected == 0
+    assert editor.drawing["atoms"][0]["radicals"] == 0
+    assert app.values["adsorbate"].get() == "name:CO2"
+    editor.radicals.set("1")
+    editor.apply_atom()
     editor.multiplicity_entry.insert(0, "1")
     app.next_molecule_button.invoke()
     wait(ui_root, lambda: not editor.busy)
