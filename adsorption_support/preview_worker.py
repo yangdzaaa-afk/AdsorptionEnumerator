@@ -211,16 +211,17 @@ def _apply_camera_command(drawing, request, viewport_size=None):
 
 def _run(output_dir):
     protocol = _protocol_stream()
-    requests = _Requests()
-    reader = threading.Thread(target=requests.read_stdin, name="preview-request-reader", daemon=True)
-    reader.start()
-
-    # Import heavyweight GUI/science modules only in the isolated process.
+    # Initialize native libraries before the pipe reader starts blocking.
+    # The Windows worker stalled loading NumPy with that reader already active.
+    from adsorption_support.viewer import MolecularRenderer
+    from adsorption_support.viewer_scene import build_scene
     from vtkmodules.vtkRenderingCore import vtkRenderWindow, vtkWindowToImageFilter
     from vtkmodules.vtkIOImage import vtkPNGWriter
     from vtkmodules.vtkImagingCore import vtkImageResize
-    from adsorption_support.viewer import MolecularRenderer
-    from adsorption_support.viewer_scene import build_scene
+
+    requests = _Requests()
+    reader = threading.Thread(target=requests.read_stdin, name="preview-request-reader", daemon=True)
+    reader.start()
 
     directory = Path(output_dir)
     directory.mkdir(parents=True, exist_ok=True)
