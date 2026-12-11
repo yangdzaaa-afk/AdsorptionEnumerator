@@ -172,7 +172,12 @@ def run(evidence, work, *, record=False):
         try:
             capture("01-start")
             panel, view = app._site_panel, app.input_preview
-            measure("import_to_site_view", lambda: app._drop_files(SimpleNamespace(data=str(surface)), field="poscar"),
+            drop_data = root.tk.call("string", "range", (str(surface),), 0, "end")
+
+            def import_surface():
+                assert app._drop_files(SimpleNamespace(data=drop_data), field="poscar") == "copy", app.status.get()
+
+            measure("import_to_site_view", import_surface,
                     lambda: panel.result and view._image is not None and view._last_frame_info.get("site_count", 0) > 0)
             assert not panel.selected_ids
             camera_before = view.get_state()["cameras"].get(view.get_state()["camera_key"])

@@ -50,8 +50,14 @@ def test_worker_renders_and_restores_camera_for_same_surface_key(tmp_path,remote
     environment.update(OMP_NUM_THREADS="1", OPENBLAS_NUM_THREADS="1",
                        MKL_NUM_THREADS="1", VTK_SMP_MAX_THREADS="2")
     environment['ADSORPTION_VIEWER_PROFILE']='remote'if remote else'local'
+    worker_entry = textwrap.dedent("""
+        import faulthandler
+        from adsorption_support.preview_worker import main
+        faulthandler.dump_traceback_later(12)
+        raise SystemExit(main())
+    """)
     process = subprocess.Popen(
-        [sys.executable, "-m", "adsorption_support.preview_worker", str(output)],
+        [sys.executable, "-c", worker_entry, str(output)],
         cwd=Path(__file__).resolve().parents[2], env=environment,
         stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
         text=True, encoding="utf-8", bufsize=1,
@@ -66,17 +72,19 @@ def test_worker_renders_and_restores_camera_for_same_surface_key(tmp_path,remote
             try:
                 event = events.get(timeout=45)
             except queue.Empty:
-                if process.poll() is None:
+                exit_before_timeout = process.poll()
+                if exit_before_timeout is None:
                     process.terminate()
                     process.wait(timeout=5)
                 stderr = process.stderr.read()
-                pytest.fail(f"No {expected} for {payload['op']} (worker exit {process.returncode}): {stderr}")
+                pytest.fail(f"No {expected} for {payload['op']} (worker exit before timeout: {exit_before_timeout}): {stderr}")
             if event.get("request_id") == payload["request_id"]:
                 assert event["event"] != "error", event
                 if event["event"] == expected:
                     return event
 
     try:
+        request({"op": "ping", "request_id": 0}, "pong")
         first = request({"op": "load", "request_id": 1, "revision": 1,
                          "path": str(poscar), "metadata_path": str(metadata),
                          "camera_key": "run|top", "size": [480, 360]})

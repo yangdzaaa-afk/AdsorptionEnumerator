@@ -27,9 +27,10 @@ jobs:
       - name: Install software OpenGL for the hosted Windows desktop
         uses: pyvista/setup-headless-display-action@64a01f40f6d177dfcc261cdc4e8aafba95260cfc
         with:
-          mesa3d-version: '24.3.0'
+          mesa3d-release: '24.3.0'
           install-mesa3d-offscreen: 'true'
       - name: Render the Cu(111) sample with VTK
+        id: vtk-probe
         timeout-minutes: 2
         run: |
           New-Item -ItemType Directory -Force evidence/windows | Out-Null
@@ -40,10 +41,9 @@ jobs:
         timeout-minutes: 3
         run: python -m pytest -v -p no:cacheprovider 'adsorption_support/tests/test_preview_worker.py::test_worker_renders_and_restores_camera_for_same_surface_key[False]' adsorption_support/tests/test_preview_worker.py::test_actual_tk_viewport_lifecycle_state_and_latest_scene_are_isolated
       - name: Verify the native workbench
-        if: ${{ !cancelled() }}
         run: python tools/verify.py gui
       - name: Capture the Windows workbench and Qt prototype
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && steps.vtk-probe.outcome == 'success' }}
         run: |
           python tools/verify_desktop_interaction.py evidence/windows --work workbench-test-data --record
           if ($LASTEXITCODE -ne 0) {
