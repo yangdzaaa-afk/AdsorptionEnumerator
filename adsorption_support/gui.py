@@ -2138,7 +2138,7 @@ class AdsorptionApp:
             self.result_settings_button.grid_remove()
 
     def _update_generation_summary(self, values):
-        from .workflow_controls import MODEL_MODES, model_choices, model_description
+        from .workflow_controls import MODEL_MODES
 
         surface = Path(values["poscar"]).name or "待导入"
         molecule = values["adsorbate"] or "待输入"
@@ -2163,15 +2163,24 @@ class AdsorptionApp:
         if values["research_goal"] == "training_data":
             mode = "训练用途 · 单点评价"
         _set_text(self.model_mode_text, mode)
+        self._update_generation_model(values)
+
+    def _update_generation_model(self, values, *, refresh=False):
+        from .workflow_controls import model_choices, model_description
+
         raw = values["backend_json"]
-        if raw != getattr(self, "_model_described_config", None):
-            models = model_choices(raw)
-            self._model_description = model_description(models[0]) if models else ("选择模型…", "")
+        if refresh or raw != getattr(self, "_model_described_config", None):
+            choices = model_choices(raw)
+            self._model_descriptions = [model_description(model) for model in (choices if refresh else choices[:1])]
             self._model_described_config = raw
-        name, detail = self._model_description
-        active = values["model_enabled"] and values["backend_enabled"]
-        _set_text(self.model_name_text, name if active else "几何候选 · 选择模型…")
-        _set_text(self.generation_model, detail if active else "模型未启用")
+        models = self._model_descriptions
+        if values["model_enabled"] and values["backend_enabled"] and models:
+            _set_text(self.model_name_text, models[0].name)
+            _set_text(self.generation_model, models[0].detail)
+        else:
+            _set_text(self.model_name_text, "几何候选 · 选择模型…")
+            _set_text(self.generation_model, "模型未启用")
+        return models
 
     def _invalidate_site_configuration(self, *_args):
         if self._closing or self._applying_settings:
@@ -2179,9 +2188,7 @@ class AdsorptionApp:
         panel = self._site_panel
         if not panel.result or panel.matches_settings(self._settings_snapshot()):
             return
-        panel.invalidate()
-        for field, value in (("site_catalog", ""), ("selected_site_ids", ""), ("site_combinations", "[]")):
-            self.values[field].set(value)
+        panel.invalidate(clear_applied=True)
         self._queue_surface_preview(show=False)
         self.status.set("基底分析设置已变更，正在更新位点。既有结果仍可浏览。")
 
@@ -2305,7 +2312,7 @@ class AdsorptionApp:
         current = self._settings_snapshot()
         panel = self._site_panel
         if (panel.result or panel.busy) and not panel.matches_settings(current):
-            panel.invalidate()
+            panel.invalidate(clear_applied=preserve_site_draft)
             self._queue_surface_preview(show=False)
         if not preserve_site_draft:
             panel.restore_scope(current)

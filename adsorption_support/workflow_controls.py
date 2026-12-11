@@ -1,7 +1,8 @@
 """Small desktop controls for the shared, editable scientific workflow."""
 
 import json
-from dataclasses import asdict
+from dataclasses import asdict, dataclass
+from pathlib import Path
 
 from .backend_config import BackendOptions, RESEARCH_GOALS, SCREENING_STRATEGIES, TRAINING_OUTPUTS, load_backend_config
 from .workflow import PRESET_VERSION, recommended_backend
@@ -122,7 +123,6 @@ MODEL_MODES = {"screen_relax": "单点评价 + 预优化", "single_point": "仅�
 def build(app, common, frame):
     import tkinter as tk
     from tkinter import filedialog, ttk
-    from pathlib import Path
 
     from .desktop_workbench import disclosure, hint
 
@@ -178,7 +178,8 @@ def build(app, common, frame):
         models = backend["models"]
         backend["models"] = [models[index], *models[:index], *models[index + 1:]]
         app._apply_settings({**settings, "backend_json": json.dumps(backend, ensure_ascii=False),
-                             "model_enabled": True, "soap_enabled": True, "backend_enabled": True})
+                             "model_enabled": True, "soap_enabled": True, "backend_enabled": True},
+                            preserve_site_draft=True)
 
     def load(path):
         if not path:
@@ -189,7 +190,7 @@ def build(app, common, frame):
             for key in ("joint_torsions", "experimental_multidentate", "torsion_max_evaluations",
                         "training_perturbations", "perturbation_scales", "fit_evaluation_budget", "direction_budget_policy"):
                 controls.pop(key)
-            app._apply_settings({**app._settings_snapshot(), **controls})
+            app._apply_settings({**app._settings_snapshot(), **controls}, preserve_site_draft=True)
             app.status.set("已载入本地模型配置。请核对权重、主要模型和评价方式。")
         except (OSError, ValueError, TypeError) as error:
             app.status.set(f"未载入模型配置：{error}")
@@ -202,12 +203,10 @@ def build(app, common, frame):
     def refresh_menu():
         models_menu.delete(0, "end")
         models_menu.add_command(label="几何候选（关闭模型）", command=lambda: app.values["model_enabled"].set(False))
-        for index, model in enumerate(model_choices(app.values["backend_json"].get())):
-            name = model.get("name") or model["kind"]
-            model_path = Path(model["path"]).expanduser()
-            available = model_path.exists() and model.get("enabled", True)
-            models_menu.add_command(label=f"{name} · {model_path.name}" if available else f"{name} · 不可用",
-                                    state="normal" if available else "disabled", command=lambda i=index: use_model(i))
+        models = app._update_generation_model(app._settings_snapshot(), refresh=True)
+        for index, model in enumerate(models):
+            models_menu.add_command(label=model.label, state="normal" if model.selectable else "disabled",
+                                    command=lambda i=index: use_model(i))
         configured = Path(__file__).resolve().parent.parent / ".backends"
         profiles = sorted(configured.glob("backend-*.json"))
         models_menu.add_separator()
@@ -253,28 +252,67 @@ def build(app, common, frame):
 
 def model_choices(raw):
     try:
-        return list((json.loads(raw or "{}")).get("models", ()))
+        models = json.loads(raw or "{}").get("models", [])
+        if isinstance(models, list) and all(isinstance(model, dict) for model in models):
+            return models
     except (AttributeError, TypeError, ValueError):
-        return []
+        pass
+    return []
+
+
+@dataclass(frozen=True)
+class ModelDescription:
+    name: str
+    label: str
+    detail: str
+    selectable: bool
 
 
 def model_description(model):
-    from pathlib import Path
-
+    from .model_artifacts import checkpoint_present
     from .model_routing import profile_for
 
-    weight_path = model.get("path")
-    weight = Path(weight_path).expanduser() if weight_path else None
     try:
-        profile = profile_for(model)
-        system = {"adsorption": "吸附界面", "bulk": "体相", "molecule": "分子"}.get(profile["system"], "适用体系未核验")
+        profile = profile_for(model) or {}
     except (AttributeError, KeyError, TypeError, ValueError):
-        profile, system = {}, "适用体系未核验"
-    name = model.get("name") or model.get("kind", "本地模型")
-    installation = "权重已找到" if weight is not None and weight.exists() else "权重缺失"
+        profile = {}
+    system = {"adsorption": "吸附界面", "bulk": "体相", "molecule": "分子"}.get(profile.get("system"), "适用体系未核验")
+    name = str(model.get("name") or model.get("kind") or "本地模型")
+    weight = model.get("path")
+    python = model.get("python")
+    public_catalog = model.get("kind") == "public_catalog"
+    # Inspect local paths here. The existing runtime checks catalog manifests,
+    # imports the model, and evaluates applicability for the actual inputs.
+    try:
+        weights_present = isinstance(weight, str) and bool(weight) and (
+            Path(weight).expanduser().exists() if public_catalog else checkpoint_present(model))
+    except (OSError, RuntimeError, ValueError):
+        weights_present = False
+    try:
+        interpreter_present = not python or (isinstance(python, str) and Path(python).expanduser().is_file())
+    except (OSError, RuntimeError, ValueError):
+        interpreter_present = False
+    selectable = False
     if not model.get("enabled", True):
         installation = "已停用"
-    detail = "\n".join((f"{name} · {installation}", weight.name if weight else "未指定权重",
-                        f"{system} · {profile.get('reference', '参考方法未核验')}",
-                        f"运行设备 {model.get('device') or '自动'}"))
-    return name, detail
+    elif not weights_present:
+        installation = "权重缺失或不完整" if weight else "未指定权重"
+    elif not interpreter_present:
+        installation = "专用解释器缺失"
+    else:
+        installation = "权重路径已找到" if public_catalog else "权重已找到"
+        selectable = True
+    weight_name = Path(weight).name if isinstance(weight, str) and weight else "未指定权重"
+    label = " · ".join((name, weight_name, system, installation))
+    reference = profile.get("reference", "unverified")
+    reference = "参考方法未核验" if reference == "unverified" else reference
+    details = [f"{name} · {installation}", weight_name, f"{system} · {reference}"]
+    for key, title in (("head", "模型头"), ("task", "模型任务"), ("adapter", "适配器"), ("weight_ref", "目录条目")):
+        if model.get(key):
+            details.append(f"{title} {model[key]}")
+    if selectable:
+        device = str(model.get("device") or "cpu").upper()
+        details.append(f"{device} · {model.get('threads', 1)} 线程 · 运行待核验")
+    elif model.get("disabled_reason"):
+        details.append(str(model["disabled_reason"]))
+    return ModelDescription(name, label, "\n".join(details), selectable)

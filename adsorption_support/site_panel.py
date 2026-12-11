@@ -213,7 +213,7 @@ class SitePanel:
             self.change_selection(self.selected_ids | {s["site_id"] for s in self.rows
                                                        if s["exact_equivalence_id"] == active["exact_equivalence_id"]})
 
-    def invalidate(self):
+    def invalidate(self, *, clear_applied=False):
         if self.busy:
             self.cancel.set()
         self.result = self.active_site = None
@@ -228,6 +228,9 @@ class SitePanel:
         self.detail.set("选择位点以查看坐标、配位和来源。")
         self.show_page(0)
         self.refresh_actions()
+        if clear_applied:
+            for field, value in (("site_catalog", ""), ("selected_site_ids", ""), ("site_combinations", "[]")):
+                self.app.values[field].set(value)
 
     def refresh_actions(self):
         available = self.result is not None and not self.busy

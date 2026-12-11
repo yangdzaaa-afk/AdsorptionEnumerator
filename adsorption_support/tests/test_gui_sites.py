@@ -6,6 +6,7 @@ import pytest
 
 from adsorption_support import gui
 from adsorption_support.tests import test_gui as base_gui
+from adsorption_support.workflow_controls import fields
 
 
 @pytest.fixture
@@ -170,6 +171,47 @@ def test_loading_settings_restores_scope_even_if_settings_match_applied_scope(ui
         ui_root.update()
         assert panel.selected_ids == {saved_id}
         assert app.collect_config()["options"]["selected_site_ids"] == (saved_id,)
+    finally:
+        panel.close()
+
+
+def test_model_picker_reports_local_files_and_preserves_a_pending_site_scope(ui_root, tmp_path, monkeypatch):
+    from adsorption_support.task_store import atomic_json
+
+    source = Path(__file__).parents[1] / "examples/POSCAR_Cu111"
+    weights = tmp_path / "surface.model"
+    weights.touch()
+    first = {"kind": "mace", "name": "Cu 主模型", "path": str(weights),
+             "head": "oc20_usemppbe", "profile": "mace-mh1-oc20-pbe"}
+    missing = {**first, "name": "缺解释器模型", "python": str(tmp_path / "absent" / "python")}
+    backend = {"models": [first, missing]}
+    app = gui.create_app(ui_root, lambda **kwargs: None, dict(gui.DEFAULTS, poscar=str(source),
+        output=str(tmp_path / "output"), off_symmetry=0, **fields(backend)))
+    app.analyze_substrate_sites()
+    panel = app._site_panel
+    try:
+        wait(ui_root, lambda: not panel.busy)
+        site_id = panel.rows[0]["site_id"]
+        panel.toggle_site(site_id)
+        picker = app._entries["model_enabled"]
+        menu = picker.nametowidget(picker.cget("menu"))
+        ui_root.tk.call(menu.cget("postcommand"))
+        assert "surface.model" in menu.entrycget(1, "label")
+        assert "吸附界面" in menu.entrycget(1, "label")
+        assert "专用解释器缺失" in menu.entrycget(2, "label")
+        assert menu.entrycget(2, "state") == "disabled"
+        menu.invoke(1)
+        assert panel.scope_pending and panel.selected_ids == {site_id}
+        assert "oc20_usemppbe" in app.generation_model.get()
+        profile = tmp_path / "backend.json"
+        atomic_json(profile, backend)
+        monkeypatch.setattr(gui.filedialog, "askopenfilename", lambda **kwargs: str(profile))
+        app.browse_backend_config()
+        assert panel.scope_pending and panel.selected_ids == {site_id}
+        assert app.collect_config()["options"]["selected_site_ids"] == (site_id,)
+        atomic_json(profile, {**backend, "site_backends": ["native"]})
+        app.browse_backend_config()
+        assert not panel.result and not app.values["site_catalog"].get()
     finally:
         panel.close()
 
