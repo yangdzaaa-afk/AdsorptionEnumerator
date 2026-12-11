@@ -414,8 +414,8 @@ def run(evidence, work, *, record=False):
                 output.set(previous_output)
 
             app._save_browser_state()
-            failed_run = work / "backend-startup-failure"
-            shutil.copytree(result, failed_run)
+            failed_run = Path(tempfile.mkdtemp(prefix="backend-startup-failure-", dir=work))
+            shutil.copytree(result, failed_run, dirs_exist_ok=True)
             metadata_path = failed_run / "metadata.json"
             metadata = json.loads(metadata_path.read_text(encoding="utf-8"))
             metadata["backend_refinement"] = {"status": "failed", "error": "模拟后处理初始化失败"}
