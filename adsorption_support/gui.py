@@ -370,6 +370,32 @@ def _display(value) -> str:
     return str(value)
 
 
+def _displayed_settings(values, field_names, site_types, binding_kinds):
+    values = {**values, **(values.get("options") or {})}
+    values.pop("options", None)
+    if "distance_policy" in values or "distance_scales" in values:
+        values["distance_policy"] = resolve_distance_policy(values)
+    if "search_strategy" in values:
+        values["search_strategy"] = resolve_search_strategy(values)
+    from .workflow_controls import fields
+    if "backend" in values:
+        values = {**fields(values["backend"], enabled=values["backend"] is not None), **values}
+    elif values.get("backend_json"):
+        values = {**fields(json.loads(values["backend_json"]),
+                           enabled=values.get("backend_enabled", False)), **values}
+    displayed = {}
+    for key, value in values.items():
+        if key in field_names:
+            if key in CHOICE_FIELDS:
+                value = CHOICE_FIELDS[key].get(value, value)
+            if key == "site_combinations" and not isinstance(value, str):
+                value = json.dumps(value)
+            displayed[key] = value if isinstance(value, bool) else _display(value)
+    displayed["site_types"] = tuple(key for key in site_types if key in values.get("site_types", DEFAULTS["site_types"]))
+    displayed["binding_kinds"] = tuple(key for key in binding_kinds if key in values.get("binding_kinds", DEFAULTS["binding_kinds"]))
+    return displayed
+
+
 def _read_result_rows(result: dict) -> list[dict]:
     root = Path(result["output"])
     if (root / "metadata.json").is_file() and (root / "manifest.csv").is_file():
@@ -539,6 +565,7 @@ class AdsorptionApp:
         self._native_stop_deadline = None
         self._native_kill_sent = False
         self.result = None
+        self._run_settings_snapshot = None
         self._result_rows = []
         self._page = 0
         self._checked_files = set()
@@ -1158,7 +1185,13 @@ class AdsorptionApp:
         frame.rowconfigure(0, weight=0)
         frame.rowconfigure(4, weight=3)
         frame.rowconfigure(6, weight=0)
-        ttk.Label(frame, textvariable=self.progress_text).grid(row=0, column=0, sticky="w")
+        progress = ttk.Frame(frame)
+        progress.grid(row=0, column=0, sticky="ew")
+        progress.columnconfigure(0, weight=1)
+        ttk.Label(progress, textvariable=self.progress_text).grid(row=0, column=0, sticky="w")
+        self.result_settings_button = ttk.Button(progress, text="结果对应旧配置 · 查看差异", command=self.show_setting_changes)
+        self.result_settings_button.grid(row=0, column=1, sticky="e", padx=(6, 0))
+        self.result_settings_button.grid_remove()
         stats = ttk.Frame(frame)
         stats.grid(row=2, column=0, sticky="ew", pady=(0, 5))
         self.stats_detail = ttk.Frame(stats)
@@ -1545,7 +1578,7 @@ class AdsorptionApp:
         try:
             self.task_store.save_defaults(self._settings_snapshot())
             if self.result and self.result.get("output"):
-                snapshot = dict(getattr(self, "_run_settings_snapshot", self._settings_snapshot()))
+                snapshot = self._run_settings_snapshot or self._settings_snapshot()
                 self.task_store.remember_run(self.result["output"], snapshot.get("task_name") or None,
                                              snapshot)
             self._refresh_recent()
@@ -1649,8 +1682,12 @@ class AdsorptionApp:
         return frame
 
     def show_setting_changes(self):
-        baseline = getattr(self, "_run_settings_snapshot", self._settings_baseline) if self.result else self._settings_baseline
-        changes = compare_settings(baseline, self._settings_snapshot())
+        baseline = self._run_settings_snapshot if self.result else self._settings_baseline
+        if baseline is None:
+            messagebox.showinfo("设置比较", "此结果缺少生成设置记录。", parent=self.root)
+            return
+        current = self._settings_snapshot()
+        changes = compare_settings(baseline, {key: current.get(key) for key in baseline})
         if not changes:
             messagebox.showinfo("设置比较", "当前设置与上次生成相同。", parent=self.root)
             return
@@ -2046,9 +2083,16 @@ class AdsorptionApp:
         if hasattr(self, "summary_text") and getattr(self, "_summary_config_key", None) is not None:
             if self._summary_config_key != values:
                 self.summary_text.set("设置已修改；请重新查看本次生成摘要。")
-        baseline = getattr(self, "_run_settings_snapshot", self._settings_baseline)
-        if self.result and not self.running and values != baseline:
-            self.status.set("设置已修改，当前显示上一次运行结果；再次生成会创建新一轮记录。")
+        self._update_result_settings_notice(values)
+
+    def _update_result_settings_notice(self, values):
+        baseline = self._run_settings_snapshot or {}
+        changed = self.result is not None and any(values.get(key) != value for key, value in baseline.items())
+        visible = bool(self.result_settings_button.winfo_manager())
+        if changed and not visible:
+            self.result_settings_button.grid()
+        elif visible and not changed:
+            self.result_settings_button.grid_remove()
 
     def _update_generation_summary(self, values):
         from .workflow_controls import MODEL_MODES, model_choices, model_description
@@ -2183,6 +2227,7 @@ class AdsorptionApp:
         self._save_browser_state()
         self._cancel_browser_save()
         self.result = None
+        self._run_settings_snapshot = None
         self._result_rows = []
         self._checked_files.clear()
         self._current_index = None
@@ -2218,30 +2263,14 @@ class AdsorptionApp:
             self._settings_changed()
 
     def _apply_settings_values(self, values):
-        values = {**values, **(values.get("options") or {})}
-        values.pop("options", None)
-        if "distance_policy" in values or "distance_scales" in values:
-            values["distance_policy"] = resolve_distance_policy(values)
-        if "search_strategy" in values:
-            values["search_strategy"] = resolve_search_strategy(values)
-        if "backend" in values:
-            from .workflow_controls import fields
-            values = {**fields(values["backend"], enabled=values["backend"] is not None), **values}
-        elif values.get("backend_json"):
-            from .workflow_controls import fields
-            values = {**fields(json.loads(values["backend_json"]),
-                              enabled=values.get("backend_enabled", False)), **values}
+        values = _displayed_settings(values, self.values, self.site_values, self.binding_values)
         for key, value in values.items():
             if key in self.values:
-                if key in CHOICE_FIELDS:
-                    value = CHOICE_FIELDS[key].get(value, value)
-                if key == "site_combinations" and not isinstance(value, str):
-                    value = json.dumps(value)
-                self.values[key].set(value if isinstance(value, bool) else _display(value))
+                self.values[key].set(value)
         for key, variable in self.site_values.items():
-            variable.set(key in values.get("site_types", DEFAULTS["site_types"]))
+            variable.set(key in values["site_types"])
         for key, variable in self.binding_values.items():
-            variable.set(key in values.get("binding_kinds", DEFAULTS["binding_kinds"]))
+            variable.set(key in values["binding_kinds"])
         if hasattr(self, "show_experimental") and any(key in values for key in EXPERIMENT_KEYS):
             selected = any(self.values[k].get() not in (DEFAULTS[k], CHOICE_FIELDS.get(k, {}).get(DEFAULTS[k], _display(DEFAULTS[k])))
                            for k in EXPERIMENT_KEYS)
@@ -2788,10 +2817,6 @@ class AdsorptionApp:
             self.status.set(f"已打开结果：{len(rows):,} 个构型，{len(missing):,} 个文件缺失。" if missing else f"已打开结果：{len(rows):,} 个构型。")
             if metadata.get("report_error"):
                 self._append_log(f"Excel 导出未完成：{metadata['report_error']}；可点击重试 Excel 导出。")
-            if kind == "restore":
-                restored = self._load_run_settings(result, metadata)
-                if restored and compare_settings(restored, self._settings_snapshot()):
-                    self.status.set("已恢复当前输入。结果区显示上次运行的构型。")
         elif kind == "export":
             self.status.set(f"已导出 {value['count']:,} 个 POSCAR：{value['output']}")
             self._append_log(f"勾选导出：{value['output']}；文件及哈希见 selection.json。")
@@ -3240,12 +3265,16 @@ class AdsorptionApp:
                 self._run_metadata = json.loads(Path(result["metadata"]).read_text(encoding="utf-8"))
             except (OSError, ValueError):
                 self._run_metadata = {}
-        if self._task_kind == "reopen":
+        if self._task_kind in {"reopen", "restore", "curation"}:
             restored = self._load_run_settings(result, self._run_metadata)
-            if restored is not None:
+            if restored is None:
+                self._run_settings_snapshot = None
+            elif self._task_kind == "reopen":
                 self._apply_settings(restored)
                 self._run_settings_snapshot = self._settings_snapshot()
                 self._settings_baseline = dict(self._run_settings_snapshot)
+            else:
+                self._run_settings_snapshot = _displayed_settings(restored, self.values, self.site_values, self.binding_values)
         elif self._task_kind == "generate":
             self._run_settings_snapshot = dict(getattr(self, "_submitted_settings", self._settings_snapshot()))
             self._settings_baseline = dict(self._run_settings_snapshot)
@@ -3258,6 +3287,7 @@ class AdsorptionApp:
                 })
             except (OSError, ValueError, TypeError) as error:
                 self._append_log(f"任务设置未保存：{error}；核心结果仍可浏览。")
+        self._update_result_settings_notice(self._settings_snapshot())
         state = load_browser_state(result["output"])
         if state.get("state_storage"):
             self._append_log(f"浏览状态保存在个人目录：{state['state_storage']}")

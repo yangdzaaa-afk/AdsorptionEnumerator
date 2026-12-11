@@ -380,9 +380,27 @@ def test_loading_different_settings_keeps_comparison_against_generated_run(tk_ro
     app._apply_settings({**settings, "adsorbate": "name:water"})
     messages = []
     monkeypatch.setattr(gui.messagebox, "showinfo", lambda _title, text, **_kwargs: messages.append(text))
-    app.show_setting_changes()
+    app.status.set("已更新筛选")
+    assert app.result_settings_button.winfo_manager() == "grid"
+    app.result_settings_button.invoke()
     assert "name:water" in messages[0]
     assert app._run_settings_snapshot["adsorbate"] == "CO2"
+
+
+def test_result_restored_with_new_draft_keeps_recorded_settings(tk_root, settings, tmp_path):
+    app = gui.create_app(tk_root, lambda **_kwargs: {}, {**settings, "max_candidates": 64})
+    result = _result(tmp_path)
+    recorded = {**app._settings_snapshot(), "max_candidates": 80}
+    task = {"schema_version": gui.TASK_SETTINGS_VERSION, "settings": recorded}
+    (Path(result["output"]) / "task_settings.json").write_text(json.dumps(task), encoding="utf-8")
+
+    app._selection_task_done("restore", (result, [], {}), None)
+
+    assert app.values["max_candidates"].get() == "64"
+    assert app._run_settings_snapshot["max_candidates"] == "80"
+    assert app.result_settings_button.winfo_manager() == "grid"
+    app.values["max_candidates"].set("80")
+    assert app.result_settings_button.winfo_manager() == ""
 
 
 def test_new_task_clears_inputs_and_selections_without_removing_previous_files(tk_root, settings, tmp_path):

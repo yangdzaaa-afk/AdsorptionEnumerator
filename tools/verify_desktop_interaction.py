@@ -260,6 +260,8 @@ def run(evidence, work, *, record=False):
             assert app.embedded_preview.canvas.winfo_width() >= 280
             result = app.result["output"]
 
+            app.values["max_candidates"].set("65")
+            assert app.result_settings_button.winfo_manager() == "grid"
             app.preview_export()
             catalog = Path(tempfile.mkdtemp(prefix="desktop-export-", dir=work))
             askdirectory = gui.filedialog.askdirectory
@@ -275,6 +277,9 @@ def run(evidence, work, *, record=False):
             assert sha256((selection_path.parent / exported["file"]).read_bytes()).hexdigest() == exported["sha256"]
             assert sha256((Path(result) / exported["source_file"]).read_bytes()).hexdigest() == exported["source_sha256"]
             capture("08-export")
+            assert app.result_settings_button.winfo_manager() == "grid"
+            app.values["max_candidates"].set("64")
+            assert app.result_settings_button.winfo_manager() == ""
             app.hide_result_analysis()
 
             output = app.values["output"]
