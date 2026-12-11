@@ -205,8 +205,6 @@ def build_preparation(app):
     electron.columnconfigure(1, weight=1)
     app._entry(electron, 0, "molecular_charge", "净电荷", width=6)
     app._entry(electron, 1, "molecular_multiplicity", "自旋多重度", width=6)
-    ttk.Button(right, text="生成与筛选 →", style="Primary.TButton",
-               command=lambda: app.notebook.select(app.enumeration_tab)).pack(anchor="w", pady=(10, 0))
     edit_host.tkraise()
     refresh_input_context(app)
 
