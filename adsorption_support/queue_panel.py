@@ -49,12 +49,18 @@ def retry_pair(item, corrected_input=None):
 
 
 class QueuePanel(ttk.Frame):
-    def __init__(self, parent, settings, generate_callback, *, on_open_result=None, store=None):
+    def __init__(self, parent, settings, generate_callback, *, on_open_result=None, store=None,
+                 embedded=False, can_start=None, on_running=None, settings_provider=None):
         super().__init__(parent, padding=12)
         self.settings = deepcopy(settings)
         self.generate_callback = generate_callback
         self.on_open_result = on_open_result
         self.store = store or TaskStore()
+        self.embedded = embedded
+        self.can_start = can_start
+        self.on_running = on_running
+        self.settings_provider = settings_provider
+        self.single_item = None
         self.events = queue.SimpleQueue()
         self.cancel_event = threading.Event()
         self.worker = None
@@ -68,17 +74,16 @@ class QueuePanel(ttk.Frame):
         self._after = None
         self.columnconfigure(0, weight=1)
         self.rowconfigure(4, weight=1)
-        ttk.Label(self, text="多个中间体逐项运行；一个输入失败后，其他配对继续。",
-                  wraplength=720).grid(row=0, column=0, sticky="w")
+        ttk.Label(self, text="表面与分子配对", font=("TkDefaultFont", 12, "bold")).grid(row=0, column=0, sticky="w")
         inputs = ttk.Frame(self)
         inputs.grid(row=1, column=0, sticky="ew", pady=8)
         inputs.columnconfigure((0, 1), weight=1)
-        ttk.Label(inputs, text="分子输入（每行一条，支持 name: / smiles: / CAS / 文件）").grid(row=0, column=0, sticky="w")
-        ttk.Label(inputs, text="基底路径（每行一个；留空沿用当前基底）").grid(row=0, column=1, sticky="w", padx=(10, 0))
-        self.molecules = tk.Text(inputs, height=4, width=40, wrap="none")
+        ttk.Label(inputs, text="分子（每行一个）").grid(row=0, column=0, sticky="w")
+        ttk.Label(inputs, text="基底（留空则沿用）").grid(row=0, column=1, sticky="w", padx=(8, 0))
+        self.molecules = tk.Text(inputs, height=4, width=12, wrap="none")
         self.molecules.grid(row=1, column=0, sticky="ew")
         self.molecules.insert("1.0", str(settings.get("adsorbate") or ""))
-        self.surfaces = tk.Text(inputs, height=4, width=40, wrap="none")
+        self.surfaces = tk.Text(inputs, height=4, width=12, wrap="none")
         self.surfaces.grid(row=1, column=1, sticky="ew", padx=(10, 0))
         tools = ttk.Frame(self)
         tools.grid(row=2, column=0, sticky="ew")
@@ -87,12 +92,15 @@ class QueuePanel(ttk.Frame):
         self.prepare_button = ttk.Button(tools, text="更新配对清单", command=self.prepare)
         self.prepare_button.pack(side="left", padx=6)
         self.status = tk.StringVar(self, value="请核对配对清单后运行。")
-        ttk.Label(self, textvariable=self.status, wraplength=760).grid(row=3, column=0, sticky="ew", pady=8)
+        from .guided_setup import _wrap
+        _wrap(ttk.Label(self, textvariable=self.status, wraplength=320), minimum=120).grid(row=3, column=0, sticky="ew", pady=6)
         area = ttk.Frame(self)
         area.grid(row=4, column=0, sticky="nsew")
         area.columnconfigure(0, weight=1)
         area.rowconfigure(0, weight=1)
-        self.tree = ttk.Treeview(area, columns=("number", "surface", "molecule", "status", "output"), show="headings", height=9)
+        self.tree = ttk.Treeview(area, columns=("number", "surface", "molecule", "status", "output"), show="headings", height=5)
+        if embedded:
+            self.tree.configure(displaycolumns=("surface", "molecule", "status"))
         for name, label, width in (("number", "编号", 45), ("surface", "基底", 130), ("molecule", "分子输入", 140),
                                    ("status", "状态", 100), ("output", "输出位置", 270)):
             self.tree.heading(name, text=label)
@@ -103,7 +111,7 @@ class QueuePanel(ttk.Frame):
         self.tree.configure(yscrollcommand=scrollbar.set)
         self.tree.bind("<<TreeviewSelect>>", self._selected)
         self.detail = tk.StringVar(self, value="清单中的路径是输出父目录；实际运行创建独立 queue 子目录，原结果不会被覆盖。")
-        ttk.Label(self, textvariable=self.detail, wraplength=760).grid(row=5, column=0, sticky="ew", pady=6)
+        _wrap(ttk.Label(self, textvariable=self.detail, wraplength=320), minimum=120).grid(row=5, column=0, sticky="ew", pady=4)
         edit = ttk.Frame(self)
         edit.grid(row=6, column=0, sticky="ew")
         edit.columnconfigure(1, weight=1)
@@ -113,14 +121,14 @@ class QueuePanel(ttk.Frame):
         self.correction_entry.grid(row=0, column=1, sticky="ew")
         actions = ttk.Frame(self)
         actions.grid(row=7, column=0, sticky="ew", pady=(8, 0))
-        self.start_button = ttk.Button(actions, text="运行清单中的配对", command=self.start)
-        self.start_button.pack(side="left")
-        self.stop_button = ttk.Button(actions, text="停止并保留已有结果", command=self.stop, state="disabled")
-        self.stop_button.pack(side="left", padx=5)
-        self.retry_button = ttk.Button(actions, text="单独重跑选中失败项", command=self.retry, state="disabled")
-        self.retry_button.pack(side="left")
+        self.start_button = ttk.Button(actions, text="运行队列", command=self.start, style="Primary.TButton")
+        self.start_button.grid(row=0, column=0, sticky="ew")
+        self.stop_button = ttk.Button(actions, text="停止队列", command=self.stop, state="disabled")
+        self.stop_button.grid(row=0, column=1, sticky="ew", padx=4)
+        self.retry_button = ttk.Button(actions, text="重跑失败项", command=self.retry, state="disabled")
+        self.retry_button.grid(row=1, column=0, sticky="ew", pady=4)
         self.open_button = ttk.Button(actions, text="打开选中结果", command=self.open_selected, state="disabled")
-        self.open_button.pack(side="right")
+        self.open_button.grid(row=1, column=1, columnspan=2, sticky="w")
         self.prepare()
         self._after = self.after(60, self._poll)
 
@@ -138,6 +146,8 @@ class QueuePanel(ttk.Frame):
     def prepare(self):
         if self._running:
             return False
+        if self.settings_provider is not None:
+            self.settings = self.settings_provider()
         try:
             self.pairs = make_pairs(*self._source(), self.settings)
         except (ValueError, OSError) as error:
@@ -152,6 +162,7 @@ class QueuePanel(ttk.Frame):
         for index, item in enumerate(self.pairs, start=1):
             target = root / "<新队列>" / f"{index:03d}_{file_label(item['name'])}"
             self.tree.insert("", "end", iid=str(index), values=(index, Path(item["poscar"]).name, item["adsorbate"], "待运行", str(target)))
+        self.show_single(self.single_item)
         self.status.set(f"共 {len(self.pairs)} 个表面－分子配对；核对清单后点击运行。输出父目录：{root}")
         self._selected()
         return True
@@ -159,13 +170,17 @@ class QueuePanel(ttk.Frame):
     def start(self):
         if self._running:
             return
-        if self._prepared_source != self._source():
+        if (self._prepared_source != self._source()
+                or self.settings_provider is not None and self.settings_provider() != self.settings):
             self.prepare()
             return
         if self.pairs:
             self._run(self.pairs)
 
     def _run(self, pairs):
+        if self.can_start is not None and not self.can_start():
+            self.status.set("请等待当前任务完成或停止后再运行队列。")
+            return
         self.cancel_event = threading.Event()
         self.result = None
         self._set_running(True)
@@ -186,6 +201,8 @@ class QueuePanel(ttk.Frame):
 
     def _set_running(self, running):
         self._running = running
+        if self.on_running is not None:
+            self.on_running(running)
         for widget in (self.start_button, self.prepare_button, self.add_button):
             widget.configure(state="disabled" if running else "normal")
         for widget in (self.molecules, self.surfaces, self.correction_entry):
@@ -212,6 +229,19 @@ class QueuePanel(ttk.Frame):
         if "items" in value and entries:
             current = selected[0] if selected and self.tree.exists(selected[0]) else str(entries[0]["index"])
             self.tree.selection_set(current)
+        self.show_single(self.single_item)
+
+    def show_single(self, item):
+        self.single_item = item
+        if item is None:
+            return
+        index = str(item["index"])
+        self.items[index] = item
+        row = ("单项", Path(item["poscar"]).name, item["input"], STATUS_LABELS.get(item["status"], item["status"]), item["output"] or "")
+        if self.tree.exists(index):
+            self.tree.item(index, values=row)
+        else:
+            self.tree.insert("", 0, iid=index, values=row)
 
     def _poll(self):
         if self._closed:
@@ -282,7 +312,10 @@ class QueuePanel(ttk.Frame):
         if self._after is not None:
             self.after_cancel(self._after)
             self._after = None
-        self.winfo_toplevel().destroy()
+        if getattr(self, "embedded", False):
+            self.destroy()
+        else:
+            self.winfo_toplevel().destroy()
 
     def destroy(self):
         """Cancel polling before Tk tears down the frame.

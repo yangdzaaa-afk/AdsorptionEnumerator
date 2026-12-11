@@ -114,9 +114,11 @@ class TaskStore:
         atomic_json(self.path, value)
         return deepcopy(value)
 
-    def save_defaults(self, settings):
+    def save_defaults(self, settings, *, desktop=None):
         value = self.load()
         value["defaults"] = _json_value(settings)
+        if desktop is not None:
+            value["desktop"] = _json_value(desktop)
         return self._save(value)
 
     def remember_run(self, output, name=None, settings=None):

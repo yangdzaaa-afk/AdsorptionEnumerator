@@ -412,29 +412,24 @@ class MolecularRenderer:
                 sites = [selected, *(s for s in sites if s["site_id"] != self.selected_site)]
         return sites
 
-    def pick_site(self, x, y):
-        candidates = []
+    def projected_sites(self):
         for site in self._visible_sites()[:2000]:
             point = np.asarray(site["coordinate"]) + .85 * np.asarray(site["normals"][0])
             self.renderer.SetWorldPoint(*point, 1.)
             self.renderer.WorldToDisplay()
             px, py, depth = self.renderer.GetDisplayPoint()
-            if 0 <= depth <= 1 and np.hypot(x - px, y - py) <= 9:
-                candidates.append((depth, site["site_id"]))
+            if 0 <= depth <= 1:
+                yield site["site_id"], px, py, depth
+
+    def pick_site(self, x, y):
+        candidates = [(depth, site_id) for site_id, px, py, depth in self.projected_sites()
+                      if np.hypot(x - px, y - py) <= 9]
         return min(candidates)[1] if candidates else None
 
     def sites_in_box(self, x0, y0, x1, y1):
         xmin, xmax = sorted((x0, x1))
         ymin, ymax = sorted((y0, y1))
-        result = []
-        for site in self._visible_sites()[:2000]:
-            point = np.asarray(site["coordinate"]) + .85 * np.asarray(site["normals"][0])
-            self.renderer.SetWorldPoint(*point, 1.)
-            self.renderer.WorldToDisplay()
-            x, y, z = self.renderer.GetDisplayPoint()
-            if xmin <= x <= xmax and ymin <= y <= ymax and 0 <= z <= 1:
-                result.append(site["site_id"])
-        return result
+        return [site_id for site_id, x, y, _ in self.projected_sites() if xmin <= x <= xmax and ymin <= y <= ymax]
 
     def export_png(self, destination, scale=1):
         path = Path(destination).expanduser().resolve()

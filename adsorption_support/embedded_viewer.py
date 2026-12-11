@@ -213,24 +213,40 @@ class EmbeddedPreview(ttk.Frame):
         controls.grid(row=2, column=0, sticky="ew", pady=(5, 0))
         views = ttk.Frame(controls)
         views.pack(anchor="w")
+        view_buttons = []
         for label, view in (("俯视", "top"), ("侧视", "side"), ("等轴", "isometric")):
-            ttk.Button(views, text=label, width=5,
-                       command=lambda value=view: self.choose_view(value)).pack(side="left", padx=(0, 3))
-        ttk.Button(views, text="吸附物", width=6,
-                   command=lambda: self.choose_focus("adsorbate")).pack(side="left", padx=(0, 3))
-        ttk.Button(views, text="全结构", width=6,
-                   command=lambda: self.choose_focus("whole")).pack(side="left", padx=(0, 3))
-        ttk.Button(views, text="截图…", width=6, command=self._choose_export).pack(side="left")
+            view_buttons.append(ttk.Button(views, text=label, width=4,
+                                           command=lambda value=view: self.choose_view(value)))
+        view_buttons.append(ttk.Button(views, text="吸附物", width=6, command=lambda: self.choose_focus("adsorbate")))
+        more = ttk.Menubutton(views, text="更多")
+        menu = tk.Menu(more, tearoff=False)
+        menu.add_command(label="聚焦全结构", command=lambda: self.choose_focus("whole"))
+        menu.add_command(label="导出截图…", command=self._choose_export)
+        more.configure(menu=menu)
+        view_buttons.append(more)
         options = ttk.Frame(controls)
         options.pack(anchor="w", pady=(4, 0))
         self.display = {}
+        option_buttons = []
         for field, label, default in (("show_labels", "编号", False),
                                       ("all_substrate", "全部层", True),
                                       ("show_contacts", "接触线", False),
                                       ("show_cell", "晶胞", True)):
             self.display[field] = tk.BooleanVar(self, value=default)
-            ttk.Checkbutton(options, text=label, variable=self.display[field],
-                            command=self._display_changed).pack(side="left", padx=(0, 7))
+            option_buttons.append(ttk.Checkbutton(options, text=label, variable=self.display[field], command=self._display_changed))
+
+        def arrange(event):
+            for buttons in (view_buttons, option_buttons):
+                row, column, used = 0, 0, 0
+                for button in buttons:
+                    width = button.winfo_reqwidth() + 3
+                    if column and used + width > event.width:
+                        row, column, used = row + 1, 0, 0
+                    button.grid(row=row, column=column, padx=(0, 3), sticky="w")
+                    column += 1
+                    used += width
+
+        self.bind("<Configure>", arrange, add="+")
         self.canvas.bind("<Configure>", self._resize)
         self.canvas.bind("<ButtonPress-1>", self._press)
         self.canvas.bind("<ButtonPress-2>", self._press)
@@ -452,6 +468,8 @@ class EmbeddedPreview(ttk.Frame):
                     self.on_site(event.get("site_id"))
                 elif event.get("event") == "sites" and self.on_sites is not None:
                     self.on_sites(event.get("site_ids", []))
+                elif event.get("event") == "site_projection":
+                    self._projected_sites = event.get("points", [])
                 elif event.get("event") == "exported":
                     self.info_text.set(f"图像已保存：{event['path']}")
                     self._last_preview_info = None

@@ -96,7 +96,7 @@ def test_native_advanced_choice_and_full_chinese_snapshot_roundtrip(ui_root, tmp
     assert variable.get() == SEARCH_STRATEGIES["stratified"]
     widget = next(widget for widget in app._editable
                   if isinstance(widget, gui.ttk.Combobox) and str(widget.cget("textvariable")) == str(variable))
-    assert widget.grid_info()["row"] == 6
+    assert widget.master is app.experimental_form
     assert tuple(widget.cget("values")) == tuple(SEARCH_STRATEGIES.values())
     app._apply_settings({"options": {"search_strategy": "adaptive"}})
     assert variable.get() == SEARCH_STRATEGIES["adaptive"]

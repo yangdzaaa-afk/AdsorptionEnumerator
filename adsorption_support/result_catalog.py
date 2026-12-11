@@ -9,6 +9,7 @@ from __future__ import annotations
 from copy import deepcopy
 import hashlib
 import json
+import math
 from pathlib import Path, PurePosixPath, PureWindowsPath
 
 from .result_labels import label
@@ -373,3 +374,33 @@ def view_rows(rows, view="all", refinement=None, active=None):
         result.sort(key=lambda row: next((item.get("order", 0) for item in row.get("recommendations", [])
                                          if item["refinement_id"] == target), 0))
     return result
+
+
+def energy_series(rows, refinement):
+    """Return comparable model totals grouped by round, weight and geometry stage."""
+    if not refinement:
+        return {}
+    series = {}
+    for row in rows:
+        state = row.get("structure_state", "original")
+        if state == "original":
+            record = row.get("single_point_scores", {}).get(refinement, {})
+        elif state == "pre_relaxed" and row.get("refinement_id") == refinement:
+            record = row
+        else:
+            continue
+        models = record.get("models") or []
+        if not models:
+            continue
+        try:
+            energy = float(record["model_energy_eV"])
+        except (KeyError, ValueError, TypeError):
+            continue
+        if not math.isfinite(energy):
+            continue
+        model = models[0]
+        model_name = model.get("name") or model.get("kind") or "首选模型"
+        step = "几何初态单点" if state == "original" else "预优化终点"
+        key = f"{model_name} · {step} · {refinement}"
+        series.setdefault(key, []).append(energy)
+    return series

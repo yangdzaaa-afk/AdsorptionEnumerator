@@ -1,0 +1,302 @@
+"""Run a fixed, offline desktop task and record its native window and timings."""
+
+from __future__ import annotations
+
+import argparse
+import ctypes as ct
+from hashlib import sha256
+import importlib.util
+import json
+from pathlib import Path
+import platform
+import plistlib
+import sys
+import tempfile
+import threading
+from time import perf_counter, sleep
+from types import SimpleNamespace
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+
+
+def native_window_capture(root):
+    """Return a capture callback for the task-owned window only."""
+    from PIL import ImageGrab
+
+    if sys.platform == "win32":
+        parent = ct.windll.user32.GetAncestor
+        parent.argtypes, parent.restype = (ct.c_void_p, ct.c_uint), ct.c_void_p
+        window_id = parent(root.winfo_id(), 2)
+        return lambda: ImageGrab.grab(window=window_id)
+    if sys.platform == "darwin":
+        import os
+
+        frameworks = Path("/System/Library/Frameworks")
+        cg = ct.CDLL(str(frameworks / "CoreGraphics.framework/CoreGraphics"))
+        cf = ct.CDLL(str(frameworks / "CoreFoundation.framework/CoreFoundation"))
+        cg.CGWindowListCopyWindowInfo.argtypes = (ct.c_uint32, ct.c_uint32)
+        cg.CGWindowListCopyWindowInfo.restype = ct.c_void_p
+        cf.CFPropertyListCreateData.argtypes = (ct.c_void_p, ct.c_void_p, ct.c_long, ct.c_ulong, ct.c_void_p)
+        cf.CFPropertyListCreateData.restype = ct.c_void_p
+        cf.CFDataGetLength.argtypes, cf.CFDataGetLength.restype = (ct.c_void_p,), ct.c_long
+        cf.CFDataGetBytePtr.argtypes, cf.CFDataGetBytePtr.restype = (ct.c_void_p,), ct.c_void_p
+        cf.CFRelease.argtypes, cf.CFRelease.restype = (ct.c_void_p,), None
+        windows = cg.CGWindowListCopyWindowInfo(16, 0)
+        encoded = cf.CFPropertyListCreateData(None, windows, 200, 0, None)
+        try:
+            info = plistlib.loads(ct.string_at(cf.CFDataGetBytePtr(encoded), cf.CFDataGetLength(encoded)))
+        finally:
+            cf.CFRelease(encoded)
+            cf.CFRelease(windows)
+        owned = [window for window in info if window.get("kCGWindowOwnerPID") == os.getpid()
+                 and window.get("kCGWindowLayer") == 0 and window.get("kCGWindowBounds", {}).get("Width", 0) > 500]
+        if not owned:
+            raise RuntimeError("The task-owned macOS window is not on screen")
+        window = max(owned, key=lambda item: (bool(item.get("kCGWindowIsOnscreen")), item.get("kCGWindowAlpha", 0),
+                     item["kCGWindowBounds"]["Width"] * item["kCGWindowBounds"]["Height"]))
+        window_id = window["kCGWindowNumber"]
+        return lambda: ImageGrab.grab(window=window_id)
+    raise RuntimeError("Native capture in this command requires macOS or Windows")
+
+
+def wait_for(root, condition, timeout=25):
+    deadline = perf_counter() + timeout
+    while perf_counter() < deadline:
+        root.update()
+        if condition():
+            root.update_idletasks()
+            return
+        sleep(0.01)
+    raise RuntimeError("Timed out waiting for the desktop task")
+
+
+def pickable_sites(view):
+    from math import hypot
+
+    width, height = view._image.width(), view._image.height()
+    left, top = view._image_position
+    projected = [(key, x * width, y * height) for key, x, y in view._projected_sites]
+    return [(key, round(x + left), round(y + top)) for key, x, y in projected
+            if 12 < x < width - 12 and 12 < y < height - 12 and all(
+                hypot(x - px, y - py) > 12 for other, px, py in projected if key != other)]
+
+
+class WindowRecording:
+    def __init__(self, capture):
+        self.capture = capture
+        self.stop_event = threading.Event()
+        self.frames = []
+        self.worker = threading.Thread(target=self.record, daemon=True)
+
+    def record(self):
+        while not self.stop_event.is_set():
+            try:
+                image = self.capture().convert("RGB")
+            except (RuntimeError, OSError):
+                break
+            if any(high - low > 30 for low, high in image.getextrema()):
+                image.thumbnail((880, 700))
+                self.frames.append((perf_counter(), image))
+            self.stop_event.wait(.16)
+
+    def save(self, path):
+        self.stop_event.set()
+        self.worker.join(timeout=3)
+        if len(self.frames) < 4:
+            raise RuntimeError("Native window recording did not produce enough frames")
+        times, images = zip(*self.frames)
+        durations = [max(50, round((end - start) * 1000)) for start, end in zip(times, times[1:])] + [750]
+        images[0].save(path, save_all=True, append_images=images[1:], duration=durations, loop=0)
+
+
+def run(evidence, work, *, record=False):
+    from adsorption_support import gui, task_store
+    from adsorption_support.drawing_chemistry import drawing_from_source, inspect_drawing
+    from adsorption_support.tk_lifecycle import MainThreadGC
+
+    spec = importlib.util.spec_from_file_location("adsorption_desktop_acceptance", ROOT / "adsorption-C.py")
+    program = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(program)
+    task_store.default_store_path = lambda: work / "desktop-task-history.json"
+    surface = ROOT / "adsorption_support/examples/POSCAR_Cu111"
+    evidence.mkdir(parents=True, exist_ok=True)
+    timing = {}
+    frames = []
+    errors = []
+    choices = dict(gui.DEFAULTS, poscar="", adsorbate="", output=str(work / "outputs"),
+                   conformers=1, budget_per_stratum=4, off_symmetry=0, max_candidates=60,
+                   max_denticity=1, free_orientations=1, distance_scales=(1.,), make_plot=False)
+    with MainThreadGC() as guard:
+        root = gui.tk.Tk()
+        guard.attach(root)
+        root.report_callback_exception = lambda _kind, error, _tb: errors.append(str(error))
+        app = gui.create_app(root, program.generate, choices, resolver_callback=program.resolve)
+        root.geometry("1240x840+35+45")
+        root.lift()
+        root.update()
+        capture_lock = threading.Lock()
+        capture_native = native_window_capture(root)
+
+        def grab():
+            with capture_lock:
+                return capture_native().convert("RGB")
+
+        movie = WindowRecording(grab) if record else None
+
+        def capture(name):
+            for _ in range(12):
+                root.update()
+                shot = grab()
+                if shot.getbbox() is not None and any(high - low > 30 for low, high in shot.getextrema()):
+                    break
+                root.lift()
+                sleep(0.08)
+            else:
+                raise RuntimeError("The native capture contains no visible workbench pixels")
+            shot.save(evidence / f"{name}.png")
+            shot.thumbnail((960, 700))
+            frames.append(shot)
+
+        def measure(name, action, complete):
+            start = perf_counter()
+            action()
+            wait_for(root, complete)
+            timing[name] = round((perf_counter() - start) * 1000, 2)
+
+        if movie is not None:
+            movie.worker.start()
+        try:
+            capture("01-start")
+            panel, view = app._site_panel, app.input_preview
+            measure("import_to_site_view", lambda: app._drop_files(SimpleNamespace(data=str(surface)), field="poscar"),
+                    lambda: panel.result and view._image is not None and view._last_frame_info.get("site_count", 0) > 0)
+            assert not panel.selected_ids
+            camera_before = view.get_state()["cameras"].get(view.get_state()["camera_key"])
+            view.choose_view("top")
+            wait_for(root, lambda: view.get_state()["cameras"].get(view.get_state()["camera_key"]) != camera_before)
+            view._projected_sites = None
+            view._send("site_projection")
+            wait_for(root, lambda: view._projected_sites is not None)
+            projected = pickable_sites(view)
+            assert len(projected) >= 3
+            for index, (site_id, x, y) in enumerate(projected[:3], 1):
+                def click():
+                    view.canvas.event_generate("<ButtonPress-1>", x=x, y=y, when="now")
+                    view.canvas.event_generate("<ButtonRelease-1>", x=x, y=y, when="now")
+                measure(f"pick_site_{index}", click, lambda: site_id in panel.selected_ids)
+            assert len(panel.selected_ids) == 3
+            ids = sorted(panel.selected_ids)
+            capture("02-substrate")
+            panel.apply_button.invoke()
+            app.draw_molecule()
+            editor = app._molecule_editor
+            editor.restore(drawing_from_source("smiles:CO"))
+            editor.fit_view()
+            editor.select({0})
+            editor.canvas.focus_force()
+            root.update()
+            measure("keyboard_C_to_N", lambda: editor.canvas.event_generate("<KeyPress-n>"),
+                    lambda: editor.drawing["atoms"][0]["symbol"] == "N")
+            assert inspect_drawing(editor.drawing)["formula"] == "H3NO"
+            editor.restore(drawing_from_source("smiles:[OH-]"))
+            editor.drawing["anchors"] = [0]
+            editor.fit_view()
+            editor.check_button.invoke()
+            wait_for(root, lambda: editor.checked_revision == editor.revision)
+            capture("03-charged-drawing")
+            measure("charged_drawing_to_3d", editor.accept_button.invoke, lambda: app.molecule_preview._image is not None)
+            assert app.values["molecular_charge"].get() == "-1"
+            assert app.values["anchors"].get() == "1"
+            capture("04-anchors")
+            catalog = app.values["site_catalog"].get()
+            measure("change_molecule_without_reenumeration", lambda: app.values["adsorbate"].set("name:CO2"),
+                    lambda: str(app.start_button.cget("state")) == "normal")
+            assert app.values["site_catalog"].get() == catalog and not panel.busy
+            assert tuple(ids) == app.collect_config()["options"]["selected_site_ids"]
+            app.notebook.select(app.enumeration_tab)
+            capture("05-generation")
+            measure("generate_and_show_first_structure", app.start_button.invoke,
+                    lambda: not app.running and app.result and app.embedded_preview._image is not None)
+            assert len(app._result_rows) >= 2
+            app.toggle_checked()
+            app.toggle_favorite()
+            app.pin_reference()
+            app._browser_key("Down")
+            app.show_reference()
+            wait_for(root, lambda: app._reference_previews[0]._image is not None)
+            capture("06-comparison")
+            app.theme.set("dark")
+            app._refresh_theme()
+            app.toggle_reference()
+            root.geometry("820x690+35+45")
+            viewport = app.embedded_preview
+            wait_for(root, lambda: viewport.canvas.winfo_width() >= 280 and viewport._image is not None
+                     and viewport._image.width() <= viewport.canvas.winfo_width() + 2)
+            capture("07-dark-compact")
+            assert app.embedded_preview.canvas.winfo_width() >= 280
+            result = app.result["output"]
+
+            app.preview_export()
+            catalog = Path(tempfile.mkdtemp(prefix="desktop-export-", dir=work))
+            askdirectory = gui.filedialog.askdirectory
+            try:
+                gui.filedialog.askdirectory = lambda **_kwargs: str(catalog)
+                measure("export_selected", app.export_selected_button.invoke,
+                        lambda: app.status.get().startswith("已导出 1 个 POSCAR"))
+            finally:
+                gui.filedialog.askdirectory = askdirectory
+            selection_path, = catalog.glob("*/selection.json")
+            selection = json.loads(selection_path.read_text(encoding="utf-8"))
+            exported, = selection["candidates"]
+            assert sha256((selection_path.parent / exported["file"]).read_bytes()).hexdigest() == exported["sha256"]
+            assert sha256((Path(result) / exported["source_file"]).read_bytes()).hexdigest() == exported["source_sha256"]
+            capture("08-export")
+            app.hide_result_analysis()
+
+            output = app.values["output"]
+            previous_output = output.get()
+            with tempfile.TemporaryDirectory(prefix="blocked-output-", dir=work) as blocked:
+                barrier = Path(blocked) / "file"
+                barrier.write_text("This file occupies the destination's parent directory.", encoding="utf-8")
+                output.set(str(barrier / "results"))
+                measure("output_error_and_recovery", app.start_button.invoke,
+                        lambda: not app.running and app.status.get().startswith("生成失败"))
+                assert app.result["output"] == result and len(app._checked_files) == 1
+                assert app.recovery_button.cget("text") == "更改输出目录", app.recovery_text.get()
+                capture("09-recovery")
+                app.recovery_button.invoke()
+                assert app.notebook.select() == str(app.enumeration_tab)
+                output.set(previous_output)
+            assert not errors, errors
+        finally:
+            if movie is not None:
+                movie.stop_event.set()
+            app.close()
+    # The animation preserves captures from the running native window.
+    frames[0].save(evidence / "desktop-session.gif", save_all=True, append_images=frames[1:], duration=1100, loop=0)
+    if movie is not None:
+        movie.save(evidence / "desktop-recording.gif")
+    record = {"platform": platform.platform(), "tk": gui.tk.TkVersion, "actions": {"site_clicks": 3, "element_keypresses": 1},
+              "timing_ms": timing, "callback_errors": errors, "result": result}
+    (evidence / "desktop.json").write_text(json.dumps(record, ensure_ascii=False, indent=2), encoding="utf-8")
+    return result
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("evidence", type=Path)
+    parser.add_argument("--work", type=Path, help="Keep the generated task in a dedicated output directory")
+    parser.add_argument("--record", action="store_true", help="Also record the native window during the workflow")
+    args = parser.parse_args(argv)
+    if args.work:
+        args.work.mkdir(parents=True, exist_ok=True)
+        run(args.evidence.resolve(), args.work.resolve(), record=args.record)
+    else:
+        with tempfile.TemporaryDirectory(prefix="adsorb-desktop-evidence-") as directory:
+            run(args.evidence.resolve(), Path(directory), record=args.record)
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

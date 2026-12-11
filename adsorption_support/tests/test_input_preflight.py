@@ -103,6 +103,7 @@ def test_late_surface_checks_cannot_authorize_a_different_input(tmp_path):
 def test_start_button_requires_the_current_surface_to_pass(state):
     app = SimpleNamespace(resolver_callback=None, values={"adsorbate": Value("name:CO2")},
                           _surface_generation_state=lambda: (state, state),
+                          _can_accept_drop=lambda: True,
                           surface_check_text=Value(""), start_button=Mock(),
                           running=False, _selection_busy=False, _closing=False)
     gui.AdsorptionApp._refresh_start_state(app)

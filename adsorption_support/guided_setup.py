@@ -49,19 +49,9 @@ def _input_field(app, parent, field, title, button):
 
 def open_region_options(app):
     """Reveal existing region/anchor choices without changing their values."""
-    app.region_options.grid()
     app.region_options_open.set(True)
-    app.region_toggle.configure(text="收起区域与结合原子")
-    app.notebook.select(app.basic_tab)
-
-
-def _toggle_region_options(app):
-    if app.region_options_open.get():
-        app.region_options.grid_remove()
-        app.region_options_open.set(False)
-        app.region_toggle.configure(text="指定区域 / 结合原子…")
-    else:
-        open_region_options(app)
+    show_region_options(app)
+    app.notebook.select(app.site_tab)
 
 
 def refresh_input_context(app):
@@ -91,251 +81,178 @@ def refresh_input_context(app):
         _set_text(app.selection_scope_text, f"搜索区域：{region_label}\n结合原子：{anchor_label}")
 
 
-def build_preparation(app):
-    """Build the default input/preview workspace in the existing basic tab."""
-    from .gui import SURFACE_SIDES, make_embedded_preview
+def build_surface_input(app, parent):
+    from .gui import SURFACE_SIDES
 
-    frame = app.basic_form
-    frame.columnconfigure(0, weight=1)
-    header = ttk.Frame(frame)
-    header.grid(row=0, column=0, sticky="ew", pady=(0, 12))
-    header.columnconfigure(0, weight=1)
-    ttk.Label(header, text="导入表面和分子，确认结构后生成候选。参数与流程均可修改。", font=("TkDefaultFont", 11)).grid(row=0, column=0, sticky="w")
-    actions = ttk.Frame(header)
-    actions.grid(row=1, column=0, sticky="w", pady=(8, 0))
-    open_result = ttk.Button(actions, text="打开已有结果", command=app.open_existing)
-    open_result.pack(side="left")
-    example = ttk.Button(actions, text="载入示例", command=app.run_example)
-    example.pack(side="left", padx=6)
-    more = ttk.Menubutton(actions, text="更多任务")
-    more.pack(side="left")
-    menu = tk.Menu(more, tearoff=False)
-    for label, callback in (("新建任务（当前推荐）", app.new_task),
-                            ("新建任务（沿用当前参数）", lambda: app.new_task(recommended=False)),
-                            ("使用当前推荐设置", app.use_recommended_settings),
-                            ("沿用基底换分子", lambda: app.reuse_task("molecule")),
-                            ("沿用分子换基底", lambda: app.reuse_task("surface")),
-                            ("批量中间体…", app.open_queue),
-                            ("保存设置…", app.save_settings),
-                            ("加载设置…", app.load_settings)):
-        menu.add_command(label=label, command=callback)
-    more.configure(menu=menu)
-    app._editable.extend((open_result, example, more))
-    def workflow():
-        app.notebook.select(app.enumeration_tab)
-        app.root.after_idle(lambda: app._reveal_widget(app.workflow_controls))
-    workflow_button = ttk.Button(actions, text="流程与预算…", command=workflow)
-    workflow_button.pack(side="left", padx=6)
-    app._editable.append(workflow_button)
-    app.preparation_task_menu = menu
-    config = ttk.Frame(header)
-    config.grid(row=2, column=0, sticky="ew", pady=(5, 0))
-    config.columnconfigure(0, weight=1)
-    _wrap(ttk.Label(config, textvariable=app.effective_settings_short, wraplength=760,
-                    justify="left")).grid(row=0, column=0, sticky="ew")
-    from tkinter import messagebox
-    recommended = ttk.Button(config, text="实际配置…", command=lambda: messagebox.showinfo(
-        "本次实际配置", app.effective_settings.get(), parent=app.root))
-    recommended.grid(row=0, column=1, sticky="ne", padx=(8, 0))
-    app._editable.append(recommended)
-
-    workspace = ttk.Frame(frame)
-    workspace.grid(row=1, column=0, sticky="nsew")
-    workspace.columnconfigure(0, weight=4, minsize=240)
-    workspace.columnconfigure(1, weight=6, minsize=320)
-    workspace.rowconfigure(0, weight=1)
-    app.preparation_workspace = workspace
-    inputs = ttk.Frame(workspace, padding=(0, 0, 12, 0))
-    inputs.grid(row=0, column=0, sticky="new")
-    inputs.columnconfigure(0, weight=1)
-    app.preparation_inputs = inputs
-
-    surface = ttk.LabelFrame(inputs, text="1  表面结构", padding=10)
+    surface = ttk.LabelFrame(parent, text="基底文件", padding=8)
+    surface.pack(fill="x", pady=(0, 8))
     app.surface_input_card = surface
-    surface.grid(row=0, column=0, sticky="ew", pady=(0, 10))
-    _input_field(app, surface, "poscar", "POSCAR / CONTCAR 文件", ("选择文件…", app._browse_poscar))
-    style = ttk.Style(app.root)
-    style.configure("FileDrop.TLabel", background="#F1F5F9", foreground="#334155",
-                    borderwidth=1, relief="solid", padding=(10, 8))
-    style.configure("ActiveFileDrop.TLabel", background="#DBEAFE", foreground="#1D4ED8",
-                    borderwidth=2, relief="solid", padding=(10, 8))
+    _input_field(app, surface, "poscar", "POSCAR / CONTCAR", ("选择文件…", app._browse_poscar))
     app.surface_drop_zone = _wrap(ttk.Label(surface, textvariable=app.file_drop_text,
-                                           style="FileDrop.TLabel", wraplength=260, justify="center"))
-    app.surface_drop_zone.grid(row=2, column=0, columnspan=2, sticky="ew", pady=(7, 0))
+                                           style="FileDrop.TLabel", wraplength=225, justify="center"))
+    app.surface_drop_zone.grid(row=2, column=0, columnspan=2, sticky="ew", pady=(6, 0))
     app.surface_check_label = _wrap(ttk.Label(surface, textvariable=app.surface_check_text,
-                                             wraplength=260, justify="left"))
+                                             wraplength=225, justify="left"))
     app.surface_check_label.grid(row=3, column=0, columnspan=2, sticky="ew", pady=(5, 0))
-    ttk.Button(surface, text="查看检查依据…", command=app.show_surface_diagnostics).grid(
+    ttk.Button(surface, text="检查依据", command=app.show_surface_diagnostics).grid(
         row=4, column=0, columnspan=2, sticky="w", pady=(4, 0))
+    side = ttk.Frame(surface)
+    side.grid(row=5, column=0, columnspan=2, sticky="ew")
+    side.columnconfigure(1, weight=1)
+    app._choice(side, 0, "surface_side", "吸附侧", SURFACE_SIDES)
+    app.region_options_open = tk.BooleanVar(app.root, value=False)
+    app.region_toggle = ttk.Checkbutton(surface, text="点选表面原子限定区域", variable=app.region_options_open,
+                                       command=lambda: show_region_options(app))
+    app.region_toggle.grid(row=7, column=0, columnspan=2, sticky="w", pady=(5, 0))
+    app._editable.append(app.region_toggle)
+    app.region_options = ttk.Frame(surface)
+    app.region_options.grid(row=8, column=0, columnspan=2, sticky="ew")
+    app.region_options.columnconfigure(1, weight=1)
+    app._entry(app.region_options, 0, "surface_region_indices", "原子编号")
+    app._choice(app.region_options, 2, "surface_region_rule", "多中心", {"any": "至少一个在区内", "all": "全部在区内"})
+    ttk.Button(app.region_options, text="清空区域", command=lambda: app.clear_input_pick("surface")).grid(
+        row=3, column=0, columnspan=2, sticky="w", pady=3)
+    app.selection_mode_text = tk.StringVar(app.root)
+    _wrap(ttk.Label(app.region_options, textvariable=app.selection_mode_text, wraplength=200)).grid(
+        row=4, column=0, columnspan=2, sticky="ew")
+    app.region_options.grid_remove()
+    return surface
 
-    molecule = ttk.LabelFrame(inputs, text="2  分子或中间体", padding=10)
+
+def show_region_options(app):
+    if app.region_options_open.get():
+        app.region_options.grid()
+    else:
+        app.region_options.grid_remove()
+
+
+def build_preparation(app):
+    """Keep molecule input, the drawing, and its 3D anchor view in one workspace."""
+    from .desktop_workbench import WorkspacePanes
+    from .gui import make_embedded_preview
+
+    panes = WorkspacePanes(app.basic_tab, widths=(250, 235))
+    panes.pack(fill="both", expand=True)
+    app.workspaces[str(app.basic_tab)] = panes
+    molecule = ttk.LabelFrame(panes.left, text="本次吸附物", padding=8)
+    molecule.pack(fill="x", pady=(0, 8))
     app.molecule_input_card = molecule
-    molecule.grid(row=1, column=0, sticky="ew", pady=(0, 10))
-    _input_field(app, molecule, "adsorbate", "名称、SMILES、CAS 或分子文件", ("选文件…", app._browse_molecule))
-    draw = ttk.Button(molecule, text="绘制…", command=app.draw_molecule)
-    draw.grid(row=1, column=2, sticky="e", padx=(5, 0))
-    app._editable.append(draw)
-    identity = getattr(app, "input_identity", app.identity_text)
-    _wrap(ttk.Label(molecule, textvariable=identity, wraplength=260, justify="left")).grid(row=2, column=0, columnspan=2, sticky="ew", pady=(7, 0))
+    _input_field(app, molecule, "adsorbate", "名称、SMILES、CAS 或结构文件", ("选文件…", app._browse_molecule))
+    _wrap(ttk.Label(molecule, textvariable=app.input_identity, wraplength=220, justify="left")).grid(
+        row=2, column=0, columnspan=2, sticky="ew", pady=(6, 0))
     app.co_choices = ttk.Frame(molecule)
-    app.co_choices.grid(row=3, column=0, columnspan=2, sticky="ew", pady=(6, 0))
-    _wrap(ttk.Label(app.co_choices, text="CO 有两种解释，请选择本次物种：", wraplength=260)).pack(anchor="w")
-    for label, value in (("一氧化碳 CO", "name:CO"), ("SMILES：甲醇 CH₃OH", "smiles:CO")):
+    app.co_choices.grid(row=3, column=0, columnspan=2, sticky="ew", pady=4)
+    for label, value in (("一氧化碳 CO", "name:CO"), ("SMILES 甲醇 CH₃OH", "smiles:CO")):
         button = ttk.Button(app.co_choices, text=label, command=lambda selected=value: app.values["adsorbate"].set(selected))
-        button.pack(anchor="w", pady=(4, 0))
+        button.pack(anchor="w", pady=2)
         app._editable.append(button)
     app.component_area = ttk.Frame(molecule)
-    app.component_area.grid(row=4, column=0, columnspan=2, sticky="ew", pady=(6, 0))
-    app.component_area.columnconfigure(0, weight=1)
-    ttk.Label(app.component_area, text="选择文件中的分子组分").grid(row=0, column=0, sticky="w")
-    app.component_combo = ttk.Combobox(app.component_area, state="readonly", values=(), width=20)
-    app.component_combo.grid(row=1, column=0, sticky="ew", pady=(4, 0))
+    app.component_area.grid(row=4, column=0, columnspan=2, sticky="ew", pady=4)
+    ttk.Label(app.component_area, text="文件中的分子组分").pack(anchor="w")
+    app.component_combo = ttk.Combobox(app.component_area, state="readonly", values=(), width=16)
+    app.component_combo.pack(fill="x")
     app.component_combo.bind("<<ComboboxSelected>>", app._choose_component)
     app._editable.append(app.component_combo)
     app._readonly.append(app.component_combo)
 
-    side = ttk.LabelFrame(inputs, text="3  吸附侧", padding=10)
-    side.grid(row=2, column=0, sticky="ew", pady=(0, 10))
-    side.columnconfigure(1, weight=1)
-    app._choice(side, 0, "surface_side", "选择表面", SURFACE_SIDES)
-    app.selection_scope_text = tk.StringVar(app.root, value="")
-    _wrap(ttk.Label(side, textvariable=app.selection_scope_text, wraplength=260, justify="left")).grid(row=1, column=0, columnspan=2, sticky="ew", pady=(5, 0))
-    app.region_options_open = tk.BooleanVar(app.root, value=False)
-    app.region_toggle = ttk.Button(side, text="指定区域 / 结合原子…", command=lambda: _toggle_region_options(app))
-    app.region_toggle.grid(row=2, column=0, columnspan=2, sticky="w", pady=(7, 0))
-    app._editable.append(app.region_toggle)
-    advanced = ttk.Button(inputs, text="高级设置…", command=lambda: app.notebook.select(app.enumeration_tab))
-    advanced.grid(row=3, column=0, sticky="w")
-    output = ttk.Frame(inputs)
-    output.grid(row=4, column=0, sticky="ew", pady=(8, 0))
-    output.columnconfigure(0, weight=1)
-    ttk.Label(output, text="结果保存到").grid(row=0, column=0, sticky="w")
-    ttk.Entry(output, textvariable=app.values["output"], state="readonly", width=18).grid(row=1, column=0, sticky="ew")
-    change_output = ttk.Button(output, text="更改…", command=app._browse_output)
-    change_output.grid(row=1, column=1, padx=(5, 0))
-    app._editable.append(change_output)
+    center = ttk.Frame(panes.center)
+    center.pack(fill="both", expand=True)
+    switch = ttk.Frame(center, padding=(8, 0))
+    switch.pack(fill="x")
+    scene = ttk.Frame(center)
+    scene.pack(fill="both", expand=True)
+    scene.rowconfigure(0, weight=1)
+    scene.columnconfigure(0, weight=1)
+    edit_host, preview_host = ttk.Frame(scene), ttk.Frame(scene, padding=8)
+    for host in (edit_host, preview_host):
+        host.grid(row=0, column=0, sticky="nsew")
+    app.preparation_preview = preview_host
+    app.molecule_view_visible = False
 
-    preview = ttk.LabelFrame(workspace, text="当前结构 · VESTA 风格", padding=8)
-    preview.grid(row=0, column=1, sticky="nsew")
-    preview.columnconfigure(0, weight=1)
-    preview.rowconfigure(2, weight=1)
-    app.preparation_preview = preview
-    preview_actions = ttk.Frame(preview)
-    preview_actions.grid(row=0, column=0, sticky="w")
-    surface_view = ttk.Button(preview_actions, text="查看表面", command=app.preview_surface_input)
-    surface_view.pack(side="left")
-    molecule_view = ttk.Button(preview_actions, text="查看分子", command=app.preview_molecule_input)
-    molecule_view.pack(side="left", padx=5)
-    site_view = ttk.Button(preview_actions, text="基底位点…", command=app.analyze_substrate_sites)
-    site_view.pack(side="left", padx=5)
-    app._editable.extend((surface_view, molecule_view, site_view))
-    app.input_status = tk.StringVar(app.root, value="选择表面文件后，在这里检查结构；也可以切换查看分子。")
-    _wrap(ttk.Label(preview, textvariable=app.input_status, wraplength=380, justify="left")).grid(row=1, column=0, sticky="ew", pady=6)
-    app.input_preview = make_embedded_preview(app.root, on_atom=app._input_atom_picked,
-        on_site=lambda site_id: app._site_panel.toggle_site(site_id) if getattr(app, "_site_panel", None) else None,
-        on_sites=lambda site_ids: app._site_panel.add_sites(site_ids) if getattr(app, "_site_panel", None) else None,
-        on_error=app._preview_error)
-    app.input_preview.grid(in_=preview, row=2, column=0, sticky="nsew")
-    if hasattr(app.input_preview, "canvas"):
-        app.input_preview.canvas.configure(width=320, height=300)
-    preview_info = getattr(app.input_preview, "info", None)
-    if hasattr(preview_info, "bind"):
-        _wrap(preview_info)
-    app._input_preview_kind = None
+    def show_drawing():
+        app.molecule_view_visible = False
+        edit_host.tkraise()
+        app._molecule_editor.canvas.focus_set()
 
-    app.region_options = ttk.LabelFrame(frame, text="区域与结合原子（可选）", padding=10)
-    app.region_options.grid(row=2, column=0, sticky="ew", pady=(10, 0))
-    app.region_options.columnconfigure(1, weight=1)
-    app._entry(app.region_options, 0, "surface_region_indices", "表面原子编号", "留空搜索整个所选表面；编号对应原始基底。")
-    app._choice(app.region_options, 2, "surface_region_rule", "多中心选区规则", {"any": "至少一个中心在选区内", "all": "全部中心都在选区内"})
+    def show_molecule():
+        app.molecule_view_visible = True
+        preview_host.tkraise()
+
+    app.show_drawing = show_drawing
+    app.show_molecule_view = show_molecule
+    ttk.Button(switch, text="二维绘图", command=show_drawing).pack(side="left")
+    ttk.Button(switch, text="三维与锚点", command=app.preview_molecule_input).pack(side="left", padx=4)
+    options = ttk.Frame(preview_host)
+    options.pack(fill="x", pady=(0, 4))
     app.anchor_pick_mode = tk.StringVar(app.root, value="允许结合（任选）")
-    ttk.Label(app.region_options, text="点击分子原子的含义").grid(row=3, column=0, sticky="w", pady=5)
-    anchor_mode = ttk.Combobox(app.region_options, textvariable=app.anchor_pick_mode, state="readonly",
-                              values=("允许结合（任选）", "必须同时结合"), width=20)
-    anchor_mode.grid(row=3, column=1, sticky="ew")
+    anchor_mode = ttk.Combobox(options, textvariable=app.anchor_pick_mode, state="readonly",
+                              values=("允许结合（任选）", "必须同时结合"), width=15)
+    anchor_mode.pack(side="left")
     app._editable.append(anchor_mode)
     app._readonly.append(anchor_mode)
-    controls = ttk.Frame(app.region_options)
-    controls.grid(row=4, column=0, columnspan=2, sticky="w", pady=(5, 0))
-    for label, callback in (("撤销点选", app.undo_input_pick),
-                            ("清空当前选区 / 锚点", app.clear_input_pick),
-                            ("输入结合原子编号…", lambda: app.return_to_generation_setting("anchors"))):
-        button = ttk.Button(controls, text=label, command=callback)
-        button.pack(side="left", padx=(0, 5))
-        app._editable.append(button)
-    app.selection_mode_text = tk.StringVar(app.root, value="等待结构显示后可点选；选中原子会持续显示外圈。")
-    _wrap(ttk.Label(app.region_options, textvariable=app.selection_mode_text,
-                    wraplength=650, justify="left")).grid(row=5, column=0, columnspan=2, sticky="ew", pady=(7, 0))
-    _wrap(ttk.Label(app.region_options, text="蓝色：表面选区　橙色：允许锚点　紫色：必须同时结合",
-                    wraplength=650)).grid(row=6, column=0, columnspan=2, sticky="ew", pady=(3, 0))
-    app.region_options.grid_remove()
+    ttk.Button(options, text="清空锚点", command=lambda: app.clear_input_pick("molecule")).pack(side="left", padx=4)
+    app.molecule_status = tk.StringVar(app.root, value="输入分子后可在三维结构上点选锚点。")
+    _wrap(ttk.Label(preview_host, textvariable=app.molecule_status, wraplength=280), minimum=125).pack(fill="x")
+    app.molecule_preview = make_embedded_preview(preview_host, on_error=app._preview_error,
+        on_atom=lambda atom: app._input_atom_picked(atom, "molecule"))
+    app.molecule_preview.pack(fill="both", expand=True)
+    app.molecule_preview.clear("输入分子或从画布生成三维。")
+    right = ttk.Frame(panes.right, padding=(8, 0, 3, 0))
+    right.pack(fill="both", expand=True)
+    app.build_molecule_editor(edit_host, (panes.left, right))
+    electron = ttk.Frame(right)
+    electron.pack(fill="x", pady=(14, 0))
+    electron.columnconfigure(1, weight=1)
+    app._entry(electron, 0, "molecular_charge", "净电荷", width=6)
+    app._entry(electron, 1, "molecular_multiplicity", "自旋多重度", width=6)
+    ttk.Button(right, text="生成与筛选 →", style="Primary.TButton",
+               command=lambda: app.notebook.select(app.enumeration_tab)).pack(anchor="w", pady=(10, 0))
+    edit_host.tkraise()
     refresh_input_context(app)
-    return frame
 
 
 def build_advanced_inputs(app, parent, start_row=4):
-    """Keep all former basic settings available below sampling controls."""
+    from .desktop_workbench import disclosure
     from .gui import CHEMISTRY_POLICIES, GEOMETRY_MODES, PIPELINES
 
-    frame = ttk.LabelFrame(parent, text="任务、输入与兼容设置", padding=12)
-    frame.grid(row=start_row, column=0, columnspan=2, sticky="ew", pady=(12, 0))
-    frame.columnconfigure(1, weight=1)
-    app._entry(frame, 0, "task_name", "任务名称", "留空时按基底、分子和吸附面命名。")
-    app._entry(frame, 2, "output", "结果保存到", "每轮生成建立独立目录。", button=("选择目录…", app._browse_output))
-    app._choice(frame, 4, "pipeline", "生成算法", PIPELINES)
-    app._choice(frame, 5, "geometry_mode", "表面判断模式", GEOMETRY_MODES)
-    app._entry(frame, 6, "repeat", "面内扩胞 a,b,c", "例如 2,2,1；表面法向 c 必须为 1。")
-    app._choice(frame, 7, "chemistry_policy", "化学分析", CHEMISTRY_POLICIES)
-
-    identity = ttk.LabelFrame(frame, text="分子电荷、自旋与来源", padding=10)
-    identity.grid(row=8, column=0, columnspan=2, sticky="ew", pady=(8, 10))
-    identity.columnconfigure(1, weight=1)
-    app._entry(identity, 0, "molecular_charge", "分子净电荷", width=12)
-    app._entry(identity, 1, "molecular_multiplicity", "自旋多重度 2S+1", "留空保留来源信息；来源不足的状态记录为未知。", width=12)
-    _wrap(ttk.Label(identity, textvariable=app.identity_text, wraplength=650, justify="left")).grid(row=3, column=0, columnspan=2, sticky="ew", pady=(6, 0))
-
-    reference = ttk.LabelFrame(frame, text="本地文件中的参考分子几何", padding=10)
-    reference.grid(row=9, column=0, columnspan=2, sticky="ew", pady=(0, 10))
-    from .geometry import CONFORMER_POLICIES
-    for row, (value, label) in enumerate(CONFORMER_POLICIES.items()):
-        widget = ttk.Radiobutton(reference, text=label, variable=app.values["conformer_policy"], value=value)
-        widget.grid(row=row, column=0, sticky="w", pady=3)
+    frame = disclosure(parent, "任务与结构输入", row=start_row, column=0, sticky="ew", pady=3)
+    app._entry(frame, 0, "task_name", "任务名称", width=12)
+    app._choice(frame, 1, "pipeline", "生成算法", PIPELINES)
+    app._choice(frame, 2, "geometry_mode", "表面模式", GEOMETRY_MODES)
+    app._entry(frame, 3, "repeat", "面内扩胞 a,b,1", width=12)
+    app._choice(frame, 4, "chemistry_policy", "化学分析", CHEMISTRY_POLICIES)
+    for row, field, label in ((5, "offline", "离线解析物种"), (6, "optimize", "优化孤立分子构象"),
+                               (7, "make_plot", "保存表面位点图")):
+        widget = ttk.Checkbutton(frame, text=label, variable=app.values[field])
+        widget.grid(row=row, column=0, columnspan=2, sticky="w", pady=3)
         app._editable.append(widget)
-    _wrap(ttk.Label(reference, text="所有输入共用同一参考与构象策略；按柔性分配保留参考结构。", wraplength=650)).grid(row=4, column=0, sticky="ew", pady=(4, 0))
-
-    sites = ttk.LabelFrame(frame, text="候选位点", padding=10)
-    sites.grid(row=10, column=0, columnspan=2, sticky="ew", pady=(0, 10))
-    for column, (kind, label) in enumerate((("ontop", "顶位"), ("bridge", "桥位"), ("hollow", "空穴"))):
-        widget = ttk.Checkbutton(sites, text=label, variable=app.site_values[kind])
-        widget.grid(row=0, column=column, sticky="w", padx=(0, 18))
-        app._editable.append(widget)
+    return frame
 
 
-    switches = ttk.LabelFrame(frame, text="运行选项", padding=10)
-    switches.grid(row=12, column=0, columnspan=2, sticky="ew", pady=(0, 10))
-    for row, field, label in ((0, "offline", "离线模式（禁用名称与 CAS 在线查询）"),
-                               (1, "optimize", "生成或重采样分子时，用可用分子力场优化内部构象"),
-                               (2, "make_plot", "保存表面位点图")):
-        widget = ttk.Checkbutton(switches, text=label, variable=app.values[field])
-        widget.grid(row=row, column=0, sticky="w", pady=4)
-        app._editable.append(widget)
-
-    tools = ttk.LabelFrame(frame, text="设置复用与生成摘要", padding=10)
-    tools.grid(row=13, column=0, columnspan=2, sticky="ew")
-    tools.columnconfigure(0, weight=1)
-    app.recent_combo = ttk.Combobox(tools, state="readonly", width=30)
-    app.recent_combo.grid(row=0, column=0, sticky="ew")
+def build_generation_sidebars(app, left, right):
+    left = ttk.Frame(left, padding=(0, 0, 6, 0))
+    left.pack(fill="both", expand=True)
+    inputs = ttk.LabelFrame(left, text="任务输入", padding=8)
+    inputs.pack(fill="x", pady=(0, 10))
+    app.generation_inputs = tk.StringVar(app.root)
+    _wrap(ttk.Label(inputs, textvariable=app.generation_inputs, wraplength=180, justify="left"), minimum=100).pack(
+        fill="x", pady=(0, 6))
+    ttk.Button(inputs, text="查看基底与位点", command=app.analyze_substrate_sites).pack(fill="x", pady=2)
+    ttk.Button(inputs, text="查看吸附物", command=lambda: app.notebook.select(app.basic_tab)).pack(fill="x", pady=2)
+    recent = ttk.LabelFrame(left, text="最近结果", padding=8)
+    recent.pack(fill="x")
+    app.recent_combo = ttk.Combobox(recent, state="readonly", width=14)
+    app.recent_combo.pack(fill="x")
     app.recent_combo.bind("<<ComboboxSelected>>", app.open_recent)
-    rows = ((("保存设置…", app.save_settings), ("加载设置…", app.load_settings), ("比较设置", app.show_setting_changes), ("复制 CLI", app.copy_cli)),
-            (("本次生成摘要", app.show_generation_summary), ("小规模试跑（≤100起点）", app.start_small_trial), ("恢复完整设置", app.restore_full_settings)))
-    for row, items in enumerate(rows, start=1):
-        line = ttk.Frame(tools)
-        line.grid(row=row, column=0, sticky="w", pady=(6, 0))
-        for label, callback in items:
-            widget = ttk.Button(line, text=label, command=callback)
-            widget.pack(side="left", padx=(0, 5))
-            app._editable.append(widget)
-    app.summary_text = tk.StringVar(app.root, value="按需查看实际生成范围，或先运行小规模试跑。完整采样设置会保留。")
-    _wrap(ttk.Label(tools, textvariable=app.summary_text, wraplength=650, justify="left")).grid(row=3, column=0, sticky="ew", pady=(8, 0))
-    refresh_input_context(app)
-    return start_row + 1
+    ttk.Button(left, text="小规模试跑（≤100）", command=app.start_small_trial).pack(fill="x", pady=(8, 0))
+    ttk.Button(left, text="恢复完整设置", command=app.restore_full_settings).pack(fill="x", pady=(4, 0))
+    right = ttk.Frame(right, padding=(8, 0, 0, 0))
+    right.pack(fill="both", expand=True)
+    summary = ttk.LabelFrame(right, text="本次生成摘要", padding=8)
+    summary.pack(fill="x")
+    _wrap(ttk.Label(summary, textvariable=app.effective_settings_short, wraplength=185, justify="left"), minimum=100).pack(fill="x")
+    app.generation_model = tk.StringVar(app.root)
+    _wrap(ttk.Label(summary, textvariable=app.generation_model, wraplength=185, justify="left"), minimum=100).pack(fill="x", pady=6)
+    for label, callback in (("核对位点与预算…", app.show_generation_summary),
+                            ("比较设置", app.show_setting_changes), ("复制 CLI", app.copy_cli)):
+        ttk.Button(right, text=label, command=callback).pack(fill="x", pady=(6, 0))

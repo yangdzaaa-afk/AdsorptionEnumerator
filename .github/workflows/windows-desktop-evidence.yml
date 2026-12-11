@@ -1,0 +1,39 @@
+name: Windows desktop evidence
+
+on:
+  push:
+    branches: [codex/desktop-workbench]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  desktop:
+    runs-on: windows-latest
+    timeout-minutes: 20
+    env:
+      OMP_NUM_THREADS: '2'
+      OPENBLAS_NUM_THREADS: '2'
+      VTK_SMP_MAX_THREADS: '2'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: pip
+      - run: python -m pip install -r requirements.txt -r requirements-optional.txt -r requirements-dev.txt 'Pillow>=12'
+      - name: Verify the native workbench
+        run: python tools/verify.py gui
+      - name: Capture the Windows workbench and Qt prototype
+        if: ${{ !cancelled() }}
+        run: |
+          python tools/verify_desktop_interaction.py evidence/windows --work workbench-test-data --record
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $run = Get-Content evidence/windows/desktop.json | ConvertFrom-Json
+          python tools/qt_workbench_probe.py $run.result --evidence evidence/windows/qt
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: windows-workbench-evidence
+          path: evidence/windows

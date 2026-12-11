@@ -38,9 +38,7 @@ def test_research_goal_controls_restore_search_preferences_and_replay_cli(ui_roo
     tools = tmp_path / "tools.json"
     atomic_json(tools, {"site_backends": ["native"]})
     monkeypatch.setattr(gui.filedialog, "askopenfilename", lambda **kwargs: str(tools))
-    load_button = next(w for w in app._editable if isinstance(w, gui.ttk.Button)
-                       and w.cget("text") == "加载位点 / 本地模型配置…")
-    load_button.invoke()
+    app.browse_backend_config()
     assert app.values["research_goal"].get() == "training_data"
     old = tmp_path / "old.json"
     atomic_json(old, {"schema_version": "adsorption-settings-3", "settings": {"backend_enabled": False}})

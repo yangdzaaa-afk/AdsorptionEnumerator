@@ -95,11 +95,10 @@ def test_offline_generate_pick_five_export_move_and_reopen(tmp_path, monkeypatch
             assert app.embedded_preview.display["all_substrate"].get()
             assert app.embedded_preview.display["show_cell"].get()
             assert not app.embedded_preview.display["show_labels"].get()
-            coverage_window = app.show_search_coverage()
-            report_frame = coverage_window.winfo_children()[0]
-            report_text = next(widget for widget in report_frame.winfo_children() if isinstance(widget, gui.tk.Text))
+            coverage_panel = app.show_search_coverage()
+            report_text = next(widget for widget in coverage_panel.winfo_children() if isinstance(widget, gui.tk.Text))
             assert "原始起点" in report_text.get("1.0", "end")
-            coverage_window.destroy()
+            app.hide_result_analysis()
             for index in range(5):
                 app._browser_key("space")
                 if index < 4:
@@ -190,7 +189,8 @@ def test_real_site_workspace_reuses_viewport_and_generates_exact_clicked_site(tm
             app.notebook.select(panel.window)
             panel.mount_preview()
             wait_for(root, lambda: app.input_preview._image is not None and
-                app.input_preview._last_frame_info.get("site_selected_count") == len(panel.rows))
+                app.input_preview._last_frame_info.get("site_selected_count") == 0)
+            assert not panel.selected_ids
             app.input_preview._image.write(str(tmp_path / "site-preview.png"), format="png")
             top = next(s for s in panel.rows if s["site_type"] == "ontop")
             panel.clear_selection()
@@ -260,26 +260,27 @@ def test_preflight_gate_and_persistent_input_selection_with_real_worker(tmp_path
                      and app.input_preview._last_frame_info.get("selection_count") == 8)
             assert app.values["surface_region_indices"].get() == "1,3"
 
+            app.notebook.select(app.basic_tab)
             app.preview_molecule_input()
-            wait_for(root, lambda: app._input_preview_kind == "molecule" and app.input_preview._image is not None)
+            wait_for(root, lambda: app._input_preview_kind == "molecule" and app.molecule_preview._image is not None)
             app.values["anchors"].set("1,3")
             app.values["required_anchor_indices"].set("1,3")
             app.anchor_pick_mode.set("必须同时结合")
-            wait_for(root, lambda: app.input_preview._last_frame_info.get("selection_count") == 2)
-            assert app.input_preview._selection == [{"kind": "required_anchor", "indices": [1, 3]}]
-            app._input_atom_picked({"poscar_index": 2})
+            wait_for(root, lambda: app.molecule_preview._last_frame_info.get("selection_count") == 2)
+            assert app.molecule_preview._selection == [{"kind": "required_anchor", "indices": [1, 3]}]
+            app.molecule_preview.on_atom({"poscar_index": 2})
             assert app.values["required_anchor_indices"].get() == "1,3"
-            assert "两个" in app.input_status.get()
+            assert "2 个锚点" in app.molecule_status.get()
 
             app.values["poscar"].set(str(bulk))
             app.preview_molecule_input()
-            wait_for(root, lambda: app._surface_generation_state()[0] == "error"
-                     and app._input_preview_kind == "molecule")
+            wait_for(root, lambda: app._surface_generation_state()[0] == "error")
+            assert app.molecule_preview._image is not None
             assert str(app.start_button.cget("state")) == "disabled"
             assert "真空" in app.surface_check_text.get()
             app.start()
             assert not calls
-            assert app._input_preview_kind == "molecule"
+            assert app.molecule_preview._image is not None
             app.values["geometry_mode"].set(gui.GEOMETRY_MODES["manual"])
             wait_for(root, lambda: str(app.start_button.cget("state")) == "normal")
             assert app._surface_validation["diagnostic"]["user_override"]

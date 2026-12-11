@@ -14,7 +14,7 @@ from rdkit import Chem
 from rdkit.Chem import AllChem, rdMolDescriptors
 
 
-def graph_from_drawing(drawing):
+def graph_from_drawing(drawing, *, connected=True):
     atoms = drawing.get("atoms", [])
     if not atoms or len(atoms) > 500:
         raise ValueError("请绘制 1–500 个原子。")
@@ -28,6 +28,8 @@ def graph_from_drawing(drawing):
         atom.SetNumRadicalElectrons(int(record.get("radicals", 0)))
         atom.SetIsotope(int(record.get("isotope", 0)))
         hydrogen = int(record.get("hydrogens", -1))
+        if int(record.get("radicals", 0)) > 0 and hydrogen < 0:
+            raise ValueError(f"原子 {index + 1} 有自由基电子，请明确显式氢数（可以为 0）。")
         if hydrogen >= 0:
             atom.SetNoImplicit(True)
             atom.SetNumExplicitHs(hydrogen)
@@ -64,7 +66,7 @@ def graph_from_drawing(drawing):
             bond.SetStereoAtoms(*endpoints)
             bond.SetStereo(getattr(Chem.BondStereo, stereo))
     Chem.SetDoubleBondNeighborDirections(molecule)
-    if len(Chem.GetMolFrags(molecule)) != 1:
+    if connected and len(Chem.GetMolFrags(molecule)) != 1:
         raise ValueError("本次吸附物应是一个连通分子；请连接各片段或分别输入。")
     return molecule
 
@@ -112,14 +114,52 @@ def drawing_from_source(value):
     return result
 
 
+def validate_clipboard_drawing(drawing):
+    if not isinstance(drawing, dict) or not all(isinstance(drawing.get(k), list) for k in ("atoms", "bonds", "anchors")):
+        raise ValueError("剪贴板中没有可用的分子图。")
+    graph_from_drawing(drawing, connected=False)
+    if any(type(index) is not int or not 0 <= index < len(drawing["atoms"]) for index in drawing["anchors"]):
+        raise ValueError("剪贴板分子图含无效锚点。")
+    return drawing
+
+
+def place_drawing(drawing, x, y):
+    atoms = drawing["atoms"]
+    if atoms:
+        dx = x - (min(a["x"] for a in atoms) + max(a["x"] for a in atoms)) / 2
+        dy = y - (min(a["y"] for a in atoms) + max(a["y"] for a in atoms)) / 2
+        for atom in atoms:
+            atom.update(x=atom["x"] + dx, y=atom["y"] + dy)
+
+
+def layout_drawing(drawing):
+    molecule = graph_from_drawing(drawing, connected=False)
+    for bond in molecule.GetBonds():
+        bond.SetBondDir(Chem.BondDir.NONE)
+    AllChem.Compute2DCoords(molecule)
+    Chem.WedgeMolBonds(molecule, molecule.GetConformer())
+    conformer = molecule.GetConformer()
+    for index, atom in enumerate(drawing["atoms"]):
+        point = conformer.GetAtomPosition(index)
+        atom.update(x=point.x * 65, y=-point.y * 65)
+    for record in drawing["bonds"]:
+        bond = molecule.GetBondBetweenAtoms(record["i"], record["j"])
+        record["stereo"] = {Chem.BondDir.BEGINWEDGE: "wedge", Chem.BondDir.BEGINDASH: "dash"}.get(bond.GetBondDir())
+    return drawing
+
+
 def inspect_drawing(drawing):
     molecule = graph_from_drawing(drawing)
     hydrated = Chem.AddHs(molecule)
+    stereo = Chem.FindPotentialStereo(molecule)
+    specified = sum(item.specified == Chem.StereoSpecified.Specified for item in stereo)
     return {"formula": rdMolDescriptors.CalcMolFormula(molecule),
             "charge": Chem.GetFormalCharge(molecule),
             "radicals": sum(atom.GetNumRadicalElectrons() for atom in molecule.GetAtoms()),
             "hydrogens": sum(atom.GetAtomicNum() == 1 for atom in hydrated.GetAtoms()),
             "smiles": Chem.MolToSmiles(molecule, isomericSmiles=True),
+            "stereochemistry": f"立体位点已指定 {specified}/{len(stereo)}",
+            "valences": [int(atom.GetTotalValence()) for atom in molecule.GetAtoms()],
             "anchors": [index + 1 for index in drawing.get("anchors", [])],
             "molblock": Chem.MolToMolBlock(molecule)}
 

@@ -4,7 +4,7 @@ import json
 from dataclasses import asdict
 
 from .backend_config import BackendOptions, RESEARCH_GOALS, SCREENING_STRATEGIES, TRAINING_OUTPUTS, load_backend_config
-from .workflow import PRESET_VERSION, STARTUP_NOTICE, recommended_backend
+from .workflow import PRESET_VERSION, recommended_backend
 from .geometry import SamplingOptions
 
 
@@ -107,7 +107,7 @@ def snapshot_production(values):
 
 def update_goal_controls(app):
     training = app.values["research_goal"].get() == "training_data"
-    locked = app.running or app._closing
+    locked = app.running or getattr(app, "_queue_running", False) or app._closing
     for widget in getattr(app, "_search_workflow_widgets", ()):
         widget.configure(state="disabled" if training or locked else "normal")
     secondary = app._entries.get("secondary_enabled")
@@ -115,100 +115,148 @@ def update_goal_controls(app):
         secondary.configure(state="disabled" if locked else "normal")
 
 
-def build(app, parent, row):
-    from tkinter import filedialog, messagebox, ttk
-    box = ttk.LabelFrame(parent, text="推荐流程与参数（可修改）", padding=10)
-    box.grid(row=row, column=0, columnspan=2, sticky="ew", pady=(0, 10))
-    box.columnconfigure(1, weight=1)
-    label = ttk.Label(box, text=STARTUP_NOTICE, wraplength=650, justify="left")
-    label.grid(row=0, column=0, columnspan=2, sticky="ew")
-    label.bind("<Configure>", lambda e: e.widget.configure(wraplength=max(180, e.width)))
-    for index, (key, text) in enumerate((("backend_enabled", "联合位点（原生 + Voronoi + CatKit，可在配置中调整）"),
-                                       ("soap_enabled", "SOAP 多样性选样与推荐"),
-                                       ("model_enabled", "本地模型计算（需加载模型配置）"),
-                                       ("secondary_enabled", "额外模型复核（配置包含多个模型时）"),
-                                       ("joint_torsions", "实验柔性扭转联合拟合")), 1):
-        button = ttk.Checkbutton(box, text=text, variable=app.values[key])
-        button.grid(row=index, column=0, columnspan=2, sticky="w", pady=3)
-        app._editable.append(button)
-        app._entries[key] = button
-    sources = ttk.Frame(box)
-    sources.grid(row=11, column=0, columnspan=2, sticky="w", pady=(6, 0))
-    ttk.Label(sources, text="位点来源：").pack(side="left")
-    for key, text in (("native", "原生周期几何"), ("voronoi", "Voronoi"), ("catkit", "CatKit"), ("pymatgen", "pymatgen ASF")):
-        widget = ttk.Checkbutton(sources, text=text, variable=app.values["site_" + key])
-        widget.pack(side="left", padx=4)
-        app._editable.append(widget)
-    modes = ttk.Frame(box)
-    modes.grid(row=13, column=0, columnspan=2, sticky="w", pady=4)
-    goals = ttk.Frame(box)
-    goals.grid(row=12, column=0, columnspan=2, sticky="w", pady=4)
-    ttk.Label(goals, text="科研用途：").pack(side="left")
+MODEL_MODES = {"screen_relax": "单点评价 + 预优化", "single_point": "仅单点评价",
+               "direct_relax": "几何选样后预优化"}
+
+
+def build(app, common, frame):
+    import tkinter as tk
+    from tkinter import filedialog, ttk
+    from pathlib import Path
+
+    from .desktop_workbench import disclosure, hint
+
+    goals = ttk.Frame(common)
+    goals.grid(row=0, column=0, columnspan=2, sticky="ew", pady=(3, 6))
+    ttk.Label(goals, text="科研用途", font=("TkDefaultFont", 11, "bold")).pack(anchor="w")
     for key, text in RESEARCH_GOALS.items():
-        widget = ttk.Radiobutton(goals, text=text, value=key, variable=app.values["research_goal"],
-                                 command=app._update_controls)
-        widget.pack(side="left", padx=4)
+        widget = ttk.Radiobutton(goals, text=text, value=key, variable=app.values["research_goal"])
+        widget.pack(side="left", padx=(0, 8), pady=2)
         app._editable.append(widget)
-    ttk.Label(box, text="训练用途保持原始构型，推荐 VASP 单点能量/力标注；搜索用途沿用所选模型计算方式。",
-              wraplength=650).grid(row=14, column=0, columnspan=2, sticky="w", pady=3)
-    app._search_workflow_widgets = []
-    for key, text in (("screen_relax", "单点初筛＋代表预优化"), ("single_point", "仅单点评价"), ("direct_relax", "几何选样后直接预优化")):
-        widget = ttk.Radiobutton(modes, text=text, value=key, variable=app.values["model_mode"])
-        widget.pack(side="left", padx=4)
-        app._editable.append(widget)
-        app._search_workflow_widgets.append(widget)
-    for index, (key, title) in enumerate((("selection_budget", "每个中间体最终推荐上限"),
-                                         ("relaxation_budget", "仅预优化：起点总上限"),
-                                         ("model_max_steps", "仅预优化：每起点最大步数（0–50）"),
-                                         ("adaptive_rounds", "仅预优化：反馈补采轮数（0–3）")), 6):
-        app._entry(box, index, key, title, width=10)
-        if key != "selection_budget":
-            app._search_workflow_widgets.append(app._entries[key])
-    widget = ttk.Checkbutton(box, text="预优化：持续断键或氢转移时提前停止并保留（实验，不约束键）",
-                             variable=app.values["model_identity_guard"])
-    widget.grid(row=22, column=0, columnspan=2, sticky="w", pady=3)
-    app._editable.append(widget)
-    app._entries["model_identity_guard"] = widget
-    app._search_workflow_widgets.append(widget)
-    def load():
-        path = filedialog.askopenfilename(parent=app.root, title="加载离线位点/模型配置", filetypes=(("JSON", "*.json"),))
+    app.model_mode_text = tk.StringVar(app.root)
+    ttk.Label(common, text="模型计算方式").grid(row=6, column=0, sticky="w")
+    mode_button = ttk.Menubutton(common, textvariable=app.model_mode_text)
+    mode_button.grid(row=6, column=1, sticky="ew", pady=3)
+    menu = tk.Menu(mode_button, tearoff=False)
+    mode_button.configure(menu=menu)
+    app._entries["model_mode"] = mode_button
+    app._editable.append(mode_button)
+    for key, text in MODEL_MODES.items():
+        menu.add_radiobutton(label=text, variable=app.values["model_mode"], value=key)
+    hint(mode_button, "训练数据准备保留原坐标，仅按所选评价策略运行单点。")
+
+    app.model_name_text = tk.StringVar(app.root)
+    ttk.Label(common, text="模型与权重").grid(row=7, column=0, sticky="w")
+    picker = ttk.Menubutton(common, textvariable=app.model_name_text)
+    picker.grid(row=7, column=1, sticky="ew", pady=3)
+    app._entries["model_enabled"] = picker
+    app._editable.append(picker)
+    models_menu = tk.Menu(picker, tearoff=False)
+    picker.configure(menu=models_menu)
+
+    def use_model(index):
+        settings = app._settings_snapshot()
+        backend = json.loads(settings["backend_json"])
+        models = backend["models"]
+        backend["models"] = [models[index], *models[:index], *models[index + 1:]]
+        app._apply_settings({**settings, "backend_json": json.dumps(backend, ensure_ascii=False),
+                             "model_enabled": True, "soap_enabled": True, "backend_enabled": True})
+
+    def load(path):
         if not path:
             return
         try:
             backend = load_backend_config(path, research_goal_default=app.values["research_goal"].get()).as_dict()
-            values = fields(backend, enabled=True)
-            values.pop("joint_torsions")
-            for key in ("training_perturbations", "perturbation_scales", "fit_evaluation_budget"):
-                values.pop(key)
-            app._apply_settings(values)
-            app.status.set("已加载本地后端配置；参数和流程仍可修改，请查看本次生成摘要。")
+            controls = fields(backend, enabled=True)
+            for key in ("joint_torsions", "experimental_multidentate", "torsion_max_evaluations",
+                        "training_perturbations", "perturbation_scales", "fit_evaluation_budget", "direction_budget_policy"):
+                controls.pop(key)
+            app._apply_settings({**app._settings_snapshot(), **controls})
+            app.status.set("已载入本地模型配置。请核对权重、主要模型和评价方式。")
         except (OSError, ValueError, TypeError) as error:
-            messagebox.showerror("后端配置未加载", str(error), parent=app.root)
-    button = ttk.Button(box, text="加载位点 / 本地模型配置…", command=load)
-    button.grid(row=10, column=0, columnspan=2, sticky="w", pady=(6, 0))
-    app._editable.append(button)
-    for index, (key, title, choices) in enumerate((("screening_strategy", "评价策略", SCREENING_STRATEGIES),
-                                                   ("training_output", "训练构型输出", TRAINING_OUTPUTS)), 15):
-        ttk.Label(box, text=title).grid(row=index, column=0, sticky="w", pady=3)
-        widget = ttk.Combobox(box, textvariable=app.values[key], values=list(choices.values()), state="readonly", width=24)
-        widget.grid(row=index, column=1, sticky="w", pady=3)
-        app._editable.append(widget)
-        app._entries[key] = widget
-    app._entry(box, 17, "model_evaluation_budget", "单点评价总上限（空白不限；失败也计费）", width=10)
-    widget = ttk.Checkbutton(box, text="训练用途：受约束非平衡扰动（共用原始起点预算）", variable=app.values["training_perturbations"])
-    widget.grid(row=18, column=0, columnspan=2, sticky="w", pady=3)
-    app._editable.append(widget)
-    app._entries["training_perturbations"] = widget
-    app._entry(box, 19, "perturbation_scales", "扰动比例 JSON（接触、位置、旋转、内部）", width=55)
-    app._entry(box, 20, "fit_evaluation_budget", "内部拟合残差调用上限（空白不限）", width=10)
-    ttk.Label(box, text="全部有效构型：核验来源后全部输出，跳过模型及 SOAP；自定义数量使用上方推荐上限。",
-              wraplength=650).grid(row=21, column=0, columnspan=2, sticky="w", pady=3)
-    for row, key, title, note in (
-        (23, "model_fmax", "预优化力阈值 / eV·Å⁻¹", "仅判定模型数值收敛，分子身份与几何审核单独记录。"),
-        (24, "model_maxstep", "预优化最大单步 / Å", "有限预优化的步长上限，不是合理键长。"),
-        (25, "model_energy_window", "搜索推荐相对低能窗 / eV", "仅用于搜索选样；不删除原始库，训练用途不按此窗口淘汰。")):
-        app._entry(box, row, key, title, note, width=10)
-        app._search_workflow_widgets.append(app._entries[key])
+            app.status.set(f"未载入模型配置：{error}")
+
+    def browse():
+        load(filedialog.askopenfilename(parent=app.root, title="打开已有的位点或模型配置", filetypes=(("JSON", "*.json"),)))
+
+    app.browse_backend_config = browse
+
+    def refresh_menu():
+        models_menu.delete(0, "end")
+        models_menu.add_command(label="几何候选（关闭模型）", command=lambda: app.values["model_enabled"].set(False))
+        for index, model in enumerate(model_choices(app.values["backend_json"].get())):
+            name = model.get("name") or model["kind"]
+            model_path = Path(model["path"]).expanduser()
+            available = model_path.exists() and model.get("enabled", True)
+            models_menu.add_command(label=f"{name} · {model_path.name}" if available else f"{name} · 不可用",
+                                    state="normal" if available else "disabled", command=lambda i=index: use_model(i))
+        configured = Path(__file__).resolve().parent.parent / ".backends"
+        profiles = sorted(configured.glob("backend-*.json"))
+        models_menu.add_separator()
+        for path in profiles:
+            models_menu.add_command(label=f"载入已配置模型 · {path.stem.removeprefix('backend-')}",
+                                    command=lambda local=path: load(local))
+        models_menu.add_command(label="打开配置文件…", command=browse)
+
+    models_menu.configure(postcommand=refresh_menu)
+    box = disclosure(frame, "模型优化与选样", row=1, column=0, sticky="ew", pady=3)
+    app._search_workflow_widgets = [mode_button]
+    for row, key, text in ((0, "backend_enabled", "启用联合后端"),
+                           (1, "soap_enabled", "使用 SOAP 多样性选样"),
+                           (2, "secondary_enabled", "使用配置中的额外模型复核")):
+        button = ttk.Checkbutton(box, text=text, variable=app.values[key])
+        button.grid(row=row, column=0, columnspan=2, sticky="w", pady=3)
+        app._editable.append(button)
+        app._entries[key] = button
+    ttk.Button(box, text="设置位点来源…", command=app.configure_site_sources).grid(
+        row=3, column=0, columnspan=2, sticky="w", pady=3)
+    for row, key, text, choices in ((4, "screening_strategy", "评价策略", SCREENING_STRATEGIES),
+                                    (5, "training_output", "训练构型输出", TRAINING_OUTPUTS)):
+        app._choice(box, row, key, text, choices)
+    for row, key, text in ((6, "selection_budget", "推荐上限"), (7, "model_evaluation_budget", "单点评价总上限"),
+                           (8, "relaxation_budget", "预优化起点上限"), (9, "model_max_steps", "每起点最大步数"),
+                           (10, "adaptive_rounds", "反馈补采轮数"), (11, "model_fmax", "力阈值 / eV·Å⁻¹"),
+                           (12, "model_maxstep", "最大单步 / Å"), (13, "model_energy_window", "搜索低能窗 / eV"),
+                           (15, "perturbation_scales", "非平衡扰动比例")):
+        field = app._entry(box, row, key, text, width=10)
+        if 8 <= row <= 13:
+            app._search_workflow_widgets.append(field)
+    training = ttk.Checkbutton(box, text="受约束的非平衡扰动", variable=app.values["training_perturbations"])
+    training.grid(row=14, column=0, columnspan=2, sticky="w", pady=3)
+    app._entries["training_perturbations"] = training
+    guard = ttk.Checkbutton(box, text="断键或氢转移持续时提前停止", variable=app.values["model_identity_guard"])
+    guard.grid(row=16, column=0, columnspan=2, sticky="w", pady=3)
+    app._entries["model_identity_guard"] = guard
+    app._search_workflow_widgets.append(guard)
+    app._editable.extend((training, guard))
     app.values["research_goal"].trace_add("write", lambda *_args: app._update_controls())
-    app._entry(box, 26, "site_catalog", "本次使用的基底位点库", "留空时重新枚举；复用前核对基底、原子顺序、约束和采样参数。", width=45)
     return box
+
+
+def model_choices(raw):
+    try:
+        return list((json.loads(raw or "{}")).get("models", ()))
+    except (AttributeError, TypeError, ValueError):
+        return []
+
+
+def model_description(model):
+    from pathlib import Path
+
+    from .model_routing import profile_for
+
+    weight_path = model.get("path")
+    weight = Path(weight_path).expanduser() if weight_path else None
+    try:
+        profile = profile_for(model)
+        system = {"adsorption": "吸附界面", "bulk": "体相", "molecule": "分子"}.get(profile["system"], "适用体系未核验")
+    except (AttributeError, KeyError, TypeError, ValueError):
+        profile, system = {}, "适用体系未核验"
+    name = model.get("name") or model.get("kind", "本地模型")
+    installation = "权重已找到" if weight is not None and weight.exists() else "权重缺失"
+    if not model.get("enabled", True):
+        installation = "已停用"
+    detail = "\n".join((f"{name} · {installation}", weight.name if weight else "未指定权重",
+                        f"{system} · {profile.get('reference', '参考方法未核验')}",
+                        f"运行设备 {model.get('device') or '自动'}"))
+    return name, detail

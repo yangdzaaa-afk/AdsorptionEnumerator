@@ -267,7 +267,8 @@ def test_construct_ui_without_starting_a_worker(tk_root, settings):
     callback_calls = []
     app = gui.create_app(tk_root, lambda **_kwargs: callback_calls.append(True), settings)
     tk_root.update_idletasks()
-    assert len(app.notebook.tabs()) == 3
+    assert [app.notebook.tab(tab, "text") for tab in app.notebook.tabs()] == [
+        "基底与位点", "吸附物", "生成与筛选", "结果与导出"]
     assert app.worker is None
     assert not callback_calls
     assert app.collect_config()["options"]["anchors"] == "heavy"
@@ -278,12 +279,16 @@ def test_preparation_shows_inputs_and_preview_before_advanced_settings(tk_root, 
     tk_root.geometry("820x690+30+30")
     tk_root.deiconify()
     tk_root.update()
-    for name in ("poscar", "adsorbate", "surface_side"):
+    for name in ("poscar", "surface_side"):
         widget = app._entries[name]
         assert widget.winfo_ismapped()
         assert widget.winfo_rooty() + widget.winfo_height() <= tk_root.winfo_rooty() + tk_root.winfo_height()
     assert app.input_preview.winfo_ismapped()
     assert app.input_preview.winfo_height() >= 240
+    app.notebook.select(app.basic_tab)
+    tk_root.update()
+    assert app._entries["adsorbate"].winfo_ismapped()
+    assert app._molecule_editor.canvas.winfo_ismapped()
     assert not app._entries["pipeline"].winfo_viewable()
     assert not app.region_options.winfo_ismapped()
     assert not app.co_choices.winfo_ismapped()
@@ -349,6 +354,9 @@ def test_ambiguous_co_requires_explicit_species_choice_before_generation(tk_root
 def test_footer_main_action_tracks_preparation_running_and_results(tk_root, settings):
     app = gui.create_app(tk_root, lambda **_kwargs: {}, settings)
     tk_root.deiconify()
+    tk_root.update()
+    assert app.next_substrate_button.winfo_ismapped()
+    app.notebook.select(app.enumeration_tab)
     tk_root.update()
     assert app.start_button.winfo_ismapped()
     app.notebook.select(app.results_tab)

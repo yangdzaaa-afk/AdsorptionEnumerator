@@ -525,6 +525,11 @@ def _run(output_dir):
                 if drawing is not None and revision == active_revision:
                     _restore_camera(drawing.renderer.GetActiveCamera(), request["camera"])
                     render(revision, request_id)
+            elif operation == "site_projection":
+                if drawing is not None and revision == active_revision:
+                    width, height = drawing.window.GetSize()
+                    points = [(key, x / width, 1 - y / height) for key, x, y, _ in drawing.projected_sites()]
+                    send({"event": "site_projection", "revision": revision, "request_id": request_id, "points": points})
             elif operation == "pick":
                 if drawing is not None and revision == active_revision:
                     width, height = drawing.window.GetSize()

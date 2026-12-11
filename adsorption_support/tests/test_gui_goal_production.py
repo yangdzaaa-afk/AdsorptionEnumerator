@@ -47,7 +47,7 @@ def test_goal_production_and_evaluation_controls_roundtrip(ui_root, ui_settings)
     assert argv[argv.index("--constrained-internal-samples")+1] == "2"
     assert "--joint-torsions" in argv and "--experimental-multidentate" in argv
     report = app.show_search_coverage()
-    assert report.title() == "搜索覆盖与未访问区域"
+    assert report.master is app.preview_frame
     report.destroy()
     app.clear_filters()
     assert app.category_filter.get() == "全部类别"

@@ -31,6 +31,7 @@ def test_independent_site_stage_shares_viewport_and_applies_real_selection(ui_ro
         wait(ui_root, lambda: panel.result is not None or (not panel.busy))
         assert panel.result, panel.status.get()
         assert len(panel.rows) == 24
+        assert not panel.selected_ids
         assert panel.preview is app.input_preview
         assert not any(w.winfo_class() == "Toplevel" for w in ui_root.winfo_children())
         panel.clear_selection()
@@ -46,7 +47,8 @@ def test_independent_site_stage_shares_viewport_and_applies_real_selection(ui_ro
         assert len(panel.selected_ids) == 4
         panel.view_mode.set("严格代表")
         panel.sync_sites(site_id)
-        assert len(panel.preview.site_display["visible_ids"]) == 4
+        assert len(panel.preview.site_display["visible_ids"]) == 1
+        assert len(panel.selected_ids) == 4
         assert panel.preview.site_display["highlighted_ids"]
         panel.clear_selection()
         panel.select_current_group()
@@ -58,7 +60,7 @@ def test_independent_site_stage_shares_viewport_and_applies_real_selection(ui_ro
         panel.apply()
         ui_root.update()
         assert app.notebook.select() == str(app.basic_tab)
-        assert not panel.preview.site_box_mode
+        assert panel.preview.site_box_mode
         assert app.values["site_catalog"].get() == panel.result["path"]
         app.values["adsorbate"].set("name:NH3")
         assert len(app.collect_config()["options"]["selected_site_ids"]) == 4
@@ -115,6 +117,7 @@ def test_invalid_combination_does_not_partly_apply_catalog(ui_root, tmp_path):
     panel = app._site_panel
     try:
         wait(ui_root, lambda: not panel.busy)
+        panel.toggle_site(panel.rows[0]["site_id"])
         panel.selection_mode.set("指定所选多齿组合")
         panel.apply()
         assert "2–3" in panel.status.get()

@@ -39,7 +39,7 @@ from .result_catalog import VIEWS, CATEGORIES, in_category, decoded, screening_s
 from .workflow import screening_plan_text, workflow_text
 from .contact_distances import POLICIES as DISTANCE_POLICIES, prior_text, resolve_distance_policy
 from .geometry import (SEARCH_STRATEGIES, NOVELTY_POLICIES, NOVELTY_ARCHIVES, LOCAL_SEARCH_POLICIES,
-                       SamplingOptions, resolve_search_strategy, CONFORMER_POLICIES)
+                       SamplingOptions, resolve_search_strategy, CONFORMER_POLICIES, DIRECTION_BUDGET_POLICIES)
 from .backend_config import SCREENING_STRATEGIES, TRAINING_OUTPUTS
 from .result_labels import label as status_label, endpoint_evidence_lines
 from .guided_setup import _set_text
@@ -320,7 +320,9 @@ def parse_settings(values: dict) -> dict:
     options["selected_site_ids"] = tuple(v for v in re.split(r"[,，\s]+", raw_sites.strip()) if v) if isinstance(raw_sites, str) else tuple(raw_sites)
     options["site_selection_mode"] = values.get("site_selection_mode", "reference")
     options["site_sampling_policy"] = values.get("site_sampling_policy", "all")
-    options["direction_budget_policy"] = values.get("direction_budget_policy", "individual")
+    raw_direction_budget = values.get("direction_budget_policy", "individual")
+    options["direction_budget_policy"] = {label: key for key, label in DIRECTION_BUDGET_POLICIES.items()}.get(
+        raw_direction_budget, raw_direction_budget)
     raw_combinations = values.get("site_combinations") or []
     options["site_combinations"] = json.loads(raw_combinations) if isinstance(raw_combinations, str) else raw_combinations
     options["joint_torsions"] = bool(values.get("joint_torsions", False))
@@ -475,6 +477,10 @@ class AdsorptionApp:
         self._identity_ready_key = None
         self.task_store = TaskStore()
         history = self.task_store.load()
+        desktop = history.get("desktop")
+        self._desktop_session = desktop if defaults is None and isinstance(desktop, dict) else {}
+        self._form_scrolls = []
+        self._input_contexts = {}
         settings = dict(DEFAULTS)
         if defaults is None:
             settings.update(history.get("defaults", {}))
@@ -547,6 +553,9 @@ class AdsorptionApp:
         self._notes = {}
         self._reference_index = None
         self._selection_undo = []
+        self._selection_redo = []
+        self._favorite_files = set()
+        self._result_visibility_cache = None
         self._updating_note = False
         self._sort_column = None
         self._sort_reverse = False
@@ -563,6 +572,7 @@ class AdsorptionApp:
         self._molecule_preview_revision = 0
         self._input_requested_kind = None
         self._input_display_context = None
+        self._input_preview_kind = None
         self._reference_camera_sync = False
         self._reference_window = None
         self._reference_previews = []
@@ -620,82 +630,100 @@ class AdsorptionApp:
             self._queue_identity_parse()
         for field in ("poscar", "repeat", "surface_side", "geometry_mode"):
             self.values[field].trace_add("write", self._queue_surface_preview)
+        for field in ("repeat", "surface_side", "geometry_mode", "seed", "off_symmetry", "backend_json",
+                      *[f"site_{name}" for name in self._site_panel.backends]):
+            self.values[field].trace_add("write", self._invalidate_site_configuration)
+        for variable in self.site_values.values():
+            variable.trace_add("write", self._invalidate_site_configuration)
         for field in ("poscar", "adsorbate"):
             self.values[field].trace_add("write", lambda *_args, changed=field: self._input_source_changed(changed))
         self._install_file_drop()
         self._queue_surface_preview(show=False)
+        if self._desktop_session:
+            root.after_idle(self._restore_desktop_session)
 
     def _build(self):
-        from .guided_setup import _wrap
+        from .guided_setup import _wrap, build_generation_sidebars
+        from .desktop_workbench import WorkspacePanes, apply_theme
+        from .site_panel import SitePanel
 
-        self.root.title("分子吸附构型生成器 · 简化界面")
-        self.root.geometry("1180x840")
+        self.root.title("AdsorptionEnumerator · 吸附构型工作台")
+        self.root.geometry("1240x840")
         self.root.minsize(820, 690)
         self.root.columnconfigure(0, weight=1)
         self.root.rowconfigure(0, weight=1)
-        outer = ttk.Frame(self.root, padding=16)
+        self.theme = tk.StringVar(self.root, value=getattr(self, "_desktop_session", {}).get("theme", "system"))
+        self.palette = apply_theme(self.root, self.theme.get())
+        self.workspaces = {}
+        outer = ttk.Frame(self.root, padding=(12, 8))
+        self.workbench = outer
         outer.grid(sticky="nsew")
         outer.columnconfigure(0, weight=1)
-        outer.rowconfigure(1, weight=1)
-        ttk.Label(outer, text="分子吸附构型生成", font=("TkDefaultFont", 18, "bold")).grid(row=0, column=0, sticky="w", pady=(0, 12))
-        identity_label = ttk.Label(outer, textvariable=self.identity_text, wraplength=940, justify="left")
-        identity_label.grid(row=1, column=0, sticky="ew", pady=(0, 9))
-        identity_label.grid_remove()
-        _wrap(identity_label, minimum=160)
+        self._build_toolbar(outer)
         self.notebook = ttk.Notebook(outer)
-        self.notebook.grid(row=2, column=0, sticky="nsew")
-        outer.rowconfigure(1, weight=0)
-        outer.rowconfigure(2, weight=1)
-        self.basic_tab = ttk.Frame(self.notebook, padding=16)
-        self.enumeration_tab = ttk.Frame(self.notebook, padding=16)
-        self.results_tab = ttk.Frame(self.notebook, padding=16)
-        self.notebook.add(self.basic_tab, text="1  准备结构")
-        self.notebook.add(self.enumeration_tab, text="高级设置")
-        self.notebook.add(self.results_tab, text="2  挑选与导出")
-        self.basic_form, basic_canvas = self._scrollable(self.basic_tab)
-        self.enumeration_form, enumeration_canvas = self._scrollable(self.enumeration_tab)
-        self._form_canvases = {str(self.basic_tab): basic_canvas, str(self.enumeration_tab): enumeration_canvas}
+        self.notebook.grid(row=1, column=0, sticky="nsew", pady=(5, 0))
+        outer.rowconfigure(1, weight=1)
+        self.site_tab = ttk.Frame(self.notebook, padding=8)
+        self.basic_tab = ttk.Frame(self.notebook, padding=8)
+        self.enumeration_tab = ttk.Frame(self.notebook, padding=8)
+        self.results_tab = ttk.Frame(self.notebook, padding=8)
+        self.notebook.add(self.site_tab, text="基底与位点")
+        self.notebook.add(self.basic_tab, text="吸附物")
+        self.notebook.add(self.enumeration_tab, text="生成与筛选")
+        self.notebook.add(self.results_tab, text="结果与导出")
+        settings_panes = WorkspacePanes(self.enumeration_tab, widths=(215, 235))
+        settings_panes.pack(fill="both", expand=True)
+        self.workspaces[str(self.enumeration_tab)] = settings_panes
+        self.settings_panes = settings_panes
+        self.generation_host = ttk.Frame(settings_panes.center)
+        self.generation_host.pack(fill="both", expand=True)
+        self.enumeration_form, enumeration_canvas = self._scrollable(self.generation_host)
+        self._form_canvases = {str(self.enumeration_tab): enumeration_canvas}
         self.root.bind("<MouseWheel>", self._scroll_form, add="+")
         self.root.bind("<Button-4>", self._scroll_form, add="+")
         self.root.bind("<Button-5>", self._scroll_form, add="+")
         self._build_basic()
+        self._site_panel = SitePanel(self)
         self._build_enumeration()
-        from .guided_setup import build_advanced_inputs
-        build_advanced_inputs(self, self.enumeration_form, start_row=4)
+        build_generation_sidebars(self, settings_panes.left, settings_panes.right)
         self._build_results()
+        self._build_run_log(outer)
+        self._refresh_theme()
         for widget in self._editable:
             widget.bind("<FocusIn>", lambda event: self.root.after_idle(self._reveal_widget, event.widget), add="+")
-        footer = ttk.Frame(outer, padding=(0, 12, 0, 0))
-        footer.grid(row=3, column=0, sticky="ew")
+        footer = ttk.Frame(outer, padding=(0, 5, 0, 0))
+        footer.grid(row=4, column=0, sticky="ew")
         footer.columnconfigure(0, weight=1)
+        self.progress_bar = ttk.Progressbar(footer, mode="determinate", maximum=100)
+        self.progress_bar.grid(row=0, column=0, columnspan=2, sticky="ew", pady=(0, 4))
         status_label = ttk.Label(footer, textvariable=self.status, wraplength=600)
-        status_label.grid(row=0, column=0, sticky="ew", padx=(0, 12))
+        status_label.grid(row=1, column=0, sticky="ew", padx=(0, 12))
         _wrap(status_label, minimum=160)
         actions = ttk.Frame(footer)
-        actions.grid(row=0, column=1, sticky="e")
-        self.start_button = ttk.Button(actions, text="生成吸附候选", command=self.start)
+        actions.grid(row=1, column=1, sticky="e")
+        self.start_button = ttk.Button(actions, text="生成吸附候选", command=self.start, style="Primary.TButton")
         self.start_button.pack(side="left", padx=(0, 8))
         self.cancel_button = ttk.Button(actions, text="停止并保留已有结果", command=self.cancel, state="disabled")
         self.cancel_button.pack(side="left")
-        self.back_to_setup_button = ttk.Button(actions, text="返回准备结构", command=lambda: self.notebook.select(self.basic_tab))
+        ttk.Checkbutton(actions, text="任务日志", variable=self.show_log,
+                        command=self._toggle_result_log).pack(side="right", padx=(10, 0))
+        self.back_to_setup_button = ttk.Button(actions, text="返回生成设置", command=lambda: self.notebook.select(self.enumeration_tab))
+        self.next_substrate_button = ttk.Button(actions, text="吸附物 →", style="Primary.TButton",
+                                                command=lambda: self.notebook.select(self.basic_tab))
         self.notebook.bind("<<NotebookTabChanged>>", self._workflow_page_changed, add="+")
         self._workflow_page_changed()
-        ttk.Label(outer, text="输出是用于后续计算的几何初始构型，尚未做表面与吸附物联合弛豫。", wraplength=940).grid(row=4, column=0, sticky="w", pady=(8, 0))
 
     def _workflow_page_changed(self, _event=None):
-        panel = getattr(self, "_site_panel", None)
-        if panel is not None and not panel.closed:
-            if self.notebook.select() == str(panel.window):
-                panel.mount_preview()
-            else:
-                self.input_preview.set_site_box_mode(False)
-                self.input_preview.grid_forget()
-                self.input_preview.grid(in_=self.preparation_preview, row=2, column=0, sticky="nsew")
         if not hasattr(self, "back_to_setup_button"):
             return
-        if self.running:
+        selected = self.notebook.select()
+        if self.running or getattr(self, "_queue_running", False):
             target = self.cancel_button
-        elif self.notebook.select() == str(self.basic_tab):
+        elif hasattr(self, "site_tab") and selected == str(self.site_tab):
+            target = self.next_substrate_button
+        elif hasattr(self, "_queue_host") and self._queue_host.winfo_manager() and selected == str(self.enumeration_tab):
+            target = None
+        elif selected in {str(self.basic_tab), str(getattr(self, "enumeration_tab", None))}:
             target = self.start_button
         else:
             target = self.back_to_setup_button
@@ -703,18 +731,187 @@ class AdsorptionApp:
         if previous is target:
             return
         if previous is None:
-            for widget in (self.start_button, self.cancel_button, self.back_to_setup_button):
+            for widget in (self.start_button, self.cancel_button, self.back_to_setup_button,
+                           getattr(self, "next_substrate_button", None)):
+                if widget is None:
+                    continue
                 widget.pack_forget()
         else:
             previous.pack_forget()
-        target.pack(side="left")
+        if target is not None:
+            target.pack(side="left")
         self._active_workflow_action = target
+
+    def _build_toolbar(self, parent):
+        from .desktop_workbench import hint
+
+        bar = ttk.Frame(parent, padding=(0, 1, 0, 3))
+        bar.grid(row=0, column=0, sticky="ew")
+        self.toolbar_buttons = {}
+        aqua = self.root.tk.call("tk", "windowingsystem") == "aqua"
+        modifier = "Command" if aqua else "Control"
+        key_name = "⌘" if aqua else "Ctrl+"
+        actions = (("new", "新建", "N", self.new_task), ("open", "打开结果", "O", self.open_existing),
+                   ("save", "保存设置", "S", self.save_settings), ("undo", "撤销", "Z", self._undo_workspace),
+                   ("redo", "重做", "Shift+Z", lambda: self._undo_workspace(redo=True)),
+                   ("queue", "任务队列", "", self.open_queue),
+                   ("maximize", "最大化视图", "", self._toggle_workspace_panes))
+        for icon, label, key, command in actions:
+            button = ttk.Button(bar, text=label, command=command, compound="left")
+            button.pack(side="left", padx=(0, 4))
+            self.toolbar_buttons[icon] = button
+            hint(button, f"{label}  {key_name + key}" if key else label)
+            if key:
+                sequence = "Shift-z" if key == "Shift+Z" else key.lower()
+
+                def shortcut(event, callback=command, editing=icon in {"undo", "redo"}):
+                    if editing and event.widget.winfo_class() in {"Text", "Entry", "TEntry", "TCombobox", "TSpinbox"}:
+                        return None
+                    callback()
+                    return "break"
+
+                self.root.bind(f"<{modifier}-{sequence}>", shortcut, add="+")
+        more = ttk.Menubutton(bar, text="工作台")
+        more.pack(side="right")
+        menu = tk.Menu(more, tearoff=False)
+        more.configure(menu=menu)
+        for label, command in (("载入示例", self.run_example), ("加载设置…", self.load_settings),
+                               ("沿用基底换分子", lambda: self.reuse_task("molecule")),
+                               ("沿用分子换基底", lambda: self.reuse_task("surface")),
+                               ("使用当前推荐设置", self.use_recommended_settings),
+                               ("切换左侧面板", lambda: self._toggle_workspace_panes("left")),
+                               ("切换右侧面板", lambda: self._toggle_workspace_panes("right"))):
+            menu.add_command(label=label, command=command)
+        theme_menu = tk.Menu(menu, tearoff=False)
+        for value, label in (("system", "跟随系统"), ("light", "浅色"), ("dark", "深色")):
+            theme_menu.add_radiobutton(label=label, value=value, variable=self.theme, command=self._refresh_theme)
+        menu.add_cascade(label="外观", menu=theme_menu)
+        self.preparation_task_menu = menu
+        self._editable.extend(self.toolbar_buttons[name] for name in ("new", "save", "queue"))
+        self.root.bind("<FocusIn>", self._follow_system_theme, add="+")
+
+    def _desktop_snapshot(self):
+        tabs = (self.site_tab, self.basic_tab, self.enumeration_tab, self.results_tab)
+        editor = self._molecule_editor
+        panel = self._site_panel
+        queue_panel = getattr(self, "_queue_panel", None)
+        queue_inputs = queue_panel._source() if queue_panel is not None and not queue_panel._closed else None
+        return {"theme": self.theme.get(), "workspace": self.notebook.index(self.notebook.select()),
+                "result": self.result.get("output") if self.result else None,
+                "panels": [{"widths": panes.widths, "left": str(panes.left) in panes.panes(),
+                            "right": str(panes.right) in panes.panes()}
+                           for tab in tabs if (panes := self.workspaces.get(str(tab)))],
+                "settings_scroll": self._form_canvases[str(self.enumeration_tab)].yview()[0],
+                "drawing": editor.drawing, "drawing_source": editor.import_text.get(),
+                "molecule_3d": self.molecule_view_visible,
+                "queue_inputs": queue_inputs,
+                "queue_visible": bool(queue_inputs and self._queue_host.winfo_manager()),
+                "surface_camera": self.input_preview.get_state(), "molecule_camera": self.molecule_preview.get_state(),
+                "site_filter": panel.filter.get(), "site_view": panel.view_mode.get(),
+                "site_draft_ids": sorted(panel.selected_ids), "site_source": self.values["poscar"].get()}
+
+    def _restore_desktop_session(self):
+        if self._closing:
+            return
+        saved = self._desktop_session
+        tabs = (self.site_tab, self.basic_tab, self.enumeration_tab, self.results_tab)
+        page = saved.get("workspace", 0)
+        if type(page) is int and 0 <= page < len(tabs):
+            self.notebook.select(tabs[page])
+        for tab, config in zip(tabs, saved.get("panels") or ()):
+            panes = self.workspaces[str(tab)]
+            widths = config.get("widths")
+            if isinstance(widths, list) and len(widths) == 2 and all(type(value) is int and value >= 0 for value in widths):
+                panes.widths[:] = widths
+            for side in ("left", "right"):
+                if config.get(side) is False:
+                    panes.toggle(getattr(panes, side))
+        position = saved.get("settings_scroll", 0)
+        if type(position) in {int, float} and 0 <= position <= 1:
+            self._form_canvases[str(self.enumeration_tab)].yview_moveto(position)
+        panel = self._site_panel
+        panel.filter.set(saved.get("site_filter", "全部"))
+        panel.view_mode.set(saved.get("site_view", "完整位点"))
+        if saved.get("site_source") == self.values["poscar"].get():
+            panel.selected_ids.update(saved.get("site_draft_ids", []))
+        editor = self._molecule_editor
+        drawing = saved.get("drawing")
+        if isinstance(drawing, dict) and not editor.busy:
+            try:
+                editor.restore(drawing)
+                editor.import_text.set(saved.get("drawing_source", ""))
+            except (KeyError, TypeError, ValueError, IndexError, tk.TclError):
+                editor.clear()
+        for key, preview in (("surface_camera", self.input_preview), ("molecule_camera", self.molecule_preview)):
+            if isinstance(saved.get(key), dict):
+                preview.restore_state(saved[key])
+        if saved.get("molecule_3d"):
+            self.preview_molecule_input()
+        inputs = saved.get("queue_inputs")
+        if isinstance(inputs, list) and len(inputs) == 2 and all(isinstance(value, str) for value in inputs):
+            panel = self.open_queue()
+            for widget, value in zip((panel.molecules, panel.surfaces), inputs):
+                widget.delete("1.0", "end")
+                widget.insert("1.0", value)
+            panel.prepare()
+            if not saved.get("queue_visible"):
+                self._show_generation_settings()
+            if type(page) is int and 0 <= page < len(tabs):
+                self.notebook.select(tabs[page])
+        output = saved.get("result")
+        if isinstance(output, str) and Path(output).is_dir():
+            self._run_selection_task("restore", lambda: load_run(output))
+
+    def _refresh_theme(self):
+        from .desktop_workbench import apply_theme, toolbar_icons
+
+        self.palette = apply_theme(self.root, self.theme.get())
+        self.toolbar_images = toolbar_icons(self.root, self.palette["ink"])
+        for name, button in self.toolbar_buttons.items():
+            button.configure(image=self.toolbar_images.get(name, ""))
+        self.root.option_add("*Text.background", self.palette["panel"])
+        self.root.option_add("*Text.foreground", self.palette["ink"])
+        for name in ("log_text", "detail_text"):
+            widget = getattr(self, name, None)
+            if widget is not None:
+                widget.configure(background=self.palette["panel"], foreground=self.palette["ink"],
+                                 insertbackground=self.palette["ink"])
+        editor = getattr(self, "_molecule_editor", None)
+        if editor is not None:
+            editor.recolor(self.palette)
+        for canvas in self._form_scrolls:
+            canvas.configure(background=self.palette["background"])
+
+    def _follow_system_theme(self, event):
+        if event.widget is self.root and self.theme.get() == "system":
+            from .desktop_workbench import system_dark
+            if self.palette["dark"] != system_dark():
+                self._refresh_theme()
+
+    def _toggle_workspace_panes(self, side=None):
+        panes = self.workspaces.get(self.notebook.select())
+        if self.notebook.select() == str(self.results_tab) and side is None:
+            self.toggle_preview_size()
+        elif panes is not None:
+            panes.toggle(getattr(panes, side) if side else None)
+
+    def _undo_workspace(self, *, redo=False):
+        page = self.notebook.select()
+        if page == str(self.basic_tab) and not self.molecule_view_visible:
+            self._molecule_editor.redo() if redo else self._molecule_editor.undo()
+        elif page == str(self.site_tab):
+            self._site_panel.selection_history(redo=redo)
+        elif page == str(self.results_tab):
+            self.undo_selection(redo=redo)
+        else:
+            self.undo_input_pick(redo=redo)
 
     def _scrollable(self, parent):
         parent.columnconfigure(0, weight=1)
         parent.rowconfigure(0, weight=1)
         background = ttk.Style(parent).lookup("TFrame", "background") or self.root.cget("background")
         canvas = tk.Canvas(parent, highlightthickness=0, background=background)
+        self._form_scrolls.append(canvas)
         canvas.grid(row=0, column=0, sticky="nsew")
         scrollbar = ttk.Scrollbar(parent, orient="vertical", command=canvas.yview)
         scrollbar.grid(row=0, column=1, sticky="ns")
@@ -726,7 +923,13 @@ class AdsorptionApp:
         return content, canvas
 
     def _scroll_form(self, event):
-        canvas = self._form_canvases.get(self.notebook.select())
+        widget = getattr(event, "widget", None)
+        canvas = None
+        while widget is not None:
+            if widget in self._form_scrolls:
+                canvas = widget
+                break
+            widget = getattr(widget, "master", None)
         if canvas is None or canvas.yview() == (0.0, 1.0):
             return
         if getattr(event, "num", None) == 4:
@@ -739,6 +942,15 @@ class AdsorptionApp:
                 return
             steps = -int(delta / 120) if abs(delta) >= 120 else (-1 if delta > 0 else 1)
         canvas.yview_scroll(steps, "units")
+        return "break"
+
+    def _reveal_setting(self, widget):
+        parent = getattr(widget, "master", None)
+        while parent is not None:
+            reveal = getattr(parent, "reveal", None)
+            if reveal is not None:
+                reveal(True)
+            parent = getattr(parent, "master", None)
 
     def _reveal_widget(self, widget):
         canvas = self._form_canvases.get(self.notebook.select())
@@ -786,104 +998,109 @@ class AdsorptionApp:
         build_preparation(self)
 
     def _build_enumeration(self):
-        from .guided_setup import _wrap
+        from .desktop_workbench import disclosure, hint
+        from .workflow_controls import build
 
         frame = self.enumeration_form
         frame.columnconfigure(0, weight=1)
-        frame.columnconfigure(1, weight=1)
-        contact = ttk.LabelFrame(frame, text="接触与分层采样", padding=12)
-        contact.grid(row=0, column=0, columnspan=2, sticky="ew", pady=(0, 12))
-        contact.columnconfigure(1, weight=1)
-        self._contact_widgets.append(self._entry(contact, 0, "distance_scales", "接触距离比例", "相对元素对接触先验扫描短、中、长距离，例如 0.85,1.0,1.15；不等于法向高度。"))
-        for row, field, label in ((2, "max_denticity", "最大结合齿数"), (3, "free_orientations", "自由取向数"), (4, "off_symmetry", "偏离高对称点采样数")):
-            self._contact_widgets.append(self._entry(contact, row, field, label))
-        self._contact_widgets.append(self._entry(contact, 5, "budget_per_stratum", "每分层起点上限", "按环境、结合模式、构象、接近方向与距离分层轮转采样；不按输出文件数量删除构型。"))
-        self._choice(contact, 6, "search_strategy", "采样策略", SEARCH_STRATEGIES)
-        self._contact_widgets.append(self._choice(contact, 7, "distance_policy", "初始距离策略", DISTANCE_POLICIES))
-        self.show_experimental = tk.BooleanVar(self.root, value=False)
-        ttk.Checkbutton(contact, text="展开实验搜索设置", variable=self.show_experimental,
-                        command=self._toggle_experimental).grid(row=8, column=0, columnspan=2, sticky="w")
-        self.experimental_form = ttk.Frame(contact)
-        self.experimental_form.grid(row=9, column=0, columnspan=2, sticky="ew")
-        self.experimental_form.columnconfigure(1, weight=1)
-        self._experiment_widgets = {
-            "novelty_policy": self._choice(self.experimental_form, 0, "novelty_policy", "新颖性反馈", NOVELTY_POLICIES),
-            "novelty_archive": self._choice(self.experimental_form, 1, "novelty_archive", "新颖性档案", NOVELTY_ARCHIVES),
-            "local_search_policy": self._choice(self.experimental_form, 3, "local_search_policy", "局部搜索尺度", LOCAL_SEARCH_POLICIES),
-            "local_max_depth": self._entry(self.experimental_form, 4, "local_max_depth", "局部最大代数（1–4）"),
-        }
-        local = ttk.Checkbutton(self.experimental_form, text="启用局部采样（共用起点预算）", variable=self.values["local_refinement"])
-        local.grid(row=2, column=0, columnspan=2, sticky="w", pady=5)
-        self._editable.append(local)
-        self._experiment_widgets["local_refinement"] = local
-        ttk.Label(self.experimental_form, text="结构反馈只用于几何探索；子候选须通过接触检查，均不代表低能判断。",
-                  wraplength=520).grid(row=5, column=0, columnspan=2, sticky="w", pady=5)
-        self.experimental_form.grid_remove()
-        conformers = ttk.LabelFrame(frame, text="内部构象采样", padding=12)
-        conformers.grid(row=1, column=0, sticky="nsew", padx=(0, 8), pady=(0, 12))
-        conformers.columnconfigure(1, weight=1)
-        self._entry(conformers, 0, "conformers", "构象请求数 / 自动模式上限", "自动模式按柔性分配，最多64；实际保留数量另行报告。", width=12)
-        self._entry(conformers, 1, "conformer_rmsd", "构象全原子 RMSD / Å", width=12)
-        self._entry(conformers, 2, "seed", "随机种子", width=12)
-        energy = ttk.Checkbutton(conformers, text="按孤立分子能量窗剔除构象", variable=self.values["energy_prune"])
-        energy.grid(row=3, column=0, columnspan=2, sticky="w", pady=7)
-        self._editable.append(energy)
-        self._energy_widgets.append(self._entry(conformers, 4, "energy_window", "能量窗口 / kcal/mol", "默认关闭。该能量仅属于孤立分子，不能用于吸附稳定性排序。", width=12))
-        self._choice(conformers, 5, "conformer_policy", "参考与构象策略", CONFORMER_POLICIES)
-        self._entry(conformers, 6, "terminal_hydrogen_rotations", "表面末端氢取向份数（0 关闭）", width=12)
-        self._entry(conformers, 7, "chemical_exploration_fraction", "自适应弱接触探索份额（0–0.25）", width=12)
-        self._entry(conformers, 8, "constrained_internal_samples", "锚点固定内部构象数（0–8）", "共用原始起点与拟合预算；只对合格分子力场采样环和柔性骨架。", width=12)
-        self._entry(conformers, 9, "torsion_max_evaluations", "单次内部拟合评价上限", width=12)
-        for row, field, label in ((10, "joint_torsions", "联合拟合多齿接触与非环扭转"),
-                                  (11, "experimental_multidentate", "启用实验三齿映射")):
-            button = ttk.Checkbutton(conformers, text=label, variable=self.values[field])
-            button.grid(row=row, column=0, columnspan=2, sticky="w", pady=4)
-            self._editable.append(button)
-            self._contact_widgets.append(button)
-        pruning = ttk.LabelFrame(frame, text="筛选与去重", padding=12)
-        pruning.grid(row=1, column=1, sticky="nsew", padx=(8, 0), pady=(0, 12))
-        pruning.columnconfigure(1, weight=1)
-        self._entry(pruning, 0, "dedup_tol", "严格等价精度 / Å", width=12)
-        self._entry(pruning, 1, "similarity_tol", "近似归组容差 / Å", "0：关闭。v3 仅标注近似代表、保留全部构型；精简已有结果会另存代表副本。", width=12)
-        self._entry(pruning, 3, "collision_scale", "碰撞半径系数", width=12)
-        self._entry(pruning, 4, "max_candidates", "最大候选数", width=12)
-        pruning_hint = ttk.Label(pruning, text="默认遍历晶胞内位点，再对完整吸附结构去重。", wraplength=360)
-        pruning_hint.grid(row=6, column=0, columnspan=2, sticky="ew", pady=(4, 0))
-        _wrap(pruning_hint, minimum=160)
-        orientation = ttk.LabelFrame(frame, text="结合原子与定向姿态", padding=12)
-        orientation.grid(row=2, column=0, columnspan=2, sticky="nsew")
-        orientation.columnconfigure(1, weight=1)
-        ttk.Label(orientation, text="结合原子").grid(row=0, column=0, sticky="w", padx=(0, 12), pady=5)
-        anchor = ttk.Combobox(orientation, textvariable=self.values["anchors"], values=("heavy", "all"))
-        anchor.grid(row=0, column=1, sticky="ew", pady=5)
-        self._entries["anchors"] = anchor
-        self._editable.append(anchor)
-        anchor_hint = ttk.Label(orientation, text="heavy：非氢原子；all：包含 H；或填 1,3 等从 1 开始的原子序号。", wraplength=740)
-        anchor_hint.grid(row=1, column=1, sticky="ew", pady=(0, 8))
-        _wrap(anchor_hint, minimum=160)
-        self._entry(orientation, 2, "azimuths", "方位角 / °", "多个角度用逗号分隔，围绕表面法向旋转。")
-        self._entry(orientation, 4, "tilts", "倾斜角 / °", "枚举分子相对表面的倾斜方向。")
-        self._entry(orientation, 6, "rolls", "自转角 / °", "枚举分子自身方向，配合方位角和倾斜角。")
-        self._entry(orientation, 10, "required_anchor_indices", "必须同时结合的原子", "例如 1,3：只生成这一组双齿；留空时按允许锚点和所选结合方式采样。")
-        modes = ttk.LabelFrame(frame, text="实际参与生成的结合方式", padding=10)
-        modes.grid(row=3, column=0, columnspan=2, sticky="ew", pady=(10, 0))
+        common = ttk.LabelFrame(frame, text="常用设置", padding=(10, 6))
+        common.grid(row=0, column=0, sticky="ew", pady=(0, 8))
+        common.columnconfigure(1, weight=1)
+        self.search_scope = tk.StringVar(self.root)
+        self.binding_summary = tk.StringVar(self.root)
+        ttk.Label(common, text="搜索范围").grid(row=1, column=0, sticky="w")
+        ttk.Button(common, textvariable=self.search_scope, command=self.analyze_substrate_sites).grid(
+            row=1, column=1, sticky="ew", pady=3)
+        ttk.Label(common, text="结合方式").grid(row=2, column=0, sticky="w")
+        binding = ttk.Menubutton(common, textvariable=self.binding_summary)
+        binding.grid(row=2, column=1, sticky="ew", pady=3)
+        binding_menu = tk.Menu(binding, tearoff=False)
+        binding.configure(menu=binding_menu)
+        self._entries["binding_kinds"] = binding
+        self._editable.append(binding)
         selected = self.values["binding_kinds"].get().split(",")
         self.binding_values = {}
-        for index, (key, label) in enumerate(BINDING_LABELS.items()):
+        for key, label in BINDING_LABELS.items():
             variable = tk.BooleanVar(self.root, value=key in selected)
             self.binding_values[key] = variable
-            button = ttk.Checkbutton(modes, text=label, variable=variable)
-            button.grid(row=index // 3, column=index % 3, sticky="w", padx=(0, 12), pady=4)
+            binding_menu.add_checkbutton(label=label, variable=variable)
+        self._entry(common, 3, "max_denticity", "最大结合齿数", width=8)
+        self._choice(common, 4, "conformer_policy", "构象策略", CONFORMER_POLICIES)
+        self._entry(common, 5, "max_candidates", "总起点预算", width=12)
+        self._entry(common, 9, "output", "结果目录", button=("更改…", self._browse_output), width=12)
+        self.workflow_controls = build(self, common, frame)
+
+        contact = disclosure(frame, "位点与接触距离", row=2, column=0, sticky="ew", pady=3)
+        self._contact_widgets.append(self._entry(contact, 0, "distance_scales", "接触距离比例", width=12))
+        hint(self._entries["distance_scales"], "相对元素对接触先验，例如 0.85,1.0,1.15。")
+        self._choice(contact, 1, "distance_policy", "初始距离策略", DISTANCE_POLICIES)
+        self._entry(contact, 2, "off_symmetry", "偏心采样数", width=10)
+        self._entry(contact, 3, "budget_per_stratum", "每分层起点上限", width=10)
+        self._choice(contact, 4, "direction_budget_policy", "方向预算", DIRECTION_BUDGET_POLICIES)
+        self._entry(contact, 5, "site_catalog", "实际使用的位点库", width=12)
+        contact_types = ttk.Frame(contact)
+        contact_types.grid(row=6, column=0, columnspan=2, sticky="w")
+        for kind, label in (("ontop", "顶位"), ("bridge", "桥位"), ("hollow", "空穴位")):
+            button = ttk.Checkbutton(contact_types, text=label, variable=self.site_values[kind])
+            button.pack(side="left", padx=(0, 6))
+            self._editable.append(button)
+
+        conformers = disclosure(frame, "分子构象与角度", row=3, column=0, sticky="ew", pady=3)
+        self._entry(conformers, 0, "conformers", "构象上限", width=10)
+        self._entry(conformers, 1, "conformer_rmsd", "构象 RMSD / Å", width=10)
+        for row, key, name in ((2, "azimuths", "方位角 / °"), (3, "tilts", "倾斜角 / °"),
+                               (4, "rolls", "自转角 / °"), (5, "free_orientations", "自由取向数"),
+                               (6, "terminal_hydrogen_rotations", "末端氢朝向份数"),
+                               (7, "anchors", "允许锚点"), (8, "required_anchor_indices", "必须同时结合")):
+            self._entry(conformers, row, key, name, width=12)
+        energy = ttk.Checkbutton(conformers, text="按孤立分子能量窗筛选", variable=self.values["energy_prune"])
+        energy.grid(row=9, column=0, columnspan=2, sticky="w", pady=5)
+        self._editable.append(energy)
+        self._energy_widgets.append(self._entry(conformers, 10, "energy_window", "分子能量窗 / kcal/mol", width=10))
+
+        pruning = disclosure(frame, "碰撞与对称去重", row=4, column=0, sticky="ew", pady=3)
+        self._entry(pruning, 0, "collision_scale", "碰撞半径系数", width=10)
+        self._entry(pruning, 1, "dedup_tol", "严格等价精度 / Å", width=10)
+        self._entry(pruning, 2, "similarity_tol", "近似分组容差 / Å", width=10)
+
+        expert = disclosure(frame, "专家设置", row=5, column=0, sticky="ew", pady=3)
+        expert.columnconfigure(0, weight=1)
+        fit = disclosure(expert, "内部拟合与资源预算", row=0, column=0, sticky="ew", pady=3)
+        for row, key, label in ((0, "constrained_internal_samples", "固定锚点构象数"),
+                                (1, "torsion_max_evaluations", "单次拟合评价上限"),
+                                (2, "fit_evaluation_budget", "拟合总评价上限"),
+                                (3, "seed", "随机种子")):
+            self._entry(fit, row, key, label, width=10)
+        for row, field, label in ((4, "joint_torsions", "联合拟合多齿接触与非环扭转"),
+                                  (5, "experimental_multidentate", "启用实验三齿映射")):
+            button = ttk.Checkbutton(fit, text=label, variable=self.values[field])
+            button.grid(row=row, column=0, columnspan=2, sticky="w", pady=3)
+            self._entries[field] = button
             self._editable.append(button)
             self._contact_widgets.append(button)
-        from .workflow_controls import build
-        self.workflow_controls = build(self, frame, 14)
+        self.experimental_form = disclosure(expert, "实验搜索策略", row=1, column=0, sticky="ew", pady=3)
+        self.show_experimental = tk.BooleanVar(self.root, value=False)
+        experiment = self.experimental_form
+        self._choice(experiment, 0, "search_strategy", "采样策略", SEARCH_STRATEGIES)
+        self._entry(experiment, 1, "chemical_exploration_fraction", "弱接触探索份额", width=10)
+        self._experiment_widgets = {
+            "novelty_policy": self._choice(experiment, 2, "novelty_policy", "新颖性反馈", NOVELTY_POLICIES),
+            "novelty_archive": self._choice(experiment, 3, "novelty_archive", "新颖性档案", NOVELTY_ARCHIVES),
+            "local_search_policy": self._choice(experiment, 5, "local_search_policy", "局部搜索尺度", LOCAL_SEARCH_POLICIES),
+            "local_max_depth": self._entry(experiment, 6, "local_max_depth", "局部最大代数", width=10),
+        }
+        local = ttk.Checkbutton(experiment, text="启用局部采样（共用起点预算）", variable=self.values["local_refinement"])
+        local.grid(row=4, column=0, columnspan=2, sticky="w", pady=3)
+        self._editable.append(local)
+        self._experiment_widgets["local_refinement"] = local
+        from .guided_setup import build_advanced_inputs
+        build_advanced_inputs(self, expert, start_row=2)
 
     def _update_controls(self):
         periodic = self.values["pipeline"].get() in {"periodic_contact_v3", PIPELINES["periodic_contact_v3"]}
         for widget in self._editable:
             state = "readonly" if widget in self._readonly else "normal"
-            if self.running or self._closing or (not self.values["energy_prune"].get() and widget in self._energy_widgets):
+            if self.running or getattr(self, "_queue_running", False) or self._closing or (not self.values["energy_prune"].get() and widget in self._energy_widgets):
                 state = "disabled"
             widget.configure(state=state)
         if hasattr(self, "_experiment_widgets"):
@@ -903,9 +1120,8 @@ class AdsorptionApp:
 
     def _toggle_experimental(self):
         if self.show_experimental.get():
-            self.experimental_form.grid()
-        else:
-            self.experimental_form.grid_remove()
+            self._reveal_setting(self._entries["search_strategy"])
+        self.experimental_form.reveal(self.show_experimental.get())
 
     def _search_choice_changed(self, *_args):
         if self._applying_settings:
@@ -924,14 +1140,15 @@ class AdsorptionApp:
         self._update_controls()
 
     def _build_results(self):
+        from .desktop_workbench import WorkspacePanes
+        from .guided_setup import _wrap
+
         frame = self.results_tab
         frame.columnconfigure(0, weight=1)
         frame.rowconfigure(0, weight=0)
         frame.rowconfigure(4, weight=3)
         frame.rowconfigure(6, weight=0)
         ttk.Label(frame, textvariable=self.progress_text).grid(row=0, column=0, sticky="w")
-        self.progress_bar = ttk.Progressbar(frame, mode="determinate", maximum=100)
-        self.progress_bar.grid(row=1, column=0, sticky="ew", pady=(4, 6))
         stats = ttk.Frame(frame)
         stats.grid(row=2, column=0, sticky="ew", pady=(0, 5))
         self.stats_detail = ttk.Frame(stats)
@@ -962,13 +1179,9 @@ class AdsorptionApp:
         self.recovery_bar.grid(row=1, column=0, columnspan=3, sticky="ew", pady=(5, 0))
         self.recovery_bar.columnconfigure(0, weight=1)
         self.recovery_text = tk.StringVar(self.root, value="")
-        ttk.Label(self.recovery_bar, textvariable=self.recovery_text, wraplength=460).grid(row=0, column=0, sticky="ew")
-        recovery_actions = ttk.Frame(self.recovery_bar)
-        recovery_actions.grid(row=1, column=0, sticky="w", pady=(4, 0))
-        for field, label in (("repeat", "返回面内扩胞"), ("surface_region_indices", "返回表面选区"),
-                             ("distance_scales", "返回接触距离")):
-            ttk.Button(recovery_actions, text=label,
-                       command=lambda selected=field: self.return_to_generation_setting(selected)).pack(side="left", padx=(0, 5))
+        _wrap(ttk.Label(self.recovery_bar, textvariable=self.recovery_text, wraplength=460)).grid(row=0, column=0, sticky="ew")
+        self.recovery_button = ttk.Button(self.recovery_bar)
+        self.recovery_button.grid(row=1, column=0, sticky="w", pady=(4, 0))
         self.recovery_bar.grid_remove()
         catalog_bar = ttk.Frame(result_header)
         self.catalog_bar = catalog_bar
@@ -994,18 +1207,16 @@ class AdsorptionApp:
         frame.rowconfigure(4, weight=3)
         self.browser_area.columnconfigure(0, weight=1)
         self.browser_area.rowconfigure(0, weight=1)
-        self.browser_split = ttk.Panedwindow(self.browser_area, orient="horizontal")
+        self.browser_split = WorkspacePanes(self.browser_area, widths=(310, 195))
         self.browser_split.grid(row=0, column=0, sticky="nsew")
-        self.browser_split.bind("<Configure>", self._resize_result_browser)
-        table_frame = ttk.Frame(self.browser_split, width=380)
+        self.workspaces[str(frame)] = self.browser_split
+        table_frame = self.browser_split.left
         table_frame.grid_propagate(False)
         self.table_frame = table_frame
-        self.browser_split.add(table_frame, weight=4)
-        self.preview_frame = ttk.Frame(self.browser_area, width=450)
+        self.preview_frame = self.browser_split.center
         self.preview_frame.grid_propagate(False)
         self.preview_frame.columnconfigure(0, weight=1)
         self.preview_frame.rowconfigure(1, weight=1)
-        self.browser_split.add(self.preview_frame, weight=6)
         preview_title = ttk.Frame(self.preview_frame)
         preview_title.grid(row=0, column=0, sticky="ew", padx=(8, 0))
         preview_title.columnconfigure(0, weight=1)
@@ -1018,6 +1229,28 @@ class AdsorptionApp:
             on_key=self._browser_key, on_error=self._preview_error,
             on_atom=self._result_atom_picked, on_state=self._preview_state_changed,
         )
+        inspector_body, _ = self._scrollable(self.browser_split.right)
+        inspector = ttk.Frame(inspector_body, padding=(6, 0, 0, 0))
+        inspector.pack(fill="both", expand=True)
+        self.result_selection_status = tk.StringVar(self.root, value="选中一项查看属性。")
+        _wrap(ttk.Label(inspector, textvariable=self.result_selection_status, wraplength=178, justify="left"), minimum=100).pack(fill="x")
+        self.result_favorite = ttk.Button(inspector, text="收藏当前", command=self.toggle_favorite)
+        self.result_favorite.pack(fill="x", pady=(7, 3))
+        self.favorites_only = tk.BooleanVar(self.root, value=False)
+        ttk.Checkbutton(inspector, text="仅看收藏", variable=self.favorites_only,
+                        command=self._filter_changed).pack(anchor="w", pady=2)
+        self.group_filter = tk.StringVar(self.root, value="")
+        self.group_button = ttk.Button(inspector, text="查看同组", command=self.toggle_result_group)
+        self.group_button.pack(fill="x", pady=3)
+        ttk.Separator(inspector).pack(fill="x", pady=7)
+        ttk.Button(inspector, text="固定参考", command=self.pin_reference).pack(fill="x", pady=3)
+        self.compare_button = ttk.Button(inspector, text="同视角对照", command=self.toggle_reference)
+        self.compare_button.pack(fill="x", pady=3)
+        ttk.Button(inspector, text="初态 / 终点对照", command=self.compare_parent).pack(fill="x", pady=3)
+        ttk.Button(inspector, text="能量分布", command=self.show_energy_distribution).pack(fill="x", pady=3)
+        ttk.Button(inspector, text="搜索覆盖", command=self.show_search_coverage).pack(fill="x", pady=3)
+        ttk.Label(inspector, text="备注").pack(anchor="w", pady=(9, 1))
+        ttk.Entry(inspector, textvariable=self.note_text, width=12).pack(fill="x")
         self.embedded_preview.grid(row=1, column=0, sticky="nsew", padx=(8, 0))
         ttk.Label(self.preview_frame, text="拖动旋转 · 滚轮缩放 · ↑↓ 浏览 · 空格勾选 · 双击放大 / Esc 返回",
                   wraplength=450).grid(row=2, column=0, sticky="ew", padx=(8, 0), pady=(5, 0))
@@ -1199,12 +1432,11 @@ class AdsorptionApp:
 
         result_menu.configure(postcommand=refresh_result_menu)
         result_menu_button.configure(menu=result_menu)
+    def _build_run_log(self, parent):
         self.show_log = tk.BooleanVar(self.root, value=False)
-        ttk.Checkbutton(tools, text="展开运行日志", variable=self.show_log,
-                        command=self._toggle_result_log).grid(row=0, column=2, sticky="e")
-        log_frame = ttk.LabelFrame(frame, text="运行日志", padding=8)
+        log_frame = ttk.LabelFrame(parent, text="运行日志", padding=6)
         self.log_frame = log_frame
-        log_frame.grid(row=6, column=0, sticky="nsew")
+        log_frame.grid(row=3, column=0, sticky="ew")
         log_frame.columnconfigure(0, weight=1)
         log_frame.rowconfigure(0, weight=1)
         self.log_text = tk.Text(log_frame, height=7, wrap="word", state="disabled", font="TkFixedFont")
@@ -1274,6 +1506,8 @@ class AdsorptionApp:
         path = filedialog.askopenfilename(parent=self.root, title="选择表面 POSCAR / CONTCAR / VASP 结构")
         if path:
             self.values["poscar"].set(path)
+            if hasattr(self, "site_tab"):
+                self.notebook.select(self.site_tab)
 
     def _browse_molecule(self):
         path = filedialog.askopenfilename(parent=self.root, title="选择分子结构", filetypes=(("分子结构", "*.xyz *.mol *.sdf *.pdb *.cif *.json"), ("所有文件", "*")))
@@ -1336,21 +1570,73 @@ class AdsorptionApp:
     def show_search_coverage(self):
         from .coverage_assessment import coverage_details
         report = coverage_details(self._run_metadata.get("coverage_assessment") or self._run_metadata.get("source_search_coverage"))
-        window = tk.Toplevel(self.root)
-        window.title("搜索覆盖与未访问区域")
-        window.geometry("780x600")
-        frame = ttk.Frame(window, padding=12)
-        frame.pack(fill="both", expand=True)
-        text = tk.Text(frame, wrap="word", padx=10, pady=10)
+        frame = self._result_analysis("搜索覆盖与未访问区域")
+        text = tk.Text(frame, wrap="word", padx=8, pady=8, width=30, height=8)
         scroll = ttk.Scrollbar(frame, orient="vertical", command=text.yview)
         text.configure(yscrollcommand=scroll.set)
         scroll.pack(side="right", fill="y")
         text.pack(fill="both", expand=True)
         text.insert("1.0", report)
         text.configure(state="disabled")
-        ttk.Button(frame, text="关闭", command=window.destroy).pack(anchor="e", pady=(8, 0))
-        window.bind("<Escape>", lambda _event: window.destroy())
-        return window
+        return frame
+
+    def _result_analysis(self, title):
+        self.hide_result_analysis()
+        if self._reference_window is not None:
+            self._close_reference_window()
+        self.notebook.select(self.results_tab)
+        frame = ttk.Frame(self.preview_frame, padding=6)
+        frame.grid(row=1, column=0, sticky="nsew")
+        self.embedded_preview.grid_remove()
+        self.analysis_frame = frame
+        header = ttk.Frame(frame)
+        header.pack(fill="x", pady=(0, 7))
+        ttk.Label(header, text=title, font=("TkDefaultFont", 11, "bold")).pack(side="left")
+        ttk.Button(header, text="返回结构", command=self.hide_result_analysis).pack(side="right")
+        return frame
+
+    def hide_result_analysis(self):
+        frame = getattr(self, "analysis_frame", None)
+        if frame is not None:
+            self.analysis_frame = None
+            frame.destroy()
+            self.embedded_preview.grid()
+
+    def show_energy_distribution(self):
+        import numpy as np
+        from .result_catalog import energy_series
+
+        active = (self.result or {}).get("active_refinement")
+        selected = self.refinement_filter.get()
+        series = energy_series(self._result_rows, selected if selected != "所有轮次" else active)
+        frame = self._result_analysis("模型能量分布")
+        if not series:
+            ttk.Label(frame, text="此结果没有可用的模型能量。").pack(anchor="w")
+            return frame
+        chooser = ttk.Combobox(frame, values=tuple(series), state="readonly", width=20)
+        chooser.pack(fill="x", pady=(0, 6))
+        ttk.Label(frame, text="每组以自身记录的最低总能为零。单位 eV。").pack(anchor="w", pady=(0, 5))
+        table = ttk.Treeview(frame, columns=("range", "count", "distribution"), show="headings", height=10)
+        for name, heading, width in (("range", "相对总能区间", 142), ("count", "构型数", 70), ("distribution", "分布", 110)):
+            table.heading(name, text=heading)
+            table.column(name, width=width, minwidth=45)
+        table.pack(fill="both", expand=True)
+
+        def update(_event=None):
+            data = np.asarray(series[chooser.get()])
+            values = data - min(data)
+            table.delete(*table.get_children())
+            if np.ptp(values) == 0:
+                table.insert("", "end", values=("0", len(values), "▰" * 10))
+                return
+            counts, edges = np.histogram(values, bins=min(15, max(4, round(len(values) ** .5))))
+            for low, high, count in zip(edges, edges[1:], counts):
+                table.insert("", "end", values=(f"{low:.4g} – {high:.4g}", int(count), "▰" * round(10 * count / max(counts))))
+
+        chooser.current(0)
+        chooser.bind("<<ComboboxSelected>>", update)
+        update()
+        return frame
 
     def show_setting_changes(self):
         baseline = getattr(self, "_run_settings_snapshot", self._settings_baseline) if self.result else self._settings_baseline
@@ -1485,26 +1771,43 @@ class AdsorptionApp:
         self.notebook.select(self.basic_tab)
         self.status.set("已恢复试跑前的完整设置；当前仍显示试跑结果。核对本次摘要和分子身份后点击开始生成。")
 
-    def _show_recovery_actions(self, stats, message=""):
-        available = stats.get("status") == "no_valid_candidates" or bool(message)
-        if not available:
+    def _show_recovery_actions(self, stats, message="", *, field=None):
+        if stats.get("status") == "no_valid_candidates":
+            field, explanation = zero_result_recovery(stats, message)
+        elif message:
+            explanation = message
+        else:
             self.recovery_bar.grid_remove()
             return
-        field, explanation = zero_result_recovery(stats, message)
-        self._recommended_recovery_field = field
+        actions = {"repeat": "检查面内扩胞", "surface_region_indices": "检查表面选区",
+                   "distance_scales": "检查接触距离", "output": "更改输出目录", "model_enabled": "检查模型设置"}
+        if field in actions:
+            self.recovery_button.configure(text=actions[field], command=lambda: self.return_to_generation_setting(field))
+        else:
+            self.recovery_button.configure(text="打开运行日志", command=self._open_run_log)
         self.recovery_text.set(explanation)
         self.recovery_bar.grid()
+
+    def _open_run_log(self):
+        self.show_log.set(True)
+        self._toggle_result_log()
 
     def return_to_generation_setting(self, field):
         if self.running or self._closing:
             return
-        tab = self.basic_tab if field in {"poscar", "adsorbate", "surface_side", "surface_region_indices", "surface_region_rule"} else self.enumeration_tab
+        if field in {"poscar", "surface_side", "surface_region_indices", "surface_region_rule"}:
+            tab = getattr(self, "site_tab", self.basic_tab)
+        elif field in {"adsorbate", "molecular_charge", "molecular_multiplicity"}:
+            tab = self.basic_tab
+        else:
+            tab = self.enumeration_tab
         self.notebook.select(tab)
         if field.startswith("surface_region") and hasattr(self, "region_options"):
             from .guided_setup import open_region_options
             open_region_options(self)
         widget = self._entries.get(field)
         if widget is not None:
+            self._reveal_setting(widget)
             widget.focus_set()
             try:
                 widget.selection_range(0, "end")
@@ -1516,32 +1819,78 @@ class AdsorptionApp:
     def open_queue(self):
         if self._closing or self._destroyed:
             return None
-        try:
-            from .queue_panel import open_queue as open_queue_panel
+        from .queue_panel import QueuePanel
 
+        panel = getattr(self, "_queue_panel", None)
+        if panel is None:
             def open_result_directory(output):
-                """Load a completed queue item into this result browser."""
                 if self.running or self._selection_busy or self._closing:
                     return
                 self._save_browser_state()
                 self._cancel_browser_save()
                 self._run_selection_task("open", lambda: load_run(output))
 
-            def generate_queued(*, log=None, progress=None, cancel_event=None, **config):
-                return self.generate_callback(**parse_settings(config), log=log, progress=progress,
-                                              cancel_event=cancel_event)
-
-            panel = open_queue_panel(
-                self.root,
-                self._settings_snapshot(),
-                generate_queued,
-                on_open_result=open_result_directory,
-            )
+            host = ttk.Frame(self.settings_panes.center)
+            switch = ttk.Frame(host)
+            switch.pack(fill="x")
+            ttk.Button(switch, text="返回生成设置", command=self._show_generation_settings).pack(side="right", padx=5)
+            panel = QueuePanel(host, self._settings_snapshot(), self._generate_queued,
+                               on_open_result=open_result_directory, store=self.task_store, embedded=True,
+                               can_start=self._can_accept_drop, on_running=self._queue_running_changed,
+                               settings_provider=self._settings_snapshot)
+            panel.pack(fill="both", expand=True)
+            panel.show_single(getattr(self, "_single_task", None))
+            self._queue_panel = panel
+            self._queue_host = host
             self._queue_panels.append(panel)
-            return panel
-        except Exception as error:
-            messagebox.showerror("批量任务不可用", str(error), parent=self.root)
-            return None
+        elif not panel._running:
+            settings = self._settings_snapshot()
+            if panel.settings != settings:
+                panel.settings = settings
+                panel._prepared_source = None
+        self.notebook.select(self.enumeration_tab)
+        self.generation_host.pack_forget()
+        self._queue_host.pack(fill="both", expand=True)
+        self._workflow_page_changed()
+        return panel
+
+    def _generate_queued(self, *, cancel_event=None, **settings):
+        return self.generate_callback(**parse_settings(settings), cancel_event=cancel_event, progress=None,
+                                      log=lambda message: self.events.put(("log", message)))
+
+    def _show_generation_settings(self):
+        if hasattr(self, "_queue_host"):
+            self._queue_host.pack_forget()
+        self.generation_host.pack(fill="both", expand=True)
+        self.notebook.select(self.enumeration_tab)
+        self._workflow_page_changed()
+
+    def _queue_running_changed(self, running):
+        self._queue_running = running
+        self._refresh_start_state()
+        self._update_controls()
+        self._workflow_page_changed()
+        self.progress_bar.stop()
+        self.progress_bar.configure(mode="indeterminate" if running else "determinate", value=0)
+        self.cancel_button.configure(state="normal" if running else "disabled")
+        if running:
+            self.progress_bar.start(18)
+            self.status.set("任务队列运行中，可浏览已有结果。")
+        else:
+            self.status.set("队列已结束，运行结果可在任务队列中打开。")
+            self._refresh_recent()
+
+    def _record_single_task(self, status, *, result=None, error=None):
+        settings = getattr(self, "_submitted_settings", None)
+        if not settings or self._task_kind != "generate":
+            return
+        from .task_store import default_task_name
+        self._single_task = {"index": "single", "name": default_task_name(settings), "input": settings["adsorbate"],
+                             "poscar": settings["poscar"], "settings": settings, "status": status,
+                             "output": (result or {}).get("output"), "error": error}
+        panel = getattr(self, "_queue_panel", None)
+        if panel is not None and not panel._closed:
+            panel.show_single(self._single_task)
 
     def _install_file_drop(self):
         from .file_drop import register_file_targets
@@ -1563,7 +1912,7 @@ class AdsorptionApp:
             self.file_drop_text.set("把 POSCAR / CONTCAR 拖到这里\n也可点击“选择文件…”")
 
     def _can_accept_drop(self):
-        return not (self.running or self._selection_busy or self._closing or self._destroyed)
+        return not (self.running or getattr(self, "_queue_running", False) or self._selection_busy or self._closing or self._destroyed)
 
     def _drop_hover(self, field, active):
         if field not in {None, "poscar"} or not hasattr(self, "surface_drop_zone"):
@@ -1586,7 +1935,7 @@ class AdsorptionApp:
             field = ("adsorbate" if path.suffix.lower() in {".xyz", ".sdf", ".mol", ".cif", ".pdb", ".mol2"}
                      else "poscar")
         self.values[field].set(str(path))
-        self.notebook.select(self.basic_tab)
+        self.notebook.select(getattr(self, "site_tab", self.basic_tab) if field == "poscar" else self.basic_tab)
         self.status.set(f"已拖入{'表面' if field == 'poscar' else '分子'}文件：{path.name}；正在读取并更新预览。")
         # Input traces perform the same identity reset and debounced checks
         # as choosing a file. Accept COPY so the source file stays in place.
@@ -1598,31 +1947,34 @@ class AdsorptionApp:
         self._surface_preview_revision += 1
         self._surface_validation = {"key": self._surface_input_key(), "status": "pending",
                                     "summary": "正在检查表面文件、晶胞和真空…"}
-        context = self._input_display_context
+        context = getattr(self, "_input_contexts", {}).get("surface", self._input_display_context)
         if (isinstance(context, dict) and context.get("kind") == "surface"
                 and context.get("source_key") != self._surface_validation["key"]):
             self._input_preview_request = None
-            self._clear_input_preview("表面文件或设置已变化，正在重新检查…")
+            self._clear_input_preview("表面文件或设置已变化，正在重新检查…", "surface")
         if show:
             self._input_requested_kind = "surface"
-            self._input_preview_request = None
-            self._clear_input_preview("正在更新表面结构…")
+            self._clear_input_preview("正在更新表面结构…", "surface")
         if self._surface_after_id is not None:
             self.root.after_cancel(self._surface_after_id)
         self._surface_after_id = self.root.after(350, self._launch_surface_preview)
         self._refresh_start_state()
 
-    def undo_input_pick(self):
-        if not getattr(self, "_input_pick_undo", None):
+    def undo_input_pick(self, *, redo=False):
+        name, other = ("_input_pick_redo", "_input_pick_undo") if redo else ("_input_pick_undo", "_input_pick_redo")
+        history = getattr(self, name, None)
+        if not history:
             return
-        field, value = self._input_pick_undo.pop()
+        field, value = history.pop()
+        setattr(self, other, [*getattr(self, other, ()), (field, self.values[field].get())])
         self.values[field].set(value)
         self._sync_input_selection()
 
-    def clear_input_pick(self):
+    def clear_input_pick(self, kind=None):
         context = getattr(self, "_input_display_context", None)
-        kind = context.get("kind") if isinstance(context, dict) else (
-            getattr(self, "_input_requested_kind", None) or self._input_preview_kind)
+        if kind is None:
+            kind = context.get("kind") if isinstance(context, dict) else (
+                getattr(self, "_input_requested_kind", None) or self._input_preview_kind)
         field = (
             "required_anchor_indices"
             if kind == "molecule" and self.anchor_pick_mode.get() == "必须同时结合"
@@ -1631,6 +1983,7 @@ class AdsorptionApp:
             else "surface_region_indices"
         )
         self._input_pick_undo = getattr(self, "_input_pick_undo", []) + [(field, self.values[field].get())]
+        self._input_pick_redo = []
         self.values[field].set("heavy" if field == "anchors" else "")
         self._sync_input_selection()
 
@@ -1644,15 +1997,20 @@ class AdsorptionApp:
                 "surface": "当前点选表面原子；它在面内扩胞中的复制会一起标出。",
                 "molecule": "当前点选分子原子；选择“必须同时结合”时最多选两个。",
             }.get(kind, "结构正在更新，显示完成后再点选。"))
-        preview = getattr(self, "input_preview", None)
-        set_selection = getattr(preview, "set_selection", None)
-        if not callable(set_selection):
-            return
         values = {field: self.values[field].get()
                   for field in ("surface_region_indices", "anchors", "required_anchor_indices")}
-        set_selection(selection_groups(context, values))
+        for kind, preview in (("surface", getattr(self, "input_preview", None)),
+                              ("molecule", getattr(self, "molecule_preview", None))):
+            set_selection = getattr(preview, "set_selection", None)
+            if callable(set_selection):
+                displayed = getattr(self, "_input_contexts", {}).get(kind)
+                if displayed is None and isinstance(context, dict) and context.get("kind") == kind:
+                    displayed = context
+                set_selection(selection_groups(displayed, values))
 
     def _preview_state_changed(self, state):
+        if getattr(self, "_reference_window", None) is not None:
+            self._reference_state_changed(self.embedded_preview, state)
         self._queue_browser_save()
 
     def _settings_snapshot(self):
@@ -1666,18 +2024,67 @@ class AdsorptionApp:
         from .guided_setup import refresh_input_context
         refresh_input_context(self)
         from .desktop_settings import effective_text
+        values = self._settings_snapshot()
         if hasattr(self, "effective_settings"):
-            _set_text(self.effective_settings, effective_text(self._settings_snapshot(), self._configuration_origin))
-            _set_text(self.effective_settings_short, effective_text(self._settings_snapshot(), self._configuration_origin, compact=True))
+            _set_text(self.effective_settings, effective_text(values, self._configuration_origin))
+            _set_text(self.effective_settings_short, effective_text(values, self._configuration_origin, compact=True))
+        if hasattr(self, "generation_inputs"):
+            self._update_generation_summary(values)
         self._sync_input_selection()
         if hasattr(self, "start_button"):
             self._refresh_start_state()
         if hasattr(self, "summary_text") and getattr(self, "_summary_config_key", None) is not None:
-            if self._summary_config_key != self._settings_snapshot():
+            if self._summary_config_key != values:
                 self.summary_text.set("设置已修改；请重新查看本次生成摘要。")
         baseline = getattr(self, "_run_settings_snapshot", self._settings_baseline)
-        if self.result and not self.running and self._settings_snapshot() != baseline:
+        if self.result and not self.running and values != baseline:
             self.status.set("设置已修改，当前显示上一次运行结果；再次生成会创建新一轮记录。")
+
+    def _update_generation_summary(self, values):
+        from .workflow_controls import MODEL_MODES, model_choices, model_description
+
+        surface = Path(values["poscar"]).name or "待导入"
+        molecule = values["adsorbate"] or "待输入"
+        if Path(molecule).is_absolute():
+            molecule = Path(molecule).name
+        _set_text(self.generation_inputs, f"基底\n{surface}\n\n吸附物\n{molecule}")
+        ids = [item for item in values["selected_site_ids"].split(",") if item]
+        scope = {"pool": "指定中心", "reference": "指定起点", "combination": "指定多齿组合"}
+        if ids:
+            scope_text = f"{scope.get(values['site_selection_mode'], '指定位置')} · {len(ids)} 个"
+        elif values["surface_region_indices"]:
+            scope_text = "表面原子选区"
+        else:
+            scope_text = "完整位点池" if values["site_catalog"] else "所选表面全范围"
+        _set_text(self.search_scope, scope_text)
+        kinds = values["binding_kinds"]
+        label = "自动识别" if set(kinds) == set(DEFAULTS["binding_kinds"]) else f"已选 {len(kinds)} 种方式"
+        _set_text(self.binding_summary, label)
+        mode = MODEL_MODES.get(values["model_mode"], values["model_mode"])
+        if values["research_goal"] == "training_data":
+            mode = "训练用途 · 单点评价"
+        _set_text(self.model_mode_text, mode)
+        raw = values["backend_json"]
+        if raw != getattr(self, "_model_described_config", None):
+            models = model_choices(raw)
+            self._model_description = model_description(models[0]) if models else ("选择模型…", "")
+            self._model_described_config = raw
+        name, detail = self._model_description
+        active = values["model_enabled"] and values["backend_enabled"]
+        _set_text(self.model_name_text, name if active else "几何候选 · 选择模型…")
+        _set_text(self.generation_model, detail if active else "模型未启用")
+
+    def _invalidate_site_configuration(self, *_args):
+        if self._closing or self._applying_settings:
+            return
+        panel = self._site_panel
+        if not panel.result or panel.matches_settings(self._settings_snapshot()):
+            return
+        panel.invalidate()
+        for field, value in (("site_catalog", ""), ("selected_site_ids", ""), ("site_combinations", "[]")):
+            self.values[field].set(value)
+        self._queue_surface_preview(show=False)
+        self.status.set("基底分析设置已变更，正在更新位点。既有结果仍可浏览。")
 
     def _input_source_changed(self, field):
         value = self.values[field].get()
@@ -1688,10 +2095,15 @@ class AdsorptionApp:
         invalidated_fields = {"surface_region_indices"} if field == "poscar" else {"anchors", "required_anchor_indices"}
         self._input_pick_undo = [(name, old) for name, old in getattr(self, "_input_pick_undo", [])
                                  if name not in invalidated_fields]
+        self._input_pick_redo = [(name, old) for name, old in getattr(self, "_input_pick_redo", [])
+                                 if name not in invalidated_fields]
         if self._applying_settings:
             self._sync_input_selection()
             return
         if field == "poscar":
+            panel = getattr(self, "_site_panel", None)
+            if panel is not None:
+                panel.invalidate()
             self.values["surface_region_indices"].set("")
             for name in ("site_catalog", "selected_site_ids", "site_combinations"):
                 if name in self.values:
@@ -1702,7 +2114,8 @@ class AdsorptionApp:
                 from .workflow import next_output_directory
                 self._auto_output_path = str(next_output_directory(value))
                 self.values["output"].set(self._auto_output_path)
-            self.status.set("表面文件已更换；请重新指定区域，留空时搜索整个所选表面。")
+            self.status.set("基底已更换，原位点和选区已清除。已有结果仍对应上次基底。"
+                            if getattr(self, "result", None) else "正在检查基底及分析位点。")
         else:
             # Atom identities and electronic overrides belong to one input.
             for name, default in (("anchors", "heavy"), ("required_anchor_indices", ""),
@@ -1710,6 +2123,8 @@ class AdsorptionApp:
                 if self.values[name].get() != default:
                     self.values[name].set(default)
             _set_text(self.status, "分子输入已更换；已清除旧锚点及电子态覆盖，正在重新识别。")
+            if getattr(self, "molecule_view_visible", False):
+                self.preview_molecule_input()
         self._sync_input_selection()
 
     def use_recommended_settings(self):
@@ -1722,17 +2137,10 @@ class AdsorptionApp:
     def draw_molecule(self):
         if not self._can_accept_drop():
             return
-        try:
-            seed = int(self.values["seed"].get())
-            if not 0 <= seed <= 2147483647:
-                raise ValueError
-        except ValueError:
-            self.status.set("绘制前请将随机种子设置为 0–2147483647 的整数。")
-            return
-        existing = getattr(self, "_molecule_editor", None)
-        if existing is not None and not existing.closed:
-            self.notebook.select(existing.window)
-            return
+        self.notebook.select(self.basic_tab)
+        self.show_drawing()
+
+    def build_molecule_editor(self, host, sidebars):
         from .molecule_editor import MoleculeEditor
         from .task_store import default_store_path
         directory = default_store_path().parent / "drawn_molecules"
@@ -1745,22 +2153,21 @@ class AdsorptionApp:
             self.values["molecular_charge"].set(str(value["charge"]))
             self.values["anchors"].set(",".join(map(str, value["anchors"])) or "heavy")
             self.status.set(f"已导入绘制分子 {value['formula']}；请核对三维结构和自旋多重度。")
-            self.notebook.select(self.basic_tab)
-            self.preview_molecule_input()
+            if self.notebook.select() == str(self.basic_tab):
+                self.preview_molecule_input()
         self._molecule_editor = MoleculeEditor(self.root, directory, accepted,
-            source=self.values["adsorbate"].get(), seed=seed, notebook=self.notebook)
+            source="" if self._desktop_session.get("drawing") else self.values["adsorbate"].get(),
+            seed=lambda: self.values["seed"].get(), host=host, sidebars=sidebars)
 
     def analyze_substrate_sites(self):
-        if not self._can_accept_drop():
-            return
-        panel = getattr(self, "_site_panel", None)
-        if panel is None or panel.closed:
-            from .site_panel import SitePanel
-            self._site_panel = panel = SitePanel(self)
+        panel = self._site_panel
         self.notebook.select(panel.window)
-        panel.mount_preview()
-        if not panel.result and not panel.busy and self.values["poscar"].get().strip():
+        if not panel.result and not panel.busy and self.values["poscar"].get().strip() and self._can_accept_drop():
             panel.analyze()
+
+    def configure_site_sources(self):
+        self.notebook.select(self.site_tab)
+        self._site_panel.engine_options.reveal(True)
 
     def new_task(self, recommended=True):
         self._save_browser_state()
@@ -1783,7 +2190,8 @@ class AdsorptionApp:
         self._refresh_result_filters()
         self._show_page(0)
         self._update_selection_actions()
-        self.notebook.select(self.basic_tab)
+        self._molecule_editor.clear()
+        self.notebook.select(self.site_tab)
         self.status.set("新任务已准备；请选择表面文件并输入分子。之前结果保留在原目录。")
 
     def _apply_settings(self, values):
@@ -1865,7 +2273,7 @@ class AdsorptionApp:
     def reuse_task(self, change):
         from .task_store import reuse_settings
         self._apply_settings(reuse_settings(self._settings_snapshot(), change=change))
-        self.notebook.select(self.basic_tab)
+        self.notebook.select(self.basic_tab if change == "molecule" else self.site_tab)
         self.status.set("已沿用基底；请填写新分子并重新选择分子锚点。" if change == "molecule" else "已沿用分子；请选择新基底并重新指定表面区域。")
 
     def run_example(self):
@@ -1878,6 +2286,7 @@ class AdsorptionApp:
                               "budget_per_stratum": 2, "off_symmetry": 0, "free_orientations": 1,
                               "distance_scales": [1.0], "max_denticity": 1})
         self.status.set("示例已载入；确认结构后点击“生成吸附候选”。")
+        self.notebook.select(self.site_tab)
         self.preview_surface_input()
 
     def _choose_component(self, _event=None):
@@ -1887,9 +2296,9 @@ class AdsorptionApp:
             if component["finite"]:
                 self.values["adsorbate"].set(f"{self._component_path}::component={component['component']}")
 
-    def _input_atom_picked(self, atom):
+    def _input_atom_picked(self, atom, kind=None):
         panel = getattr(self, "_site_panel", None)
-        if (panel is not None and not panel.closed and self.notebook.select() == str(panel.window)
+        if (kind != "molecule" and panel is not None and not panel.closed and self.notebook.select() == str(panel.window)
                 and panel.manual_mode.get()):
             panel.collect_atom(atom)
             return
@@ -1897,47 +2306,55 @@ class AdsorptionApp:
 
         if not isinstance(atom, dict):
             return
-        context = getattr(self, "_input_display_context", None)
+        context = getattr(self, "_input_contexts", {}).get(kind) if kind else getattr(self, "_input_display_context", None)
+        status = self.molecule_status if kind == "molecule" else self.input_status
         if (isinstance(context, dict) and "source_key" in context
                 and context["source_key"] != self._surface_input_key()):
-            self.input_status.set("表面文件或设置已变化；请等待重新检查和显示。")
+            status.set("表面文件或设置已变化；请等待重新检查和显示。")
             return
         number = mapped_input_index(context, atom)
         if number is None:
-            self.input_status.set("结构正在更新；请等待当前结构显示后再点选。")
+            status.set("结构正在更新；请等待当前结构显示后再点选。")
             return
         kind = context["kind"]
-        if hasattr(self, "region_options_open") and not self.region_options_open.get():
-            self.input_status.set(f"当前原子编号：{number}。要限定搜索区域或结合原子，请先展开“指定区域 / 结合原子”。")
+        if kind == "surface" and hasattr(self, "region_options_open") and not self.region_options_open.get():
+            status.set(f"基底原子 #{number}。开启“点选表面原子限定区域”后可以增删选区。")
             return
         field = "required_anchor_indices" if kind == "molecule" and self.anchor_pick_mode.get() == "必须同时结合" else ("anchors" if kind == "molecule" else "surface_region_indices")
         current = self.values[field].get()
         parsed = explicit_indices(current)
         if parsed is None:
-            self.input_status.set("当前编号尚未填写完整；请使用正整数编号和逗号，或先清空当前选择。")
+            status.set("当前编号尚未填写完整；请修正编号或清空当前选择。")
             return
         indices = set(parsed)
         if number in indices:
             indices.remove(number)
         else:
-            if field == "required_anchor_indices" and len(indices) >= 2:
-                self.input_status.set("当前支持一至两个必须同时结合的原子；请先取消一个已选原子，再选择新的原子。")
+            experiment = self.values.get("experimental_multidentate")
+            limit = 3 if experiment is not None and experiment.get() else 2
+            if field == "required_anchor_indices" and len(indices) >= limit:
+                status.set(f"当前可同时指定 {limit} 个锚点。再次点击已选原子可取消。")
                 return
             indices.add(number)
         self._input_pick_undo = getattr(self, "_input_pick_undo", []) + [(field, current)]
+        self._input_pick_redo = []
         self.values[field].set(",".join(map(str, sorted(indices))))
         self._sync_input_selection()
-        self.input_status.set(f"{'分子必须同时结合锚点' if field == 'required_anchor_indices' else '分子允许锚点' if field == 'anchors' else '表面选区'}：{self.values[field].get() or '已清空'}。")
+        status.set(f"{'必须同时结合' if field == 'required_anchor_indices' else '允许锚点' if field == 'anchors' else '表面选区'}  {self.values[field].get() or '已清空'}")
 
     def _preview_workspace(self):
         if not hasattr(self, "_input_workspace"):
             self._input_workspace = tempfile.TemporaryDirectory(prefix="adsorption-inputs-")
         return Path(self._input_workspace.name)
 
-    def _clear_input_preview(self, message):
-        self._input_display_context = None
-        self._input_preview_kind = None
-        self.input_preview.clear(message)
+    def _clear_input_preview(self, message, kind=None):
+        kind = kind or getattr(self, "_input_requested_kind", None) or "surface"
+        getattr(self, "_input_contexts", {}).pop(kind, None)
+        if self._input_preview_kind == kind:
+            self._input_display_context = None
+            self._input_preview_kind = None
+        preview = self.molecule_preview if kind == "molecule" else self.input_preview
+        preview.clear(message)
         self._sync_input_selection()
 
     def _surface_input_key(self):
@@ -1987,26 +2404,23 @@ class AdsorptionApp:
             **check, "key": key, "status": "ready" if check.get("ok") else "error",
         }
         self._refresh_start_state()
-        if check.get("ok") and getattr(self, "resolver_callback", None) is not None and not self.result:
+        if check.get("ok") and getattr(self, "resolver_callback", None) is not None:
             self.root.after_idle(self._automatic_site_analysis)
 
     def _automatic_site_analysis(self):
-        if self._closing or self.running or self.result:
+        if self._closing or self.running:
             return
         if self._surface_generation_state()[0] != "ready":
             return
         key = (self._surface_input_key(), self.values["surface_side"].get(),
                self.values["seed"].get(), self.values["off_symmetry"].get(),
                tuple(name for name, variable in self.site_values.items() if variable.get()))
-        if key == getattr(self, "_site_auto_key", None):
+        panel = self._site_panel
+        if key == getattr(self, "_site_auto_key", None) and panel.result:
             return
-        panel = getattr(self, "_site_panel", None)
-        if panel is not None and panel.busy:
+        if panel.busy:
             self.root.after(200, self._automatic_site_analysis)
             return
-        if panel is None or panel.closed:
-            from .site_panel import SitePanel
-            self._site_panel = panel = SitePanel(self)
         self._site_auto_key = key
         panel.analyze()
 
@@ -2045,8 +2459,7 @@ class AdsorptionApp:
         if not exists:
             self._accept_surface_check(revision, key, {"ok": False, "summary": "请选择有效的表面文件。"})
             return
-        if self._input_requested_kind == "surface":
-            self._input_preview_request = ("surface", revision)
+        self._input_preview_request_surface = ("surface", revision)
         output, events = self._preview_workspace(), self.events
 
         def work():
@@ -2073,10 +2486,13 @@ class AdsorptionApp:
     def preview_molecule_input(self):
         if self._closing:
             return
+        self.show_molecule_view()
+        if getattr(self, "_molecule_loaded_key", None) == self._identity_key() and self._input_contexts.get("molecule"):
+            return
         self._input_requested_kind = "molecule"
         self._input_preview_request = None
         self._molecule_preview_revision += 1
-        self._clear_input_preview("正在准备当前分子的三维结构…")
+        self._clear_input_preview("正在准备当前分子的三维结构…", "molecule")
         if self._molecule_after_id is not None:
             self.root.after_cancel(self._molecule_after_id)
             self._molecule_after_id = None
@@ -2084,11 +2500,11 @@ class AdsorptionApp:
 
     def _launch_molecule_preview(self):
         self._molecule_after_id = None
-        if self._closing or self._input_requested_kind != "molecule":
+        if self._closing or not self.molecule_view_visible:
             return
         parsed = getattr(self, "_parsed_molecule", None)
         if parsed is None or self._identity_ready_key != self._identity_key():
-            self.input_status.set("请等待当前分子解析完成。")
+            self.molecule_status.set("正在识别分子。请检查左侧身份提示。")
             return
         if self._molecule_worker is not None and self._molecule_worker.is_alive():
             self._molecule_after_id = self.root.after(100, self._launch_molecule_preview)
@@ -2122,7 +2538,7 @@ class AdsorptionApp:
                 context = {"kind": "molecule", "input_indices": tuple(range(1, len(reference) + 1))}
                 events.put(("input_preview", (
                     "molecule", revision, str(path), str(metadata_path),
-                    "当前分子；展开区域与结合原子后可点选。", 0, 1, context)))
+                    "点击原子以设置锚点。", 0, 1, context)))
             except Exception as error:
                 events.put(("input_preview_error", ("molecule", revision, str(error))))
         self._molecule_worker = threading.Thread(target=work, daemon=True, name="adsorption-molecule-preview")
@@ -2154,7 +2570,7 @@ class AdsorptionApp:
             self.surface_check_label.configure(foreground="#B42318" if state == "error" else "")
         molecule = self.values["adsorbate"].get().strip()
         ambiguous = molecule.casefold() == "co"
-        self.start_button.configure(state="normal" if ready and surface_ready and molecule and not ambiguous and not self.running and not self._selection_busy and not self._closing else "disabled")
+        self.start_button.configure(state="normal" if ready and surface_ready and molecule and not ambiguous and self._can_accept_drop() else "disabled")
 
     def _queue_identity_parse(self, *_args):
         if self._closing:
@@ -2239,11 +2655,13 @@ class AdsorptionApp:
             self._update_identity(identity)
             if str(key[0]).strip().casefold() == "co":
                 self.input_identity.set("CO 有两种解释，请在下方选择本次物种。")
-            if self._input_requested_kind in (None, "molecule"):
+            if getattr(self, "molecule_view_visible", False):
                 self.preview_molecule_input()
         self._refresh_start_state()
 
     def start(self):
+        if getattr(self, "_queue_running", False):
+            return
         if self.running or self._selection_busy or self._closing:
             return
         if self.values["adsorbate"].get().strip().casefold() == "co":
@@ -2259,21 +2677,12 @@ class AdsorptionApp:
             self.status.set(str(exc))
             widget = self._entries.get(exc.field)
             if widget:
-                tab = self.basic_tab if exc.field in {"poscar", "adsorbate", "surface_side", "surface_region_indices", "surface_region_rule"} else self.enumeration_tab
-                self.notebook.select(tab)
-                if exc.field.startswith("surface_region") and hasattr(self, "region_options"):
-                    from .guided_setup import open_region_options
-                    open_region_options(self)
-                widget.focus_set()
-                try:
-                    widget.selection_range(0, "end")
-                except (AttributeError, tk.TclError):
-                    pass
-            messagebox.showerror("请检查输入", str(exc), parent=self.root)
+                self.return_to_generation_setting(exc.field)
+                self.status.set(str(exc))
             return
         state, message = self._surface_generation_state()
         if state != "ready":
-            self.notebook.select(self.basic_tab)
+            self.notebook.select(getattr(self, "site_tab", self.basic_tab))
             self.status.set(message)
             if state == "pending":
                 self._queue_surface_preview(show=False)
@@ -2289,6 +2698,8 @@ class AdsorptionApp:
         self._begin_task(config)
 
     def start_curation(self):
+        if getattr(self, "_queue_running", False):
+            return
         """精简源目录中的已有构型；不读取或改写基础设置的 POSCAR。"""
         if self.running or self._selection_busy or self._closing:
             return
@@ -2330,12 +2741,16 @@ class AdsorptionApp:
         self.curate_button.configure(state="disabled")
         if kind == "backend":
             self.cancel_button.configure(state="normal")
-        self.status.set({"open": "正在读取已有结果…", "export": "正在导出勾选的 POSCAR…", "excel": "正在重试 Excel 导出；核心结果可继续浏览。",
+        output = self.result["output"] if kind == "backend" else None
+        self.status.set({"open": "正在读取已有结果…", "restore": "正在恢复上次浏览的结果…",
+                         "export": "正在导出勾选的 POSCAR…", "excel": "正在重试 Excel 导出；核心结果可继续浏览。",
                          "backend": "正在进行新一轮后处理；已有几何与选择保留。"}[kind])
 
         def run():
             try:
                 value = callback()
+                if output is not None:
+                    value = load_run(output)
                 self.events.put(("selection_task", (kind, value, None)))
             except Exception as error:
                 self.events.put(("selection_task", (kind, None, str(error))))
@@ -2348,20 +2763,25 @@ class AdsorptionApp:
         if error:
             self.status.set(f"结果操作失败：{error}")
             self._append_log(f"{kind}: {error}")
-            if not self._closing:
+            if not self._closing and kind != "restore":
                 messagebox.showerror("结果操作失败", error, parent=self.root)
-        elif kind == "open":
+        elif kind in {"open", "restore"}:
             result, rows, metadata = value
-            self._task_kind = "reopen"
+            self._task_kind = "reopen" if kind == "open" else "restore"
             self._run_metadata = metadata
-            if metadata.get("identity"):
+            if metadata.get("identity") and kind == "open":
                 self._update_identity(metadata["identity"])
             self._finished(result, rows, False)
-            self.notebook.select(self.results_tab)
+            if kind == "open":
+                self.notebook.select(self.results_tab)
             missing = result.get("missing_files", [])
             self.status.set(f"已打开结果：{len(rows):,} 个构型，{len(missing):,} 个文件缺失。" if missing else f"已打开结果：{len(rows):,} 个构型。")
             if metadata.get("report_error"):
                 self._append_log(f"Excel 导出未完成：{metadata['report_error']}；可点击重试 Excel 导出。")
+            if kind == "restore":
+                restored = self._load_run_settings(result, metadata)
+                if restored and compare_settings(restored, self._settings_snapshot()):
+                    self.status.set("已恢复当前输入。结果区显示上次运行的构型。")
         elif kind == "export":
             self.status.set(f"已导出 {value['count']:,} 个 POSCAR：{value['output']}")
             self._append_log(f"勾选导出：{value['output']}；文件及哈希见 selection.json。")
@@ -2379,9 +2799,9 @@ class AdsorptionApp:
                 except (OSError, ValueError):
                     pass
         elif kind == "backend":
-            result, rows, metadata = load_run(self.result["output"])
+            result, rows, metadata = value
             self._run_metadata = metadata
-            self._task_kind = "reopen"
+            self._task_kind = "refresh"
             self._finished(result, rows, False)
         self._update_selection_actions()
         if self._closing:
@@ -2396,18 +2816,17 @@ class AdsorptionApp:
         except (OSError, ValueError) as error:
             self.status.set(str(error))
             return
-        window = tk.Toplevel(self.root)
-        window.title("POSCAR 导出预览")
-        window.geometry("720x420")
-        ttk.Label(window, text=f"共 {preview['count']} 个结构；非平衡扰动 {preview['non_equilibrium_count']} 个；源文件合计 {preview['source_bytes']/1024:.1f} KiB。\n已核对源文件与已记录的散列；导出时再次核验。", padding=10).pack(fill="x")
-        listing = ttk.Treeview(window, columns=("id", "file", "state"), show="headings", height=12)
+        frame = self._result_analysis("POSCAR 导出预览")
+        from .guided_setup import _wrap
+        _wrap(ttk.Label(frame, text=f"勾选 {preview['count']} 个结构，含非平衡扰动 {preview['non_equilibrium_count']} 个。已核对源文件散列。",
+                        wraplength=260)).pack(fill="x", pady=(0, 6))
+        listing = ttk.Treeview(frame, columns=("id", "file", "state"), show="headings", height=8)
         for key, title in (("id", "构型编号"), ("file", "源文件（预览前100项）"), ("state", "结构状态")):
             listing.heading(key, text=title)
-            listing.column(key, width=100 if key != "file" else 420)
+            listing.column(key, width=70 if key != "file" else 165, minwidth=60)
         for row in preview["candidates"][:100]:
             listing.insert("", "end", values=(row["candidate_id"], row["source_file"], status_label(row["structure_state"])))
-        listing.pack(fill="both", expand=True, padx=10)
-        ttk.Button(window, text="关闭预览", command=window.destroy).pack(pady=8)
+        listing.pack(fill="both", expand=True)
 
     def export_checked(self):
         if not self.result or self.running or self._selection_busy:
@@ -2508,6 +2927,8 @@ class AdsorptionApp:
                                environment_filter=self.environment_filter.get(),
                                side_filter=self.side_filter.get(), element_filter=self.element_filter.get(),
                                flag_filter=self.flag_filter.get(), notes=self._notes,
+                               favorite_files=sorted(self._favorite_files), favorites_only=self.favorites_only.get(),
+                               group_filter=self.group_filter.get(), comparison_open=self._reference_window is not None,
                                category_filter=self.category_filter.get(),
                                result_view=next((key for key, label in VIEWS.items() if label == self.result_view.get()), "all"),
                                refinement_filter=None if self.refinement_filter.get() == "所有轮次" else self.refinement_filter.get(),
@@ -2561,30 +2982,20 @@ class AdsorptionApp:
         if self._expanded_preview:
             self.toggle_preview_size()
         self._task_kind = "curation" if curation else "generate"
+        self._record_single_task("running")
         self._active_similarity_tol = config["tolerance"] if curation else config["options"].get("similarity_tol", 0)
         self.cancel_event = threading.Event()
         if not curation and self.resolver_callback is None:
             self.identity_text.set("正在解析分子身份；解析完成后先显示分子式、结构标识、电荷及自旋来源。")
-        self.result = None
-        self._result_rows = []
-        self._checked_files.clear()
-        self._current_index = None
-        self._run_metadata = {}
-        self._reference_index = None
-        self._notes.clear()
-        self._selection_undo.clear()
-        self._sort_column = None
-        self._sort_reverse = False
-        self._column_order = None
-        self.embedded_preview.clear("正在生成构型；结果完成后自动显示第一项。")
-        self._refresh_result_filters()
-        self._show_page(0)
-        self.open_output_button.configure(state="disabled")
-        self.open_manifest_button.configure(state="disabled")
+        has_previous_results = bool(self.result)
+        if not has_previous_results:
+            self._run_metadata = {}
+            self.embedded_preview.clear("正在生成构型。")
         self._set_running(True)
         self.notebook.select(self.results_tab)
         self.status.set("正在精简已有结果；可随时取消。" if curation else "正在生成；可随时取消。")
-        self.result_text.set("正在归组近似构型，源目录保持不变…" if curation else "正在枚举和筛选构型…")
+        if not has_previous_results:
+            self.result_text.set("正在归组近似构型…" if curation else "正在枚举和筛选构型…")
         self.progress_text.set("正在读取已有构型…" if curation else "正在准备分子与吸附位点…")
         self.progress_bar.configure(mode="indeterminate")
         self.progress_bar.start(12)
@@ -2633,7 +3044,13 @@ class AdsorptionApp:
                     pass
             self.events.put(("done", (result, rows, cancel_event.is_set())))
         except Exception as exc:
-            self.events.put(("error", (str(exc), traceback.format_exc(), cancel_event.is_set())))
+            field = None
+            if isinstance(exc, OSError) and isinstance(exc.filename, (str, bytes)) and config.get("output"):
+                failed = Path(os.path.realpath(os.fsdecode(exc.filename)))
+                output = Path(os.path.realpath(Path(config["output"]).expanduser()))
+                if failed.is_relative_to(output) or output.is_relative_to(failed):
+                    field = "output"
+            self.events.put(("error", (str(exc), traceback.format_exc(), cancel_event.is_set(), field)))
 
     def _poll(self):
         latest_progress = None
@@ -2684,18 +3101,35 @@ class AdsorptionApp:
             elif kind == "input_preview":
                 preview_kind, revision, path, metadata, status, count, copies, context = payload
                 current = self._molecule_preview_revision if preview_kind == "molecule" else self._surface_preview_revision
-                if (revision == current and self._input_requested_kind == preview_kind
-                        and getattr(self, "_input_preview_request", None) == (preview_kind, revision)):
+                request_field = "_input_preview_request_surface" if preview_kind == "surface" else "_input_preview_request"
+                request = getattr(self, request_field, None)
+                if revision == current and request == (preview_kind, revision):
                     self._input_preview_kind = preview_kind
                     self._input_display_context = context
+                    self._input_contexts[preview_kind] = context
                     self._input_surface_count, self._input_repeat_count = count, copies
-                    self.input_status.set(status)
                     self._sync_input_selection()
-                    self.input_preview.load(path, metadata_path=metadata, camera_key=f"input|{preview_kind}")
+                    if preview_kind == "surface":
+                        self.input_status.set(status)
+                        panel = self._site_panel
+                        if panel.result and panel.source_key == context.get("source_key"):
+                            panel.mount_preview()
+                        else:
+                            self.input_preview.load(path, metadata_path=metadata, camera_key=f"surface|{context.get('source_key')}")
+                    else:
+                        self.molecule_status.set(status)
+                        self._molecule_loaded_key = self._identity_key()
+                        self.molecule_preview.load(path, metadata_path=metadata, camera_key=f"molecule|{self._identity_key()[0]}")
             elif kind == "input_preview_error":
                 preview_kind, revision, message = payload
-                if getattr(self, "_input_preview_request", None) == (preview_kind, revision):
-                    self.input_status.set(message)
+                request_field = "_input_preview_request_surface" if preview_kind == "surface" else "_input_preview_request"
+                current = self._molecule_preview_revision if preview_kind == "molecule" else self._surface_preview_revision
+                requested = (getattr(self, request_field, None) == (preview_kind, revision) or
+                             (getattr(self, "_input_requested_kind", None) == preview_kind and
+                              getattr(self, "_input_preview_request", None) == (preview_kind, revision)))
+                if requested and current == revision:
+                    target = getattr(self, "molecule_status", self.input_status) if preview_kind == "molecule" else self.input_status
+                    target.set(message)
                     self._preview_error(message)
             elif kind == "selection_task":
                 self._selection_task_done(*payload)
@@ -2781,6 +3215,11 @@ class AdsorptionApp:
             self.progress_text.set(f"{prefix}{stats.get('stage_detail') or f'已处理 {int(done):,} 个起点'}")
 
     def _finished(self, result, rows, cancelled):
+        if self.result and self.result.get("output") != result.get("output"):
+            self._save_browser_state()
+            self._cancel_browser_save()
+        self._close_reference_window(preserve_camera=False)
+        self.hide_result_analysis()
         self.progress_bar.stop()
         self.progress_bar.configure(mode="determinate")
         self._set_running(False)
@@ -2813,8 +3252,12 @@ class AdsorptionApp:
         if state.get("state_storage"):
             self._append_log(f"浏览状态保存在个人目录：{state['state_storage']}")
         self._checked_files = set(state.get("checked_files", []))
+        self._favorite_files = set(state.get("favorite_files", []))
+        self.favorites_only.set(bool(state.get("favorites_only")))
+        self.group_filter.set(state.get("group_filter", ""))
         self._notes = dict(state.get("notes", {}))
         self._selection_undo.clear()
+        self._selection_redo.clear()
         self.full_columns.set(bool(state.get("full_columns", False)))
         self._sort_column = state.get("sort_column") if state.get("sort_column") in self.tree.cget("columns") else None
         self._sort_reverse = bool(state.get("sort_reverse", False))
@@ -2860,6 +3303,10 @@ class AdsorptionApp:
         stats = result.get("stats") or {}
         self._update_progress(stats.get("attempted", 0), stats.get("estimated_total", 0), stats)
         cancelled = cancelled or stats.get("status") == "cancelled"
+        backend_status = result.get("backend", {}).get("status")
+        task_status = "cancelled" if cancelled else "backend_incomplete" if backend_status in {
+            "failed", "completed_with_errors", "completed_with_model_skips"} else stats.get("status", "completed")
+        self._record_single_task(task_status, result=result)
         count = len(result.get("files", []))
         if cancelled:
             self.status.set(f"已取消，保留 {count:,} 个构型。")
@@ -2894,6 +3341,8 @@ class AdsorptionApp:
         current_file = state.get("current_file")
         current = next((index for index, row in enumerate(rows) if row.get("file") == current_file), None)
         self._show_page(int(state.get("page", 0)), preferred_index=current)
+        if state.get("comparison_open") and self._reference_index is not None and self._current_index is not None:
+            self.show_reference()
         if state.get("scroll_fraction") is not None:
             self.tree.yview_moveto(float(state["scroll_fraction"]))
         self._update_selection_actions()
@@ -2907,6 +3356,9 @@ class AdsorptionApp:
         self._show_recovery_actions(stats)
         if active:
             self.status.set(f"推荐 {active.get('recommended_count', 0)} 个；候选库 {stats.get('accepted', 0):,} 个。" + screening_summary(result, rows)[1])
+            if active.get("status") in {"failed", "completed_with_errors", "completed_with_model_skips"}:
+                reason = active.get("error") or "模型有未完成项，详细原因见运行日志。"
+                self._show_recovery_actions({}, f"几何候选已保留。{reason}", field="model_enabled")
         if self._closing:
             self._maybe_finish_close()
 
@@ -2951,22 +3403,23 @@ class AdsorptionApp:
         restored.pop("options", None)
         return restored
 
-    def _failed(self, message, detail, cancelled):
+    def _failed(self, message, detail, cancelled, field=None):
+        self._record_single_task("cancelled" if cancelled else "failed", error=message)
         self.progress_bar.stop()
         self.progress_bar.configure(mode="determinate", maximum=100, value=0)
         self._set_running(False)
         self._append_log(detail)
-        self._show_recovery_actions({}, "" if cancelled else message)
+        self._show_recovery_actions({}, "" if cancelled else message, field=field)
         if cancelled:
             self.status.set("任务已取消。")
             self.progress_text.set("已取消")
-            self.result_text.set("任务已停止；详细记录见运行日志。")
+            if not self.result:
+                self.result_text.set("任务已停止；详细记录见运行日志。")
         else:
             self.status.set(f"生成失败：{message}")
             self.progress_text.set("生成失败")
-            self.result_text.set("请查看日志并修正输入参数后重试。")
-            if not self._closing:
-                messagebox.showerror("生成失败", message, parent=self.root)
+            if not self.result:
+                self.result_text.set("请修正设置后重新生成。")
         if self._closing:
             self._maybe_finish_close()
 
@@ -3114,6 +3567,7 @@ class AdsorptionApp:
             return (1 if value in (None, "") else 0, _compact(value).casefold())
 
         self._result_rows.sort(key=key, reverse=reverse)
+        self._result_visibility_cache = None
 
     def sort_results(self, column):
         """Sort candidates by a result-table heading without losing selection."""
@@ -3141,10 +3595,24 @@ class AdsorptionApp:
         elements = set(re.findall(r"[A-Z][a-z]?", self.element_filter.get()))
         view = next((key for key, label in VIEWS.items() if label == self.result_view.get()), "all")
         refinement = self.refinement_filter.get()
-        allowed = {row["file"] for row in view_rows(self._result_rows, view,
-                   None if refinement == "所有轮次" else refinement, (self.result or {}).get("active_refinement"))}
-        return [index for index, row in enumerate(self._result_rows)
+        group = self.group_filter.get() if hasattr(self, "group_filter") else ""
+        favorites = getattr(self, "favorites_only", None)
+        favorites_only = bool(favorites and favorites.get())
+        key = (id(self._result_rows), view, refinement, group, favorites_only, self.mode_filter.get(),
+               self.environment_filter.get(), self.side_filter.get(), self.element_filter.get(), self.flag_filter.get(),
+               self.category_filter.get() if hasattr(self, "category_filter") else "all")
+        cached = getattr(self, "_result_visibility_cache", None)
+        if cached is not None and cached[0] == key:
+            return cached[1]
+        actual_view = "all" if group and view == "groups" else view
+        active = (self.result or {}).get("active_refinement")
+        round_id = None if refinement == "所有轮次" else refinement
+        allowed = {row["file"]: row for row in view_rows(self._result_rows, actual_view, round_id, active)}
+        if group:
+            allowed = {path: row for path, row in allowed.items() if self._group_id(row) == group}
+        indices = [index for index, row in enumerate(self._result_rows)
                    if row.get("file") in allowed
+                   and (not favorites_only or row.get("file") in self._favorite_files)
                    and in_category(row, self.category_filter.get() if hasattr(self, "category_filter") else "all")
                    and (self.mode_filter.get() == "全部" or str(row.get("binding_mode", "") or "未标记") == self.mode_filter.get())
                    and (self.environment_filter.get() == "全部" or (_compact(row.get("local_environment", "")) or "未标记") == self.environment_filter.get())
@@ -3154,12 +3622,64 @@ class AdsorptionApp:
                         (self.flag_filter.get() == "有标记" and bool(_flags(row))) or
                         (self.flag_filter.get() == "无标记" and not _flags(row)) or
                         self.flag_filter.get() in _compact(_flags(row)))]
+        self._result_visibility_cache = (key, indices)
+        self._visible_result_records = allowed
+        return indices
+
+    @staticmethod
+    def _group_id(row):
+        return str(row.get("similarity_group_id") or row.get("approximate_representative") or "")
+
+    def toggle_result_group(self):
+        group = self.group_filter.get()
+        if not group and self._current_index is not None:
+            row = self._result_rows[self._current_index]
+            group = self._group_id(getattr(self, "_visible_result_records", {}).get(row["file"], row))
+            if not group:
+                self.status.set("当前构型没有已记录的相似组。")
+                return
+            self.group_filter.set(group)
+        else:
+            self.group_filter.set("")
+        self._filter_changed()
+
+    def toggle_favorite(self):
+        if self._current_index is None:
+            return
+        file = self._result_rows[self._current_index]["file"]
+        self._favorite_files.symmetric_difference_update({file})
+        self._result_visibility_cache = None
+        if self.favorites_only.get():
+            self._filter_changed()
+        self._show_result_inspector()
+        self._queue_browser_save()
+
+    def _show_result_inspector(self, row=None):
+        if row is None and self._current_index is not None:
+            row = self._result_rows[self._current_index]
+        self.group_button.configure(text="退出组筛选" if self.group_filter.get() else "查看同组")
+        self.result_favorite.configure(text="取消收藏" if row and row["file"] in self._favorite_files else "收藏当前")
+        if row is None:
+            self.result_selection_status.set("当前筛选没有构型。")
+            return
+        row = getattr(self, "_visible_result_records", {}).get(row["file"], row)
+        active = (self.result or {}).get("active_refinement")
+        selected = self.refinement_filter.get()
+        selected = active if selected == "所有轮次" else selected
+        recommended = any(rec.get("refinement_id") == selected for rec in row.get("recommendations", []))
+        group = row.get("similarity_group_label") or self._group_id(row) or "未归组"
+        self.result_selection_status.set(f"正在查看  #{row.get('display_id', row.get('candidate_id', ''))}\n"
+            f"导出勾选  {'已勾选' if row['file'] in self._checked_files else '未勾选'}\n"
+            f"自动推荐  {'已推荐' if recommended else '未推荐'}\n相似组  {group}\n"
+            f"{_contact_summary(row)}\n最近接触  {_nearest_summary(row)}")
 
     def clear_filters(self):
         self.category_filter.set("全部类别")
         for variable in (self.mode_filter, self.environment_filter, self.side_filter, self.flag_filter):
             variable.set("全部")
         self.element_filter.set("")
+        self.group_filter.set("")
+        self.favorites_only.set(False)
         self._filter_changed()
 
     def _filter_changed(self, _event=None):
@@ -3220,6 +3740,7 @@ class AdsorptionApp:
         elif not shown:
             self._current_index = None
             self.embedded_preview.clear("当前筛选没有构型。")
+            self._show_result_inspector()
 
     def _browser_key(self, keysym):
         if keysym == "Escape":
@@ -3276,10 +3797,12 @@ class AdsorptionApp:
         if self.tree.exists(item):
             self.tree.set(item, "checked", "☑" if filename in self._checked_files else "☐")
         self._update_selection_actions()
+        self._show_result_inspector()
         self._queue_browser_save()
 
     def _remember_selection(self):
         self._selection_undo.append(set(self._checked_files))
+        self._selection_redo.clear()
         del self._selection_undo[:-20]
 
     def check_visible(self, checked):
@@ -3295,9 +3818,11 @@ class AdsorptionApp:
         self._update_selection_actions()
         self._queue_browser_save()
 
-    def undo_selection(self):
-        if self._selection_undo:
-            self._checked_files = self._selection_undo.pop()
+    def undo_selection(self, *, redo=False):
+        before, after = (self._selection_redo, self._selection_undo) if redo else (self._selection_undo, self._selection_redo)
+        if before:
+            after.append(self._checked_files)
+            self._checked_files = before.pop()
             self._show_page(self._page)
             self._update_selection_actions()
             self._queue_browser_save()
@@ -3390,6 +3915,11 @@ class AdsorptionApp:
     def pin_reference(self, *, clear=False):
         self._reference_index = None if clear else self._current_index
         self._update_comparison()
+        if self._reference_window is not None:
+            if clear:
+                self._close_reference_window()
+            else:
+                self.show_reference()
         self._queue_browser_save()
 
     def pin_parent(self):
@@ -3407,6 +3937,7 @@ class AdsorptionApp:
         self._reference_index = index
         self._update_comparison()
         self._queue_browser_save()
+        return True
 
     def _update_comparison(self):
         if self._reference_index is None or self._current_index is None:
@@ -3417,12 +3948,12 @@ class AdsorptionApp:
         self.compare_text.set(f"参考 #{reference.get('candidate_id', self._reference_index + 1)}：{_contact_summary(reference)}；最近 {_nearest_summary(reference)}\n当前：{_contact_summary(current)}；最近 {_nearest_summary(current)}\n取向差异：{'相同记录' if reference.get('orientation') == current.get('orientation') else '不同（完整记录见详情）'}")
 
     def _close_reference_window(self, *, preserve_camera=True):
-        """Close the optional side-by-side comparison and release its workers."""
+        """Return the current viewport to its original grid cell."""
         previews = tuple(self._reference_previews)
         window = self._reference_window
         if not previews and window is None:
             return
-        if preserve_camera and previews:
+        if preserve_camera and previews and previews[-1] is not self.embedded_preview:
             try:
                 state = previews[-1].get_state()
                 if isinstance(state, dict):
@@ -3431,7 +3962,12 @@ class AdsorptionApp:
                 pass
         self._reference_previews = []
         self._reference_window = None
+        if window is not None and self.embedded_preview in previews:
+            self.embedded_preview.grid(in_=self.preview_frame, row=1, column=0, sticky="nsew")
+            self.compare_button.configure(text="同视角对照")
         for preview in previews:
+            if preview is self.embedded_preview:
+                continue
             try:
                 preview.close()
             except (AttributeError, RuntimeError, tk.TclError):
@@ -3457,88 +3993,72 @@ class AdsorptionApp:
                     continue
                 try:
                     preview.restore_state(state)
+                    camera = state.get("cameras", {}).get(state.get("camera_key"))
+                    if camera and hasattr(preview, "set_camera"):
+                        preview.set_camera(camera, notify=False)
                 except (AttributeError, RuntimeError, tk.TclError):
                     continue
         finally:
             self._reference_camera_sync = False
 
+    def toggle_reference(self):
+        if self._reference_window is not None:
+            self._close_reference_window()
+            self._queue_browser_save()
+        else:
+            self.show_reference()
+
+    def compare_parent(self):
+        if self.pin_parent():
+            self.show_reference()
+
     def show_reference(self):
-        """Open two synchronized previews for the pinned and current candidates."""
         if self._reference_index is None or self._current_index is None or not self.result:
-            self.compare_text.set("请先固定参考构型并选中当前构型，再打开同视角对照。")
+            self.status.set("先固定参考构型，再选择另一个构型。")
             return None
         if not (0 <= self._reference_index < len(self._result_rows)
                 and 0 <= self._current_index < len(self._result_rows)):
-            self.compare_text.set("参考构型已不在当前结果中，请重新固定参考构型。")
             return None
-        self._close_reference_window(preserve_camera=False)
-        reference = self._result_rows[self._reference_index]
-        current = self._result_rows[self._current_index]
-        rows = (reference, current)
-        state = self.embedded_preview.get_state()
-        camera_key = state.get("camera_key") if isinstance(state, dict) else None
-        metadata_path = self.result.get("metadata")
-        window = tk.Toplevel(self.root)
-        window.title(
-            f"同视角对照 · 参考 #{reference.get('candidate_id', self._reference_index + 1)} / "
-            f"当前 #{current.get('candidate_id', self._current_index + 1)}"
-        )
-        window.minsize(760, 420)
-        window.geometry("1100x650")
-        window.columnconfigure(0, weight=1)
-        window.columnconfigure(1, weight=1)
-        window.rowconfigure(0, weight=1)
-
-        previews = []
-        titles = ("参考构型", "当前构型")
-        for column, (title, row) in enumerate(zip(titles, rows)):
-            panel = ttk.LabelFrame(window, text=title, padding=6)
-            panel.grid(row=0, column=column, sticky="nsew", padx=(6 if column == 0 else 3, 6 if column == 1 else 3), pady=6)
-            panel.columnconfigure(0, weight=1)
-            panel.rowconfigure(1, weight=1)
-            ttk.Label(panel, text=f"#{row.get('candidate_id', '')} · {Path(str(row.get('file', ''))).name}").grid(row=0, column=0, sticky="w")
+        self.hide_result_analysis()
+        if self._reference_window is None:
+            host = ttk.Frame(self.preview_frame)
+            host.grid(row=1, column=0, sticky="nsew")
+            host.columnconfigure((0, 1), weight=1, uniform="compare")
+            host.rowconfigure(1, weight=1)
+            self.reference_label = ttk.Label(host)
+            self.reference_label.grid(row=0, column=0, sticky="w", padx=5)
+            ttk.Label(host, text="当前").grid(row=0, column=1, sticky="w", padx=5)
             preview = make_embedded_preview(
-                panel,
-                on_key=self._browser_key,
-                on_error=lambda message: self._preview_error(f"对照窗口：{message}"),
-                on_state=lambda changed, source_ref=None: self._reference_state_changed(source_ref, changed),
-            )
-            preview.grid(row=1, column=0, sticky="nsew", pady=(5, 0))
-            previews.append(preview)
-
-        self._reference_window = window
-        self._reference_previews = previews
-        # Bind source references after creation so callbacks can be shared by
-        # real and test previews without relying on widget internals.
-        for preview in previews:
-            callback = getattr(preview, "on_state", None)
-            if callback is not None and hasattr(preview, "on_state"):
-                # EmbeddedPreview stores callbacks as attributes; replace only
-                # the comparison callback and leave the worker untouched.
-                preview.on_state = lambda changed, source_ref=preview: self._reference_state_changed(source_ref, changed)
-        for row, preview in zip(rows, previews):
-            try:
-                path = safe_candidate_path(self.result["output"], row["file"])
-                preview.restore_state(state)
-                preview.load(path, metadata_path=metadata_path, camera_key=camera_key, candidate=row)
-            except (OSError, ValueError, KeyError) as error:
-                try:
-                    preview.clear(str(error))
-                except (AttributeError, RuntimeError, tk.TclError):
-                    pass
-        window.protocol("WM_DELETE_WINDOW", self._close_reference_window)
-        window.bind("<Up>", lambda _event: self._browser_key("Up"))
-        window.bind("<Down>", lambda _event: self._browser_key("Down"))
-        window.bind("<space>", lambda _event: self._browser_key("space"))
-        window.bind("<Escape>", lambda _event: self._close_reference_window())
-        return window
+                host, on_key=self._browser_key, on_error=self._preview_error,
+                on_state=lambda state: self._reference_state_changed(self._reference_previews[0], state)
+                if self._reference_previews else None)
+            preview.grid(row=1, column=0, sticky="nsew", padx=(0, 4))
+            self.embedded_preview.grid(in_=host, row=1, column=1, sticky="nsew", pady=0)
+            self._reference_window = host
+            self._reference_previews = [preview, self.embedded_preview]
+            self.compare_button.configure(text="关闭对照")
+        reference = self._result_rows[self._reference_index]
+        self.reference_label.configure(text=f"参考 #{reference.get('display_id', reference.get('candidate_id', ''))}")
+        preview = self._reference_previews[0]
+        state = self.embedded_preview.get_state()
+        try:
+            path = safe_candidate_path(self.result["output"], reference["file"])
+            preview.restore_state(state)
+            preview.load(path, metadata_path=self.result.get("metadata"), camera_key=state.get("camera_key"), candidate=reference)
+        except (OSError, KeyError, ValueError) as error:
+            preview.clear(str(error))
+        self._queue_browser_save()
+        return self._reference_window
 
     def toggle_preview_size(self):
         self._expanded_preview = not self._expanded_preview
         if self._expanded_preview:
             self.preview_detail_tabs.grid()
-            self._saved_sash = self.browser_split.sashpos(0)
-            self.browser_split.forget(self.table_frame)
+            self.browser_split._remember_widths()
+            self._visible_result_panes = tuple(self.browser_split.panes())
+            for side in (self.browser_split.left, self.browser_split.right):
+                if str(side) in self._visible_result_panes:
+                    self.browser_split.forget(side)
             self._escape_binding = self.root.bind("<Escape>", lambda _event: self._browser_key("Escape"), add="+")
             self._hidden_result_widgets = [widget for widget in self.results_tab.winfo_children()
                                            if widget is not self.browser_area and widget.winfo_manager() == "grid"]
@@ -3553,14 +4073,15 @@ class AdsorptionApp:
             if getattr(self, "_escape_binding", None):
                 self.root.unbind("<Escape>", self._escape_binding)
                 self._escape_binding = None
-            self.browser_split.insert(0, self.table_frame, weight=4)
+            for side in (self.browser_split.left, self.browser_split.right):
+                if str(side) in self._visible_result_panes:
+                    self.browser_split.toggle(side)
             self.browser_area.grid_configure(row=4, rowspan=1)
             self.results_tab.rowconfigure(0, weight=0)
             self.results_tab.rowconfigure(4, weight=3)
             self.results_tab.rowconfigure(6, weight=0)
             for widget in self._hidden_result_widgets:
                 widget.grid()
-            self.root.after_idle(lambda: self.browser_split.sashpos(0, self._saved_sash) if not self._expanded_preview else None)
             selected = self.tree.selection()
             if selected:
                 self.tree.see(selected[0])
@@ -3572,6 +4093,9 @@ class AdsorptionApp:
         self._append_log(f"三维预览：{message}")
 
     def cancel(self):
+        if getattr(self, "_queue_running", False):
+            self._queue_panel.stop()
+            return
         if self.running or self._selection_busy and getattr(self, "_selection_operation", None) == "backend":
             self.cancel_event.set()
             self.cancel_button.configure(state="disabled")
@@ -3585,7 +4109,7 @@ class AdsorptionApp:
         if summary_cancel is not None:
             summary_cancel.set()
         try:
-            self.task_store.save_defaults(self._settings_snapshot())
+            self.task_store.save_defaults(self._settings_snapshot(), desktop=self._desktop_snapshot())
         except (OSError, ValueError, TypeError) as error:
             self._append_log(f"默认设置未保存：{error}")
         self._save_browser_state()
@@ -3595,6 +4119,8 @@ class AdsorptionApp:
             self._preview_after_id = None
         self.embedded_preview.close()
         self.input_preview.close()
+        if hasattr(self, "molecule_preview"):
+            self.molecule_preview.close()
         editor = getattr(self, "_molecule_editor", None)
         if editor is not None:
             editor.close()
@@ -3697,6 +4223,8 @@ class AdsorptionApp:
         if selected:
             index = int(selected[0])
             row = self._result_rows[index]
+            self._show_result_inspector(row)
+            row = getattr(self, "_visible_result_records", {}).get(row["file"], row)
             self.result_detail.set(
                 f"构型 {row.get('candidate_id', int(selected[0]) + 1)}：{row.get('file', '')}；全部锚点（分子内编号）：{row.get('anchor_indices', '')}\n"
                 f"构型组：{row.get('similarity_group_label') or '尚未分组'}；本轮描述符池内成员 {row.get('group_member_count', '未记录')}\n"
@@ -3762,12 +4290,6 @@ class AdsorptionApp:
             camera_key = f"{surface_key}|side:{row.get('surface_side') or 'top'}"
             self.embedded_preview.load(path, metadata_path=self.result.get("metadata"),
                                        camera_key=camera_key, candidate=row)
-            if self._reference_window is not None and len(self._reference_previews) == 2:
-                preview = self._reference_previews[1]
-                preview.load(path, metadata_path=self.result.get("metadata"),
-                             camera_key=camera_key, candidate=row)
-                reference = self._result_rows[self._reference_index] if self._reference_index is not None else {}
-                self._reference_window.title(f"同视角对照 · 参考 #{reference.get('candidate_id', '')} / 当前 #{row.get('candidate_id', '')}")
         except (OSError, ValueError) as error:
             self.embedded_preview.clear(str(error))
             self._preview_error(str(error))

@@ -7,7 +7,6 @@ import json
 from pathlib import Path
 import queue
 import re
-import shutil
 import tempfile
 import threading
 import tkinter as tk
@@ -42,9 +41,9 @@ class SitePanel:
 
     def __init__(self, app):
         self.app = app
-        self.window = ttk.Frame(app.notebook)
-        app.notebook.insert(app.enumeration_tab, self.window, text="基底位点")
-        self.directory = Path(tempfile.mkdtemp(prefix="adsorption-site-view-"))
+        self.window = app.site_tab
+        self.workspace = tempfile.TemporaryDirectory(prefix="adsorption-site-view-")
+        self.directory = Path(self.workspace.name)
         self.events = queue.Queue()
         self.cancel = threading.Event()
         self.worker = None
@@ -54,6 +53,7 @@ class SitePanel:
         self.rows = []
         self.visible_rows = []
         self.selected_ids = set()
+        self.undo_stack, self.redo_stack = [], []
         self.active_site = None
         self.view_mode = tk.StringVar(self.window, value="完整位点")
         self.manual_atoms = []
@@ -67,115 +67,119 @@ class SitePanel:
         self.status = tk.StringVar(self.window, value="先分析基底，再查看位点与接近方向；可保存供不同分子复用。")
         self.detail = tk.StringVar(self.window, value="选择列表中的位点，查看组成原子、周期镜像和局部方向。")
         self.library = tk.StringVar(self.window, value="尚未分析")
-        self.backends = {name: tk.BooleanVar(self.window, value=name in {"native", "pymatgen"})
+        self.backends = {name: app.values[f"site_{name}"]
                          for name in ("native", "pymatgen", "voronoi", "catkit", "spatial", "acat", "autoadsorbate")}
-        box = ttk.Frame(self.window, padding=10)
-        box.pack(fill="both", expand=True)
-        toolbar = ttk.Frame(box)
-        toolbar.pack(fill="x")
-        self.run_button = ttk.Button(toolbar, text="分析当前基底", command=self.analyze)
-        self.run_button.pack(side="left")
-        self.cancel_button = ttk.Button(toolbar, text="取消", command=self.cancel.set, state="disabled")
-        self.cancel_button.pack(side="left", padx=5)
-        self.apply_button = ttk.Button(toolbar, text="使用所选位点 → 吸附物", command=self.apply, state="disabled")
-        self.apply_button.pack(side="left", padx=5)
-        ttk.Button(toolbar, text="打开位点库…", command=self.open).pack(side="right")
-        ttk.Button(toolbar, text="另存位点库…", command=self.save).pack(side="right", padx=5)
-        engines = ttk.Frame(box)
-        engines.pack(fill="x", pady=7)
-        ttk.Label(engines, text="位点来源：").pack(side="left")
+        from .desktop_workbench import WorkspacePanes, disclosure
+        from .guided_setup import _wrap, build_surface_input
+        from .gui import make_embedded_preview
+
+        panes = WorkspacePanes(self.window, widths=(285, 260))
+        panes.pack(fill="both", expand=True)
+        app.workspaces[str(self.window)] = panes
+        left = ttk.Frame(panes.left, padding=(0, 0, 6, 0))
+        left.pack(fill="both", expand=True)
+        center = ttk.Frame(panes.center, padding=(4, 0))
+        center.pack(fill="both", expand=True)
+        right, _ = app._scrollable(panes.right)
+        self.preview_host = center
+        app.input_status = tk.StringVar(app.root, value="")
+        self.preview = app.input_preview = make_embedded_preview(center,
+            on_atom=lambda atom: app._input_atom_picked(atom, "surface"),
+            on_site=self.toggle_site, on_sites=self.add_sites, on_error=app._preview_error)
+        self.preview.pack(fill="both", expand=True)
+        self.preview.clear("导入基底后自动分析并在此显示位点。")
+        _wrap(ttk.Label(center, textvariable=app.input_status, wraplength=300), minimum=100).pack(fill="x")
+        build_surface_input(app, left)
+        libraries = ttk.Frame(left)
+        libraries.pack(fill="x")
+        ttk.Button(libraries, text="打开位点库…", command=self.open).pack(side="left", padx=(0, 4))
+        ttk.Button(libraries, text="另存库…", command=self.save).pack(side="left")
+        filters = ttk.Frame(left)
+        filters.pack(fill="x", pady=(8, 2))
+        ttk.Label(filters, text="显示位点").pack(side="left", padx=(0, 5))
+        choice = ttk.Combobox(filters, textvariable=self.filter,
+            values=("全部", *TYPE_NAMES.values()), state="readonly", width=9)
+        choice.pack(side="left")
+        choice.bind("<<ComboboxSelected>>", lambda _: (self.show_page(0), self.sync_sites()))
+        table = ttk.Frame(left)
+        table.pack(fill="both", expand=True)
+        self.tree = ttk.Treeview(table, columns=("type", "atoms", "source"), show="headings", selectmode="browse", height=5)
+        for name, label, width in (("type", "位点", 86), ("atoms", "组成", 55), ("source", "来源", 92)):
+            self.tree.heading(name, text=label)
+            self.tree.column(name, width=width, minwidth=45)
+        self.tree.pack(side="left", fill="both", expand=True)
+        scroll = ttk.Scrollbar(table, orient="vertical", command=self.tree.yview)
+        self.tree.configure(yscrollcommand=scroll.set)
+        scroll.pack(side="right", fill="y")
+        self.tree.bind("<<TreeviewSelect>>", self.selected)
+        self.tree.bind("<ButtonRelease-1>", self.tree_clicked)
+        self.tree.bind("<space>", lambda _: self.toggle_site(self.active_site))
+        pages = ttk.Frame(left)
+        pages.pack(fill="x", pady=(4, 0))
+        ttk.Button(pages, text="‹", width=3, command=lambda: self.show_page(self.page - 1)).pack(side="left")
+        ttk.Button(pages, text="›", width=3, command=lambda: self.show_page(self.page + 1)).pack(side="left", padx=3)
+        self.page_text = tk.StringVar(self.window)
+        ttk.Label(pages, textvariable=self.page_text).pack(side="left", padx=4)
+
+        right.columnconfigure(0, weight=1)
+        summary = ttk.Frame(right, padding=(6, 2))
+        summary.grid(row=0, column=0, sticky="ew")
+        self.selection_text = tk.StringVar(self.window, value="已选 0 个位点")
+        ttk.Label(summary, textvariable=self.selection_text, font=("TkDefaultFont", 11, "bold")).pack(anchor="w")
+        self.full_button = ttk.Button(summary, text="使用完整位点池", command=lambda: self.apply(full_pool=True), state="disabled")
+        self.full_button.pack(fill="x", pady=(5, 3))
+        ttk.Combobox(summary, textvariable=self.selection_mode, state="readonly", width=20,
+            values=("限定结合中心池", "仅限定参考起点", "指定所选多齿组合")).pack(fill="x", pady=3)
+        self.apply_button = ttk.Button(summary, text="使用所选位点", command=self.apply,
+                                       style="Primary.TButton", state="disabled")
+        self.apply_button.pack(fill="x", pady=(3, 6))
+        _wrap(ttk.Label(summary, textvariable=self.status, wraplength=222), minimum=120).pack(fill="x")
+
+        view = disclosure(right, "显示与批量选择", row=1, column=0, sticky="ew", pady=(5, 0))
+        display = ttk.Combobox(view, textvariable=self.view_mode, state="readonly", width=17,
+            values=("完整位点", "严格代表", "近似代表", "当前等价组"))
+        display.pack(fill="x", pady=3)
+        display.bind("<<ComboboxSelected>>", lambda _: self.sync_sites())
+        ttk.Checkbutton(view, text="拖动框选位点", variable=self.box_mode,
+            command=lambda: self.preview.set_site_box_mode(self.box_mode.get())).pack(anchor="w")
+        for label, action in (("选中当前类型", self.select_filtered), ("反选当前类型", self.invert_filtered),
+                              ("清空选择", self.clear_selection), ("选中当前严格等价组", self.select_current_group),
+                              ("选中所有严格组代表", self.select_representatives)):
+            ttk.Button(view, text=label, command=action).pack(fill="x", pady=2)
+        manual = disclosure(right, "添加手动位点", row=2, column=0, sticky="ew", pady=(5, 0))
+        ttk.Checkbutton(manual, text="点选基底原子", variable=self.manual_mode).grid(row=0, column=0, columnspan=2, sticky="w")
+        for row, label, variable in ((1, "位移 / Å", self.manual_offset), (2, "方向", self.manual_normal)):
+            ttk.Label(manual, text=label).grid(row=row, column=0, sticky="w")
+            ttk.Entry(manual, textvariable=variable, width=12).grid(row=row, column=1, sticky="ew")
+        ttk.Button(manual, text="由所选端点新增", command=self.add_manual).grid(row=3, column=0, columnspan=2, sticky="w", pady=3)
+
+        engines = disclosure(right, "枚举来源与预算", row=3, column=0, sticky="ew", pady=(5, 0))
+        self.engine_options = engines
         self.engine_widgets = []
         for name, label in (("native", "自有几何"), ("pymatgen", "pymatgen ASF"),
                             ("voronoi", "Voronoi"), ("catkit", "CatKit"), ("spatial", "三维探针"),
                             ("acat", "ACAT"), ("autoadsorbate", "AutoAdsorbate")):
             button = ttk.Checkbutton(engines, text=label, variable=self.backends[name])
-            button.pack(side="left", padx=4)
+            button.pack(anchor="w")
             self.engine_widgets.append(button)
-        ttk.Label(box, textvariable=self.status, wraplength=1060).pack(fill="x", pady=(0, 6))
-        from .geometry import DIRECTION_BUDGET_POLICIES
-        budget = ttk.Frame(box)
-        budget.pack(fill="x", pady=(0, 5))
-        ttk.Label(budget, text="接近方向预算：").pack(side="left")
-        policy_value = app.values["direction_budget_policy"]
-        policy_label = tk.StringVar(self.window)
-        def refresh_policy(*_):
-            policy_label.set(DIRECTION_BUDGET_POLICIES.get(policy_value.get(), policy_value.get()))
-        policy_value.trace_add("write", refresh_policy)
-        refresh_policy()
-        policy_box = ttk.Combobox(budget, textvariable=policy_label, state="readonly", width=28,
-                                 values=tuple(DIRECTION_BUDGET_POLICIES.values()))
-        policy_box.pack(side="left")
-        policy_box.bind("<<ComboboxSelected>>", lambda _: policy_value.set(next(
-            key for key, label in DIRECTION_BUDGET_POLICIES.items() if label == policy_label.get())))
-        panes = ttk.Panedwindow(box, orient="horizontal")
-        panes.pack(fill="both", expand=True)
-        left, right = ttk.Frame(panes), ttk.Frame(panes)
-        panes.add(left, weight=4)
-        panes.add(right, weight=6)
-        filters = ttk.Frame(left)
-        filters.pack(fill="x")
-        ttk.Label(filters, text="位点类型：").pack(side="left")
-        choice = ttk.Combobox(filters, textvariable=self.filter,
-            values=("全部", *TYPE_NAMES.values()), state="readonly", width=14)
-        choice.pack(side="left")
-        choice.bind("<<ComboboxSelected>>", lambda _: self.show_page(0))
-        self.tree = ttk.Treeview(left, columns=("type", "atoms", "source"), show="headings", selectmode="browse")
-        for name, label, width in (("type", "类型/配位", 100), ("atoms", "元素组成", 100), ("source", "来源", 190)):
-            self.tree.heading(name, text=label)
-            self.tree.column(name, width=width, minwidth=70)
-        self.tree.pack(fill="both", expand=True, pady=5)
-        self.tree.bind("<<TreeviewSelect>>", self.selected)
-        self.tree.bind("<ButtonRelease-1>", self.tree_clicked)
-        pages = ttk.Frame(left)
-        pages.pack(fill="x")
-        ttk.Button(pages, text="上一页", command=lambda: self.show_page(self.page - 1)).pack(side="left")
-        ttk.Button(pages, text="下一页", command=lambda: self.show_page(self.page + 1)).pack(side="left", padx=5)
-        self.page_text = tk.StringVar(self.window)
-        ttk.Label(pages, textvariable=self.page_text).pack(side="left")
-        self.preview = app.input_preview
-        self.preview_host = right
-        right.columnconfigure(0, weight=1)
-        right.rowconfigure(0, weight=1)
-        selectors = ttk.Frame(left)
-        selectors.pack(fill="x", pady=5)
-        ttk.Button(selectors, text="选择本类全部", command=self.select_filtered).pack(side="left")
-        ttk.Button(selectors, text="清空选择", command=self.clear_selection).pack(side="left", padx=5)
-        ttk.Button(left, text="仅选择已验证对称组代表", command=self.select_representatives).pack(anchor="w")
-        ttk.Button(left, text="选择当前严格等价组", command=self.select_current_group).pack(anchor="w")
-        display = ttk.Combobox(left, textvariable=self.view_mode, state="readonly", width=25,
-            values=("完整位点", "严格代表", "近似代表", "当前等价组"))
-        display.pack(anchor="w", pady=3)
-        display.bind("<<ComboboxSelected>>", lambda _: self.sync_sites())
-        ttk.Checkbutton(left, text="投影框选位点（拖动添加到选择）", variable=self.box_mode,
-            command=lambda: self.preview.set_site_box_mode(self.box_mode.get())).pack(anchor="w")
-        ttk.Checkbutton(left, text="点选基底原子建立额外候选位点", variable=self.manual_mode).pack(anchor="w")
-        manual = ttk.Frame(left)
-        manual.pack(fill="x", pady=4)
-        for row, label, variable in ((0, "中心位移 / Å", self.manual_offset), (1, "接近方向", self.manual_normal)):
-            ttk.Label(manual, text=label).grid(row=row, column=0, sticky="w")
-            ttk.Entry(manual, textvariable=variable, width=16).grid(row=row, column=1, sticky="ew")
-        ttk.Button(manual, text="由所选原子新增位点", command=self.add_manual).grid(row=2, column=0, columnspan=2, sticky="w", pady=3)
-        self.selection_text = tk.StringVar(self.window, value="已选 0 个位点")
-        ttk.Label(left, textvariable=self.selection_text).pack(fill="x")
-        ttk.Combobox(left, textvariable=self.selection_mode, state="readonly", width=25,
-            values=("限定结合中心池", "仅限定参考起点", "指定所选多齿组合")).pack(anchor="w", pady=3)
-        ttk.Combobox(left, textvariable=self.sampling_policy, state="readonly", width=25,
-            values=("稳定全池轮转", "代表优先＋补采（实验）")).pack(anchor="w", pady=3)
-        ttk.Label(box, textvariable=self.detail, wraplength=1060, justify="left").pack(fill="x", pady=7)
-        ttk.Label(box, text="蓝：顶位；橙：桥位；紫：空穴；绿：偏心。标记沿法向抬高 0.85 Å 便于查看，实际位点坐标未变。\n"
-            "完整位点均保留；环境分组不代表对称等价或相同吸附能。孔道、独立颗粒及复杂负载界面的完整覆盖尚未验证。",
-            wraplength=1060).pack(fill="x")
-        ttk.Label(box, textvariable=self.library, wraplength=1060).pack(fill="x", pady=(5, 0))
-        self.poll_id = self.window.after(100, self.poll)
+        ttk.Combobox(engines, textvariable=self.sampling_policy, state="readonly", width=17,
+            values=("稳定全池轮转", "代表优先＋补采（实验）")).pack(fill="x", pady=3)
+        self.run_button = ttk.Button(engines, text="重新分析", command=self.analyze)
+        self.run_button.pack(fill="x", pady=2)
+        self.cancel_button = ttk.Button(engines, text="停止分析", command=self.cancel.set, state="disabled")
+        self.cancel_button.pack(fill="x", pady=2)
+        _wrap(ttk.Label(engines, textvariable=self.library, wraplength=200), minimum=120).pack(fill="x", pady=3)
+        properties = ttk.LabelFrame(right, text="当前位点", padding=8)
+        properties.grid(row=4, column=0, sticky="ew", pady=(7, 0))
+        _wrap(ttk.Label(properties, textvariable=self.detail, wraplength=205, justify="left"), minimum=120).pack(fill="x")
+        self.poll_id = None
 
     def mount_preview(self):
         if self.closed:
             return
-        self.preview.grid_forget()
-        self.preview.grid(in_=self.preview_host, row=0, column=0, sticky="nsew")
         self.preview.set_site_box_mode(self.box_mode.get())
         if self.result and getattr(self.preview, "_path", None) != self.result["preview"][0]:
-            self.preview.load(*self.result["preview"], camera_key=self.result["catalog"]["substrate_signature"])
+            self.preview.load(*self.result["preview"], camera_key=f"surface|{self.source_key}")
             self.sync_sites()
             focus = getattr(self.preview, "choose_focus", None)
             if callable(focus):
@@ -195,16 +199,59 @@ class SitePanel:
             visible = sorted({s[field] for s in self.rows})
         elif mode == "当前等价组":
             visible = sorted(group)
+        if self.filter.get() != "全部":
+            matching = self.filtered_ids()
+            visible = sorted(matching if visible is None else matching.intersection(visible))
         self.preview.select_site(self.active_site, selected_ids=sorted(self.selected_ids),
                                  visible_ids=visible, highlighted_ids=sorted(group))
 
     def select_current_group(self):
         active = next((s for s in self.rows if s["site_id"] == self.active_site), None)
         if active:
-            self.selected_ids.update(s["site_id"] for s in self.rows
-                                     if s["exact_equivalence_id"] == active["exact_equivalence_id"])
+            self.change_selection(self.selected_ids | {s["site_id"] for s in self.rows
+                                                       if s["exact_equivalence_id"] == active["exact_equivalence_id"]})
+
+    def invalidate(self):
+        if self.busy:
+            self.cancel.set()
+        self.result = self.active_site = None
+        self.rows = []
+        self.selected_ids.clear()
+        self.manual_atoms.clear()
+        self.undo_stack.clear()
+        self.redo_stack.clear()
+        self.library.set("尚未分析")
+        self.status.set("基底或位点设置已变化，旧位点已清除。")
+        self.detail.set("选择位点以查看坐标、配位和来源。")
+        self.show_page(0)
+        self.refresh_actions()
+
+    def refresh_actions(self):
+        available = self.result is not None and not self.busy
+        self.full_button.configure(state="normal" if available else "disabled")
+        self.apply_button.configure(state="normal" if available and self.selected_ids else "disabled")
+
+    def change_selection(self, selection):
+        if self.busy or selection == self.selected_ids:
+            return
+        self.undo_stack.append(self.selected_ids.copy())
+        self.undo_stack = self.undo_stack[-100:]
+        self.redo_stack.clear()
+        self.selected_ids = selection
+        self.show_page(self.page)
+        self.sync_sites()
+        self.refresh_actions()
+
+    def selection_history(self, *, redo=False):
+        prior, after = (self.redo_stack, self.undo_stack) if redo else (self.undo_stack, self.redo_stack)
+        if prior and not self.busy:
+            after.append(self.selected_ids)
+            self.selected_ids = prior.pop()
             self.show_page(self.page)
             self.sync_sites()
+            self.refresh_actions()
+        elif not redo:
+            self.app.undo_input_pick()
 
     def start_work(self, callback):
         if self.busy:
@@ -213,7 +260,7 @@ class SitePanel:
         self.cancel.clear()
         self.run_button.configure(state="disabled")
         self.cancel_button.configure(state="normal")
-        self.apply_button.configure(state="disabled")
+        self.refresh_actions()
         for widget in self.engine_widgets:
             widget.configure(state="disabled")
         self.status.set("正在后台识别基底暴露原子、周期端点与局部位点…")
@@ -225,6 +272,19 @@ class SitePanel:
                 events.put((None, str(error)))
         self.worker = threading.Thread(target=work, name="substrate-sites", daemon=True)
         self.worker.start()
+        self.poll_id = self.app.root.after(80, self.poll)
+
+    def matches_settings(self, values):
+        common = ("poscar", "repeat", "surface_side", "seed", "off_symmetry", "site_types", "geometry_mode",
+                  *[f"site_{name}" for name in self.backends])
+        if any(values.get(key) != self.requested_values.get(key) for key in common):
+            return False
+        try:
+            current = json.loads(values.get("backend_json") or "{}")
+            before = json.loads(self.requested_values.get("backend_json") or "{}")
+        except (TypeError, ValueError):
+            return False
+        return all(current.get(key) == before.get(key) for key in ("catkit_python", "catkit_path", "max_image_extent"))
 
     def analyze(self):
         values = deepcopy(self.app._settings_snapshot())
@@ -251,7 +311,8 @@ class SitePanel:
             from .site_catalog import prepare_substrate, validate_catalog, write_preview
             raw = values["repeat"]
             repeat = tuple(int(v) for v in re.split(r"[,，\s]+", raw)) if isinstance(raw, str) else raw
-            mode = "manual" if "手动" in str(values["geometry_mode"]) or values["geometry_mode"] == "manual" else "slab"
+            from .gui import GEOMETRY_MODES
+            mode = {label: key for key, label in GEOMETRY_MODES.items()}.get(values["geometry_mode"], values["geometry_mode"])
             slab, check, mapping = prepare_substrate(values["poscar"], repeat=repeat, mode=mode)
             payload = json.loads(Path(path).read_text(encoding="utf-8"))
             validate_catalog(payload, slab)
@@ -272,6 +333,7 @@ class SitePanel:
             self.status.set("已另存完整位点库；包含基底、位点拓扑、周期镜像和算法记录。")
 
     def poll(self):
+        self.poll_id = None
         if self.closed:
             return
         try:
@@ -286,21 +348,23 @@ class SitePanel:
                 widget.configure(state="normal")
             if error:
                 self.status.set("位点分析未完成：" + error)
-                self.result = None
-            elif (self.source_key != self.app._surface_input_key() or any(
-                self.app._settings_snapshot().get(key) != self.requested_values.get(key)
-                for key in ("repeat", "surface_side", "seed", "off_symmetry", "site_types", "geometry_mode"))):
-                self.result = None
+                self.refresh_actions()
+            elif self.source_key != self.app._surface_input_key() or not self.matches_settings(self.app._settings_snapshot()):
+                self.invalidate()
                 self.status.set("基底或分析设置已变化，已忽略旧结果，请重新分析。")
             elif not self.cancel.is_set():
                 self.result = result
                 payload = result["catalog"]
                 self.rows = payload["sites"]
                 self.active_site = None
-                self.selected_ids = {s["site_id"] for s in self.rows}
+                valid = {s["site_id"] for s in self.rows}
+                applied = self.app.values["site_catalog"].get() == result["path"]
+                if applied:
+                    self.selected_ids = valid.intersection(self.app.values["selected_site_ids"].get().split(","))
+                else:
+                    self.selected_ids &= valid
                 self.show_page(0)
-                if self.app.notebook.select() == str(self.window):
-                    self.mount_preview()
+                self.mount_preview()
                 counts = "、".join(f"{TYPE_NAMES.get(k, k)} {v}" for k, v in payload["summary"]["by_type"].items())
                 self.status.set(f"{'复用缓存' if result['cache_hit'] else '分析完成'}：{len(self.rows)} 个完整位点；{counts}。"
                                 f"严格组 {payload['summary']['symmetry_groups']}；近似组 {payload['summary'].get('approximate_groups', len(self.rows))}。"
@@ -311,8 +375,9 @@ class SitePanel:
                 if failures:
                     self.status.set(self.status.get() + " 未完成来源：" + "、".join(failures))
                 self.library.set("位点库：" + result["path"])
-                self.apply_button.configure(state="normal")
-        self.poll_id = self.window.after(100, self.poll)
+            self.refresh_actions()
+        if self.busy:
+            self.poll_id = self.app.root.after(80, self.poll)
 
     def show_page(self, page):
         name = self.filter.get()
@@ -327,7 +392,7 @@ class SitePanel:
                 ("✓ " if site["site_id"] in self.selected_ids else "") + TYPE_NAMES.get(site["site_type"], site["site_type"]) + f"/{len(site['surface_atoms'])}",
                 label, "+".join(site["sources"])))
         self.page_text.set(f"{self.page + 1}/{max(1, (len(rows) + self.page_size - 1) // self.page_size)} 页 · {len(rows)} 位点")
-        self.selection_text.set(f"已选 {len(self.selected_ids)} / {len(self.rows)} 个；多选默认是分别生成候选。")
+        self.selection_text.set(f"已选 {len(self.selected_ids)} / {len(self.rows)} 个位点")
 
     def selected(self, _event=None):
         selection = self.tree.selection()
@@ -350,30 +415,27 @@ class SitePanel:
     def toggle_site(self, site_id):
         if self.busy or not self.result or not any(s["site_id"] == site_id for s in self.rows):
             return
-        if site_id in self.selected_ids:
-            self.selected_ids.remove(site_id)
-        else:
-            self.selected_ids.add(site_id)
-        self.show_page(self.page)
+        self.change_selection(self.selected_ids ^ {site_id})
         if site_id in {s["site_id"] for s in self.visible_rows}:
             self.tree.selection_set(site_id)
             self.tree.see(site_id)
         self.sync_sites(site_id)
 
-    def select_filtered(self):
+    def filtered_ids(self):
         name = self.filter.get()
-        self.selected_ids.update(s["site_id"] for s in self.rows
-                                if name == "全部" or TYPE_NAMES.get(s["site_type"]) == name)
-        self.show_page(self.page)
-        self.sync_sites()
+        return {s["site_id"] for s in self.rows if name == "全部" or TYPE_NAMES.get(s["site_type"]) == name}
+
+    def select_filtered(self):
+        self.change_selection(self.selected_ids | self.filtered_ids())
+
+    def invert_filtered(self):
+        self.change_selection(self.selected_ids ^ self.filtered_ids())
 
     def add_sites(self, site_ids):
         if self.closed or self.busy:
             return
         valid = {s["site_id"] for s in self.rows}
-        self.selected_ids.update(set(site_ids) & valid)
-        self.show_page(self.page)
-        self.sync_sites()
+        self.change_selection(self.selected_ids | (set(site_ids) & valid))
 
     def collect_atom(self, atom):
         if not self.result or self.busy or not isinstance(atom, dict):
@@ -412,30 +474,25 @@ class SitePanel:
         self.start_work(edit)
 
     def clear_selection(self):
-        self.selected_ids.clear()
-        self.show_page(self.page)
-        self.sync_sites()
+        self.change_selection(set())
 
     def select_representatives(self):
-        self.selected_ids = {s["symmetry_group"] for s in self.rows}
-        self.show_page(self.page)
-        self.sync_sites()
+        self.change_selection({s["symmetry_group"] for s in self.rows})
         self.status.set("已选择保守对称组代表；多齿搜索建议保留完整位点池，以覆盖不同距离和方向的组合。")
 
-    def apply(self):
+    def apply(self, *, full_pool=False):
         if not self.result or self.busy:
             return
-        if not self.selected_ids:
+        if not self.selected_ids and not full_pool:
             self.status.set("请至少选择一个位点。多选表示独立候选；是否组合为多齿由结合方式决定。")
             return
         if not self.app._can_accept_drop():
             self.status.set("请等待当前生成或结果操作结束后再应用位点库。")
             return
         current = self.app._settings_snapshot()
-        for key in ("poscar", "repeat", "surface_side", "seed", "off_symmetry", "site_types", "geometry_mode"):
-            if current.get(key) != self.requested_values.get(key):
-                self.status.set("基底或位点设置已变化，请重新分析后再应用。")
-                return
+        if not self.matches_settings(current):
+            self.status.set("基底或位点设置已变化，请重新分析后再应用。")
+            return
         params = self.result["catalog"]["parameters"]
         # A library is an explicit source; generation checks substrate and
         # matching sampling settings again before using any saved endpoint.
@@ -445,7 +502,8 @@ class SitePanel:
             or params["seed"] != int(current["seed"]) or set(params["site_types"]) != set(current["site_types"])):
             self.status.set("此位点库的吸附侧、偏心采样或种子与当前设置不同，请重新分析。")
             return
-        mode = {"限定结合中心池": "pool", "仅限定参考起点": "reference", "指定所选多齿组合": "combination"}[self.selection_mode.get()]
+        mode = "pool" if full_pool else {"限定结合中心池": "pool", "仅限定参考起点": "reference",
+                                         "指定所选多齿组合": "combination"}[self.selection_mode.get()]
         if mode == "combination" and not 2 <= len(self.selected_ids) <= 3:
             self.status.set("指定多齿组合需要恰好选择 2–3 个位点；一般多选请使用限定结合中心池。")
             return
@@ -455,25 +513,23 @@ class SitePanel:
         ids = sorted(self.selected_ids)
         # Selecting the complete catalog means the entire periodic surface,
         # including long-range images required by multidentate placement.
-        self.app.values["selected_site_ids"].set(",".join(ids) if len(ids) != len(self.rows) or mode == "combination" else "")
+        self.app.values["selected_site_ids"].set("" if full_pool else ",".join(ids))
         self.app.values["site_selection_mode"].set(mode)
         self.app.values["site_combinations"].set(json.dumps([ids] if mode == "combination" else []))
-        self.app.status.set("已选择基底位点库；更换分子可复用，生成前再次校验基底与拓扑。")
-        self.status.set("已用于本次吸附生成；分子尚可继续输入或更换。")
+        self.status.set("当前任务使用完整位点库。" if full_pool else f"当前任务使用 {len(ids)} 个指定位置。")
+        self.app.status.set(self.status.get())
         self.app.notebook.select(self.app.basic_tab)
-        self.app.preview_molecule_input() if self.app.values["adsorbate"].get().strip() else self.app.preview_surface_input()
 
     def close(self):
         if self.closed:
             return
         self.closed = True
         self.cancel.set()
-        self.window.after_cancel(self.poll_id)
-        self.app.notebook.forget(self.window)
-        self.window.destroy()
-        directory, worker = self.directory, self.worker
+        if self.poll_id is not None:
+            self.app.root.after_cancel(self.poll_id)
+        workspace, worker = self.workspace, self.worker
         def cleanup():
             if worker is not None:
                 worker.join()
-            shutil.rmtree(directory, ignore_errors=True)
+            workspace.cleanup()
         threading.Thread(target=cleanup, name="site-view-cleanup", daemon=True).start()

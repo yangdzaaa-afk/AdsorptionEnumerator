@@ -96,15 +96,23 @@ def test_zero_result_chooses_relevant_next_setting(stats, message, expected):
 def test_zero_result_actions_are_hidden_again_for_success():
     actions = []
     texts = []
+    button = {}
     app = SimpleNamespace(
         recovery_bar=SimpleNamespace(grid=lambda: actions.append("show"), grid_remove=lambda: actions.append("hide")),
         recovery_text=SimpleNamespace(set=texts.append),
+        recovery_button=SimpleNamespace(configure=button.update),
+        return_to_generation_setting=actions.append,
     )
     AdsorptionApp._show_recovery_actions(app, {"status": "no_valid_candidates", "periodic_collision": 12})
-    assert app._recommended_recovery_field == "repeat"
     assert "12" in texts[0]
+    assert button["text"] == "检查面内扩胞"
+    button["command"]()
+    AdsorptionApp._show_recovery_actions(app, {}, "输出目录无法写入", field="output")
+    assert texts[-1] == "输出目录无法写入"
+    assert button["text"] == "更改输出目录"
+    button["command"]()
     AdsorptionApp._show_recovery_actions(app, {"status": "completed"})
-    assert actions == ["show", "hide"]
+    assert actions == ["show", "repeat", "show", "output", "hide"]
 
 
 def test_return_to_relevant_tab_keeps_other_values_untouched():

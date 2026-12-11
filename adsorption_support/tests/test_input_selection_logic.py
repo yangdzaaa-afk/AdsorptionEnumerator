@@ -106,7 +106,7 @@ def test_third_required_anchor_is_rejected_without_mutating_or_adding_undo():
     app._input_atom_picked({"poscar_index": 3})
     assert app.values["required_anchor_indices"].get() == "1,2"
     assert not app._input_pick_undo
-    assert "两个" in app.input_status.get()
+    assert "2 个锚点" in app.input_status.get()
     app._input_atom_picked({"poscar_index": 2})
     assert app.values["required_anchor_indices"].get() == "1"
 

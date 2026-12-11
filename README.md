@@ -1,5 +1,7 @@
 # AdsorptionEnumerator
 
+桌面启动后进入四工作区，依次可操作基底与位点、吸附物、生成与筛选以及结果与导出。工具栏提供任务队列、撤销重做、面板切换和外观设置。交互变化、实测记录和 Qt 原型见[科研桌面工作台](docs/DESKTOP_WORKBENCH.zh-CN.md)。
+
 本轮多齿实验约简逐边核验距离契约、周期端点和方向，并核验实际柔性拟合终点。可选 `--direction-budget-policy regions_v1` 让方向区域共享预算；完整方向与证据继续保留。审核工具加入 Native 对照、多类吸附物及正式导出周期门。实现与成本见[多齿契约与方向预算复审](docs/EDGE_DIRECTION_REVIEW.zh-CN.md)。
 
 当前科学规范为 `unified-science-4.0`。Windows、macOS、Linux、CLI 与 TUI 共用正式周期接触引擎和同一组默认值；仅接受当前配置与数据格式。已删除旧高度网格引擎、旧距离规则及历史任务迁移。角度网格、自由取向、跨周期多齿、柔性与自适应采样继续使用正式引擎。完整变更与验收见[当前计算规范](docs/CURRENT_STANDARD.zh-CN.md)。
