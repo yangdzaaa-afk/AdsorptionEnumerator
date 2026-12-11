@@ -148,12 +148,52 @@ def test_workbench_footer_guides_a_drawing_from_review_to_generation(ui_root, tm
     app.next_molecule_button.invoke()
     wait(ui_root, lambda: app.molecule_view_visible and not editor.busy)
     assert app.values["molecular_charge"].get() == "-1"
+    assert app.values["molecular_multiplicity"].get() == ""
     assert app.values["anchors"].get() == "1"
     assert "绘图草稿待使用" not in app.generation_inputs.get()
     assert app._desktop_snapshot()["drawing_applied"]
     assert app.next_molecule_button.cget("text") == "生成设置 →"
     app.next_molecule_button.invoke()
     assert app.notebook.select() == str(app.enumeration_tab)
+
+
+def test_drawing_spin_is_validated_and_applied_with_the_drawing(ui_root, tmp_path, monkeypatch):
+    from adsorption_support import task_store
+
+    monkeypatch.setattr(task_store, "default_store_path", lambda: tmp_path / "task-history.json")
+    settings = base_gui.settings.__wrapped__(tmp_path)
+    settings.update(adsorbate="name:CO2", molecular_multiplicity=1)
+    app = gui.create_app(ui_root, lambda **_kwargs: None, settings)
+    app.draw_molecule()
+    editor = app._molecule_editor
+    drawing = drawing_from_source("smiles:[OH]")
+    drawing["anchors"] = [0]
+    editor.restore(drawing)
+    assert editor.multiplicity.get() == ""
+    editor.multiplicity_entry.insert(0, "1")
+    app.next_molecule_button.invoke()
+    wait(ui_root, lambda: not editor.busy)
+    assert "分子电荷与多重度不相容" in editor.status.get()
+    assert app.values["adsorbate"].get() == "name:CO2"
+
+    editor.multiplicity.set("2")
+    editor.undo()
+    assert editor.multiplicity.get() == "1"
+    editor.redo()
+    assert app._desktop_snapshot()["drawing"]["spin_multiplicity"] == "2"
+    assert app.values["molecular_multiplicity"].get() == "1"
+    app.next_molecule_button.invoke()
+    wait(ui_root, lambda: editor.checked_revision == editor.revision)
+    for detail in ("电荷 0", "H 数 1", "自由基电子 1", "多重度 2", "锚点 [1]"):
+        assert detail in editor.status.get()
+    app.next_molecule_button.invoke()
+    wait(ui_root, lambda: app.molecule_view_visible and not editor.busy)
+    options = app.collect_config()["options"]
+    assert (options["molecular_charge"], options["molecular_multiplicity"], options["anchors"]) == (0, 2, "1")
+    payload = json.loads(next((tmp_path / "drawn_molecules").glob("*.drawing.json")).read_text(encoding="utf-8"))
+    assert payload["spin_multiplicity"] == 2
+    app.values["adsorbate"].set("name:CO2")
+    assert app.values["molecular_multiplicity"].get() == ""
 
 
 @pytest.mark.parametrize("change", ["replace_input", "new_task", "reuse_surface"])
@@ -175,7 +215,8 @@ def test_pending_drawing_cannot_replace_the_new_adsorbate(ui_root, tmp_path, mon
     def finish_drawing(*_args, **_kwargs):
         workers.append(current_thread())
         assert release.wait(10)
-        return {"path": str(tmp_path / "old-drawing.mol"), "charge": -1, "anchors": [1], "formula": "HO-"}
+        return {"path": str(tmp_path / "old-drawing.mol"), "charge": -1, "anchors": [1], "formula": "HO-",
+                "spin_multiplicity": 1}
 
     monkeypatch.setattr("adsorption_support.drawing_chemistry.save_drawing", finish_drawing)
     app.next_molecule_button.invoke()
@@ -201,6 +242,7 @@ def test_pending_drawing_cannot_replace_the_new_adsorbate(ui_root, tmp_path, mon
     wait(ui_root, lambda: not editor.busy)
     assert app.values["adsorbate"].get() == expected_source
     assert app.values["molecular_charge"].get() == ""
+    assert app.values["molecular_multiplicity"].get() == ""
     assert app.values["anchors"].get() == "heavy"
     if change == "new_task":
         assert editor.drawing["atoms"] == []

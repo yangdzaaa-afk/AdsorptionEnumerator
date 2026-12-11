@@ -1996,6 +1996,8 @@ class AdsorptionApp:
         else:
             tab = self.enumeration_tab
         self.notebook.select(tab)
+        if field in {"molecular_charge", "molecular_multiplicity"}:
+            self.show_molecule_view()
         if field.startswith("surface_region") and hasattr(self, "region_options"):
             from .guided_setup import open_region_options
             open_region_options(self)
@@ -2386,6 +2388,8 @@ class AdsorptionApp:
             # Input trace first clears previous atom identities, then apply
             # the drawing's own order before newly added explicit H atoms.
             self.values["molecular_charge"].set(str(value["charge"]))
+            spin = value["spin_multiplicity"]
+            self.values["molecular_multiplicity"].set("" if spin is None else str(spin))
             self.values["anchors"].set(",".join(map(str, value["anchors"])) or "heavy")
             self.status.set(f"已导入绘制分子 {value['formula']}；请核对三维结构和自旋多重度。")
             if self.notebook.select() == str(self.basic_tab):

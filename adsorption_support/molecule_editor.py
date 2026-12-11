@@ -84,6 +84,7 @@ class MoleculeEditor:
         self.charge = tk.StringVar(self.window, value="0")
         self.radicals = tk.StringVar(self.window, value="0")
         self.hydrogens = tk.StringVar(self.window, value="自动")
+        self.multiplicity = tk.StringVar(self.window)
         self.import_text = tk.StringVar(self.window, value=source)
         self.status = tk.StringVar(self.window, value="点击添加原子，拖动画键。")
         box = ttk.Frame(self.window, padding=8)
@@ -119,6 +120,13 @@ class MoleculeEditor:
             for event in ("<<ComboboxSelected>>", "<Return>", "<FocusOut>"):
                 field.bind(event, self.apply_atom)
             self.property_fields.append(field)
+        spin = ttk.Frame(right, padding=(8, 0))
+        spin.pack(fill="x", pady=(0, 8))
+        ttk.Label(spin, text="绘图自旋多重度").pack(side="left", padx=(0, 6))
+        self.multiplicity_entry = ttk.Entry(spin, textvariable=self.multiplicity, width=5)
+        self.multiplicity_entry.pack(side="left")
+        from .desktop_workbench import hint
+        hint(self.multiplicity_entry, "正整数。留空时沿用分子来源信息。")
         self.canvas = tk.Canvas(box, background="white", highlightthickness=1,
                                 highlightbackground="#CBD5E1", takefocus=True,
                                 scrollregion=(-12000, -12000, 12000, 12000), confine=False)
@@ -163,6 +171,7 @@ class MoleculeEditor:
         self.poll_id = None
         for variable in (self.tool, self.order, self.element):
             variable.trace_add("write", self.refresh_tools)
+        self.multiplicity.trace_add("write", self._edit_multiplicity)
         from .desktop_workbench import PALETTES
         background, panel, ink, muted, border, accent, selected = PALETTES["light"]
         self.recolor(dict(background=background, panel=panel, ink=ink, muted=muted,
@@ -276,11 +285,25 @@ class MoleculeEditor:
 
     def restore(self, drawing, *, applied=False):
         self.drawing = deepcopy(drawing)
+        value = drawing.get("spin_multiplicity")
+        self.multiplicity.set("" if value is None else str(value))
         self.selected = None
         self.selected_atoms.clear()
         self.hover_atom = None
         self._refresh_atom_properties()
         self.changed(applied=applied)
+
+    def _edit_multiplicity(self, *_args):
+        value = self.multiplicity.get()
+        previous = self.drawing.get("spin_multiplicity")
+        if value == ("" if previous is None else str(previous)):
+            return
+        self.checkpoint()
+        if value:
+            self.drawing["spin_multiplicity"] = value
+        else:
+            self.drawing.pop("spin_multiplicity", None)
+        self.changed()
 
     def checkpoint(self):
         self.history.append(deepcopy(self.drawing))
@@ -605,7 +628,10 @@ class MoleculeEditor:
         if indices and not self.busy:
             self.checkpoint()
             remaining = set(range(len(self.drawing["atoms"]))) - indices
-            self.restore(self.graph_subset(remaining))
+            drawing = self.graph_subset(remaining)
+            if remaining and "spin_multiplicity" in self.drawing:
+                drawing["spin_multiplicity"] = self.drawing["spin_multiplicity"]
+            self.restore(drawing)
 
     def graph_subset(self, indices):
         mapping = {old: new for new, old in enumerate(sorted(indices))}
@@ -875,6 +901,7 @@ class MoleculeEditor:
             return
         self.busy = True
         self.pending_operation = operation
+        self.multiplicity_entry.state(("disabled",))
         for field in self.property_fields:
             field.configure(state="disabled")
         self.status.set("正在校验分子图…" if operation != "save" else "正在生成三维坐标…")
@@ -928,6 +955,7 @@ class MoleculeEditor:
             pending = self.pending_operation
             self.pending_operation = None
             self.busy = False
+            self.multiplicity_entry.state(("!disabled",))
             self._refresh_atom_properties()
             if pending is None:
                 self._update_actions()
@@ -956,8 +984,9 @@ class MoleculeEditor:
                 self.checked_revision = self.revision
                 self.checked_valences = value["valences"]
                 self.select(self.active_atoms(), self.selected)
+                spin = value["spin_multiplicity"] or "未指定"
                 self.status.set(f"请确认：{value['formula']}；电荷 {value['charge']}；H 数 {value['hydrogens']}；"
-                    f"自由基电子 {value['radicals']}；锚点 {value['anchors'] or '尚未指定'}。\n"
+                    f"自由基电子 {value['radicals']}；多重度 {spin}；锚点 {value['anchors'] or '尚未指定'}。\n"
                     f"{value['smiles']}  ·  {value['stereochemistry']}")
             else:
                 self._applied_revision = self.revision

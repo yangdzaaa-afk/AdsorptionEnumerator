@@ -278,18 +278,22 @@ def run(evidence, work, *, record=False):
                 editor.property_fields[0].event_generate("<<ComboboxSelected>>")
                 editor.hydrogens.set("1")
                 editor.property_fields[2].event_generate("<<ComboboxSelected>>")
+                editor.multiplicity_entry.insert(0, "1")
                 editor.tool_buttons["吸附锚点"].invoke()
                 click_canvas(x, y)
                 assert app.next_molecule_button.cget("text") == "核对化学身份"
                 app.next_molecule_button.invoke()
 
             measure("draw_and_verify_hydroxide", draw_hydroxide, lambda: editor.checked_revision == editor.revision)
-            assert "电荷 -1" in editor.status.get() and "H 数 1" in editor.status.get() and "锚点 [1]" in editor.status.get()
+            for detail in ("电荷 -1", "H 数 1", "多重度 1", "锚点 [1]"):
+                assert detail in editor.status.get()
             assert app.next_molecule_button.cget("text") == "生成三维并使用"
             capture("03-charged-drawing")
             measure("charged_drawing_to_3d", app.next_molecule_button.invoke,
                     lambda: app.molecule_preview._image is not None and "锚点 #1" in app.molecule_preview.info_text.get())
             assert app.values["molecular_charge"].get() == "-1"
+            assert app._parsed_molecule[1]["identity"]["spin_multiplicity"] == 1
+            assert app.collect_config()["options"]["molecular_multiplicity"] == 1
             assert app.values["anchors"].get() == "1"
             assert app.next_molecule_button.cget("text") == "生成设置 →"
             capture("04-anchors")

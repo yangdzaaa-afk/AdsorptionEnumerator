@@ -173,7 +173,8 @@ def build_preparation(app):
     def show_drawing():
         app.molecule_view_visible = False
         drawing_tools.pack(fill="x")
-        drawing_properties.pack(fill="x", before=electron)
+        electron.pack_forget()
+        drawing_properties.pack(fill="x")
         edit_host.tkraise()
         app._molecule_editor.canvas.focus_set()
         app._update_molecule_action()
@@ -182,6 +183,7 @@ def build_preparation(app):
         app.molecule_view_visible = True
         drawing_tools.pack_forget()
         drawing_properties.pack_forget()
+        electron.pack(fill="x", pady=(14, 0))
         preview_host.tkraise()
         app._update_molecule_action()
 
@@ -214,7 +216,6 @@ def build_preparation(app):
     drawing_properties.pack(fill="x")
     app.build_molecule_editor(edit_host, (drawing_tools, drawing_properties))
     electron = ttk.Frame(right)
-    electron.pack(fill="x", pady=(14, 0))
     electron.columnconfigure(1, weight=1)
     app._entry(electron, 0, "molecular_charge", "净电荷", width=6)
     app._entry(electron, 1, "molecular_multiplicity", "自旋多重度", width=6)

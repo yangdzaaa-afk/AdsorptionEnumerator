@@ -219,7 +219,8 @@ def tk_root(monkeypatch):
     finally:
         if root.winfo_exists():
             for after_id in root.tk.splitlist(root.tk.call("after", "info")):
-                root.after_cancel(after_id)
+                # Widgets own their Tcl callback commands, including hover timers.
+                root.tk.call("after", "cancel", after_id)
             root.destroy()
     assert not errors, f"Unexpected Tk callback errors: {errors}"
 

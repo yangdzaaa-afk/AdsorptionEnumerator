@@ -256,6 +256,26 @@ def layout_drawing(drawing):
     return drawing
 
 
+def _declared_multiplicity(value, graph):
+    if value is None or not str(value).strip():
+        return None
+    error_message = "自旋多重度需要正整数。留空时沿用分子来源信息。"
+    try:
+        multiplicity = int(str(value))
+    except ValueError as error:
+        raise ValueError(error_message) from error
+    if multiplicity < 1:
+        raise ValueError(error_message)
+    from pymatgen.core import Molecule
+
+    from .identity import with_identity
+
+    carrier = Molecule([atom.GetSymbol() for atom in graph.GetAtoms()],
+                       graph.GetConformer().GetPositions(), charge=Chem.GetFormalCharge(graph))
+    with_identity(carrier, {}, charge=carrier.charge, multiplicity=multiplicity)
+    return multiplicity
+
+
 def inspect_drawing(drawing):
     molecule = graph_from_drawing(drawing)
     hydrated = Chem.AddHs(molecule)
@@ -263,6 +283,7 @@ def inspect_drawing(drawing):
     specified = sum(item.specified == Chem.StereoSpecified.Specified for item in stereo)
     return {"formula": rdMolDescriptors.CalcMolFormula(molecule),
             "charge": Chem.GetFormalCharge(molecule),
+            "spin_multiplicity": _declared_multiplicity(drawing.get("spin_multiplicity"), hydrated),
             "radicals": sum(atom.GetNumRadicalElectrons() for atom in molecule.GetAtoms()),
             "hydrogens": sum(atom.GetAtomicNum() == 1 for atom in hydrated.GetAtoms()),
             "smiles": Chem.MolToSmiles(molecule, isomericSmiles=True),
@@ -291,5 +312,5 @@ def save_drawing(drawing, directory, *, seed=61453):
     from .task_store import atomic_json
     atomic_json(path.with_suffix(".drawing.json"), {"schema_version": "molecular-drawing-1",
         "drawing": deepcopy(drawing), "identity": info, "seed": seed,
-        "spin_multiplicity": None, "anchor_mapping": "drawing_order_before_added_hydrogens"})
+        "spin_multiplicity": info["spin_multiplicity"], "anchor_mapping": "drawing_order_before_added_hydrogens"})
     return {**info, "path": str(path)}
