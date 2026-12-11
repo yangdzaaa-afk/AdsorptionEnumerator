@@ -99,7 +99,7 @@ def test_strict_reduction_and_interrupted_generation_are_not_actual_direction_vi
     audit.record("generation_started", pool[1])
     result = audit.summary(run_status="fit_budget_exhausted")
     assert result["sampled_direction_count"] == 0 and result["strict_reduced_seed_count"] == 1
-    assert [r["outcome"] for r in result["directions"]] == ["fit_budget_exhausted", "fit_budget_exhausted"]
+    assert [r["execution_status"] for r in result["directions"]] == ["fit_budget_exhausted", "fit_budget_exhausted"]
     assert result["directions"][0]["counts"]["strict_reduced"] == 1
 
 
@@ -110,7 +110,7 @@ def test_partial_seed_proof_never_completes_an_unexhausted_direction(stop):
     audit.record("generation_started", sites()[0])
     audit.record("strict_reduced", sites()[0], proof={"representative_direction": ["s1", 0]})
     row = audit.summary(run_status=stop)["directions"][0]
-    assert row["outcome"] == (stop if stop != "completed" else "generation_incomplete")
+    assert row["execution_status"] == (stop if stop != "completed" else "partially_executed")
     assert row["counts"]["strict_reduced"] == 1 and not row["counts"]["generation_exhausted"]
 
 
@@ -121,7 +121,21 @@ def test_an_exhausted_sibling_does_not_hide_an_interrupted_generator():
         audit.record("generation_started", sites()[0])
     audit.record("generation_exhausted", sites()[0])
     audit.record("strict_reduced", sites()[0])
-    assert audit.summary(run_status="fit_budget_exhausted")["directions"][0]["outcome"] == "fit_budget_exhausted"
+    assert audit.summary(run_status="fit_budget_exhausted")["directions"][0]["execution_status"] == "fit_budget_exhausted"
+
+
+@pytest.mark.parametrize("stop", ["cancelled", "fit_budget_exhausted", "completed"])
+def test_preserved_geometry_does_not_hide_later_incomplete_execution(stop):
+    audit = DirectionVisits(sites())
+    audit.plan([{"physical_directions": (("s0", 0),)}])
+    audit.record("generation_started", sites()[0])
+    audit.record("sampled", sites()[0])
+    audit.record("strict_reduced", sites()[0])
+    audit.screen(sites()[0], {"reason": None, "metrics": {"contact_status": "contact_preserved"}})
+    row = audit.summary(run_status=stop, raw_budget_reached=True)["directions"][0]
+    assert row["geometry_outcome"] == "target_preserved_found"
+    assert row["execution_status"] == (stop if stop != "completed" else "raw_budget_exhausted")
+    assert row["strict_reduced_count"] == 1
 
 
 def test_all_contact_states_partition_valid_geometry_and_preserve_unknowns():
@@ -184,7 +198,7 @@ def test_audit_checked_without_mode_differs_from_unvisited(applicable, empty, ex
         metadata, Molecule(["O"], [[0, 0, 0]]), slab, site_limit=1, options=options)
     assert [row["geometry_outcome"] for row in result["sites"]] == [expected, "not_visited"]
     assert result["sites"][0]["checked"] and not result["sites"][1]["checked"]
-    assert all(d["outcome"] == "not_visited" for d in result["sites"][1]["direction_audit"]["directions"])
+    assert all(d["geometry_outcome"] == "not_visited" for d in result["sites"][1]["direction_audit"]["directions"])
     from adsorption_support.contact_quality import LABELS
     for row in result["sites"]:
         partition = row["direction_audit"]["directions"]
