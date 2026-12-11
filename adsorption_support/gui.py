@@ -3036,8 +3036,9 @@ class AdsorptionApp:
         self.progress_text.set("正在读取已有构型…" if curation else "正在准备分子与吸附位点…")
         self.progress_bar.configure(mode="indeterminate")
         self.progress_bar.start(12)
-        for variable in self.stats_text.values():
-            variable.set("0")
+        if not has_previous_results:
+            for variable in self.stats_text.values():
+                variable.set("0")
         self.log_text.configure(state="normal")
         self.log_text.delete("1.0", "end")
         self.log_text.configure(state="disabled")
@@ -3239,9 +3240,11 @@ class AdsorptionApp:
     def _update_progress(self, done, total, stats):
         if stats.get("identity"):
             self._update_identity(stats["identity"])
-        for key, _label in STAT_LABELS:
-            if key in stats:
-                self.stats_text[key].set(f"{int(stats[key]):,}")
+        # The counters describe the catalog still open in the results workspace.
+        if not self.running or not self.result:
+            for key, _label in STAT_LABELS:
+                if key in stats or not self.running:
+                    self.stats_text[key].set(f"{int(stats.get(key, 0)):,}")
         stage = stats.get("stage")
         prefix = f"{stage} · " if stage else ""
         if total and total > 0:
@@ -3455,14 +3458,15 @@ class AdsorptionApp:
         self._set_running(False)
         self._append_log(detail)
         self._show_recovery_actions({}, "" if cancelled else message, field=field)
+        retained = " · 正在查看已有结果" if self.result else ""
         if cancelled:
             self.status.set("任务已取消。")
-            self.progress_text.set("已取消")
+            self.progress_text.set(f"已取消{retained}")
             if not self.result:
                 self.result_text.set("任务已停止；详细记录见运行日志。")
         else:
             self.status.set(f"生成失败：{message}")
-            self.progress_text.set("生成失败")
+            self.progress_text.set(f"生成失败{retained}")
             if not self.result:
                 self.result_text.set("请修正设置后重新生成。")
         if self._closing:
@@ -3490,9 +3494,8 @@ class AdsorptionApp:
         elif self._custom_columns:
             displayed = tuple(name for name in self._custom_columns if name in columns)
         else:
-            compact = ("checked", "candidate", "mode", "surface", "distance", "flags")
-            displayed = tuple(name for name in order if name in compact)
-            displayed += tuple(name for name in compact if name not in displayed)
+            compact = ("mode", "surface", "distance", "flags")
+            displayed = ("checked", "candidate", *(name for name in order if name in compact))
         self.tree.configure(displaycolumns=displayed)
 
     def _valid_column_order(self, order):
@@ -4034,15 +4037,19 @@ class AdsorptionApp:
         previews = tuple(self._reference_previews)
         if source not in previews:
             return
+        display = state.get("display", {})
+        camera = state.get("cameras", {}).get(state.get("camera_key"))
         self._reference_camera_sync = True
         try:
             for preview in previews:
                 if preview is source:
                     continue
                 try:
-                    preview.restore_state(state)
-                    camera = state.get("cameras", {}).get(state.get("camera_key"))
-                    if camera and hasattr(preview, "set_camera"):
+                    peer = preview.get_state()
+                    if display != peer.get("display", {}):
+                        preview.restore_state({"display": display})
+                    peer_camera = peer.get("cameras", {}).get(peer.get("camera_key"))
+                    if camera and camera != peer_camera:
                         preview.set_camera(camera, notify=False)
                 except (AttributeError, RuntimeError, tk.TclError):
                     continue
@@ -4082,6 +4089,8 @@ class AdsorptionApp:
                 if self._reference_previews else None)
             preview.grid(row=1, column=0, sticky="nsew", padx=(0, 4))
             self.embedded_preview.grid(in_=host, row=1, column=1, sticky="nsew", pady=0)
+            # grid(in_=...) changes the geometry container, not the viewport's Tk parent.
+            self.embedded_preview.lift(host)
             self._reference_window = host
             self._reference_previews = [preview, self.embedded_preview]
             self.compare_button.configure(text="关闭对照")

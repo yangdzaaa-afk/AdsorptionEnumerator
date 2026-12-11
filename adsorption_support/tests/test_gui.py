@@ -521,6 +521,30 @@ def test_minimum_window_keeps_form_and_result_controls_within_width(tk_root, set
     tk_root.withdraw()
 
 
+@pytest.mark.parametrize("scale", [1.0, 1.5])
+def test_common_generation_controls_fit_when_resized(tk_root, settings, scale):
+    tk_root.tk.call("tk", "scaling", scale)
+    app = gui.create_app(tk_root, lambda **_kwargs: {}, settings)
+    output = app._entries["output"]
+    browse, = [widget for widget in output.master.winfo_children() if isinstance(widget, gui.ttk.Button)]
+    goals = [widget for widget in app._editable if isinstance(widget, gui.ttk.Radiobutton)
+             and str(widget.cget("variable")) == str(app.values["research_goal"])]
+    assert len(goals) == 2
+    canvas = app._form_canvases[str(app.enumeration_tab)]
+    controls = [*goals, browse, *(app._entries[key] for key in
+                ("binding_kinds", "max_candidates", "conformer_policy", "model_mode", "model_enabled"))]
+    tk_root.deiconify()
+    app.notebook.select(app.enumeration_tab)
+    for size in ("1240x840", "820x690", "1240x840"):
+        tk_root.geometry(f"{size}+30+30")
+        tk_root.update()
+        for widget in controls:
+            assert widget.winfo_viewable()
+            assert widget.winfo_rootx() + widget.winfo_width() <= canvas.winfo_rootx() + canvas.winfo_width()
+        for widget in (*goals, browse):
+            assert widget.winfo_width() >= widget.winfo_reqwidth(), widget.cget("text")
+
+
 @pytest.mark.parametrize("scale", [1.0, 1.25, 1.5])
 @pytest.mark.parametrize("size", ["820x690", "1040x820"])
 def test_result_layout_keeps_usable_table_and_preview_with_optional_panels(tk_root, settings, tmp_path, scale, size):
@@ -550,6 +574,11 @@ def test_result_layout_keeps_usable_table_and_preview_with_optional_panels(tk_ro
     assert_inside(app.detail_text, app.table_frame)
     assert_inside(app.export_selected_button, tk_root)
     original_selection = app.tree.selection()
+    assert tuple(app.tree.cget("displaycolumns"))[:2] == ("checked", "candidate")
+    x, y, width, height = app.tree.bbox(original_selection[0], "checked")
+    assert x + width <= app.tree.winfo_width()
+    app.tree.event_generate("<Button-1>", x=x + width // 2, y=y + height // 2)
+    assert len(app._checked_files) == 1
 
     app.show_stats.set(True)
     app._toggle_result_stats()

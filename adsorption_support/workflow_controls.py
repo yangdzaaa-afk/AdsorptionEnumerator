@@ -128,11 +128,29 @@ def build(app, common, frame):
 
     goals = ttk.Frame(common)
     goals.grid(row=0, column=0, columnspan=2, sticky="ew", pady=(3, 6))
-    ttk.Label(goals, text="科研用途", font=("TkDefaultFont", 11, "bold")).pack(anchor="w")
+    ttk.Label(goals, text="科研用途", font=("TkDefaultFont", 11, "bold")).grid(row=0, column=0, columnspan=2, sticky="w")
+    goal_buttons = []
     for key, text in RESEARCH_GOALS.items():
         widget = ttk.Radiobutton(goals, text=text, value=key, variable=app.values["research_goal"])
-        widget.pack(side="left", padx=(0, 8), pady=2)
+        widget.grid(row=len(goal_buttons) + 1, column=0, sticky="w", pady=2)
+        goal_buttons.append(widget)
         app._editable.append(widget)
+
+    stacked = True
+
+    def arrange_goals(event):
+        nonlocal stacked
+        gap = 8
+        row_width = sum(button.winfo_reqwidth() for button in goal_buttons) + gap * (len(goal_buttons) - 1)
+        narrow = event.width < row_width
+        if narrow == stacked:
+            return
+        stacked = narrow
+        for index, button in enumerate(goal_buttons):
+            row, column = (index + 1, 0) if stacked else (1, index)
+            button.grid_configure(row=row, column=column, padx=(gap if column else 0, 0))
+
+    goals.bind("<Configure>", arrange_goals)
     app.model_mode_text = tk.StringVar(app.root)
     ttk.Label(common, text="模型计算方式").grid(row=6, column=0, sticky="w")
     mode_button = ttk.Menubutton(common, textvariable=app.model_mode_text)

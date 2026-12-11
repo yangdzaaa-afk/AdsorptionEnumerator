@@ -146,6 +146,9 @@ def run(evidence, work, *, record=False):
         movie = WindowRecording(grab) if record else None
 
         def capture(name):
+            # A Tk layout can be complete while the window server is still presenting its previous frame.
+            deadline = perf_counter() + 0.15
+            wait_for(root, lambda: perf_counter() >= deadline)
             for _ in range(12):
                 root.update()
                 shot = grab()
@@ -253,21 +256,54 @@ def run(evidence, work, *, record=False):
             measure("edit_common_budget", change_budget, lambda: "总起点预算 64" in app.effective_settings_short.get())
             assert app.collect_config()["options"]["max_candidates"] == 64
             capture("05-generation")
+            width, height = window_sizes["initial"]
+            compact_size = f"{min(820, width)}x{min(690, height)}"
+            root.geometry(compact_size)
+            capture("05a-generation-compact")
+            root.geometry(f"{width}x{height}")
+            wait_for(root, lambda: (root.winfo_width(), root.winfo_height()) == (width, height))
             measure("generate_and_show_first_structure", app.start_button.invoke,
                     lambda: not app.running and app.result and app.embedded_preview._image is not None)
             assert len(app._result_rows) >= 2
-            app.toggle_checked()
+            x, y, cell_width, cell_height = app.tree.bbox(app.tree.selection()[0], "checked")
+            app.tree.event_generate("<Button-1>", x=x + cell_width // 2, y=y + cell_height // 2)
+            assert len(app._checked_files) == 1
             app.toggle_favorite()
             app.pin_reference()
             app._browser_key("Down")
-            app.show_reference()
-            wait_for(root, lambda: app._reference_previews[0]._image is not None)
+            assert app._reference_index != app._current_index
+            comparison_files = [app._result_rows[index]["file"] for index in (app._reference_index, app._current_index)]
+
+            def comparison_ready():
+                return len(app._reference_previews) == 2 and all(
+                    view._path and Path(view._path).name == filename and view._image is not None
+                    and not view._message_visible and not view._request_pending
+                    for view, filename in zip(app._reference_previews, comparison_files)
+                )
+
+            def camera_view(view):
+                state = view.get_state()
+                camera = state["cameras"][state["camera_key"]]
+                return camera["position"], camera["focal_point"], camera["parallel_scale"]
+
+            measure("compare_two_candidates", app.compare_button.invoke, comparison_ready)
+            reference_view, current_view = app._reference_previews
+            for view in (reference_view, current_view):
+                canvas = view.canvas
+                x = canvas.winfo_rootx() + canvas.winfo_width() // 2
+                y = canvas.winfo_rooty() + canvas.winfo_height() // 2
+                assert root.winfo_containing(x, y) is canvas, "A comparison viewport is covered"
+
+            start_view = camera_view(current_view)
+            assert camera_view(reference_view) == start_view
             capture("06-comparison")
+            measure("share_comparison_zoom", lambda: current_view.canvas.event_generate("<MouseWheel>", delta=120),
+                    lambda: comparison_ready() and camera_view(current_view) != start_view
+                    and camera_view(reference_view) == camera_view(current_view))
             app.theme.set("dark")
             app._refresh_theme()
             app.toggle_reference()
-            width, height = window_sizes["initial"]
-            root.geometry(f"{min(820, width)}x{min(690, height)}")
+            root.geometry(compact_size)
             viewport = app.embedded_preview
             wait_for(root, lambda: viewport.canvas.winfo_width() >= 280 and viewport._image is not None
                      and viewport._image.width() <= viewport.canvas.winfo_width()
@@ -301,6 +337,7 @@ def run(evidence, work, *, record=False):
 
             output = app.values["output"]
             previous_output = output.get()
+            previous_counts = {key: variable.get() for key, variable in app.stats_text.items()}
             with tempfile.TemporaryDirectory(prefix="blocked-output-", dir=work) as blocked:
                 barrier = Path(blocked) / "file"
                 barrier.write_text("This file occupies the destination's parent directory.", encoding="utf-8")
@@ -308,6 +345,8 @@ def run(evidence, work, *, record=False):
                 measure("output_error_and_recovery", app.start_button.invoke,
                         lambda: not app.running and app.status.get().startswith("生成失败"))
                 assert app.result["output"] == result and len(app._checked_files) == 1
+                assert {key: variable.get() for key, variable in app.stats_text.items()} == previous_counts
+                assert "已有结果" in app.progress_text.get()
                 assert app.recovery_button.cget("text") == "更改输出目录", app.recovery_text.get()
                 capture("09-recovery")
                 app.recovery_button.invoke()

@@ -545,7 +545,7 @@ class EmbeddedPreview(ttk.Frame):
     def _resize(self, _event=None):
         if self._resize_job is not None:
             self.after_cancel(self._resize_job)
-        wraplength = max(220, self.winfo_width())
+        wraplength = max(80, self.winfo_width() - 8)
         if wraplength != self._info_wraplength:
             self.info.configure(wraplength=wraplength)
             self._info_wraplength = wraplength
