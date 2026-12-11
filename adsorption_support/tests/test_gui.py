@@ -763,6 +763,21 @@ def test_cancel_keeps_partial_results_visible(tk_root, settings, tmp_path):
     assert app.result["files"] == result["files"]
 
 
+def test_backend_failure_before_a_round_is_written_exposes_retry(tk_root, settings, tmp_path, monkeypatch):
+    result = _result(tmp_path)
+    result["backend"] = {"status": "failed", "error": "本地模型加载失败"}
+    retry = Mock()
+    monkeypatch.setattr(gui.AdsorptionApp, "retry_backend", retry)
+    app = gui.create_app(tk_root, lambda **_kwargs: result, settings)
+    app.start()
+    _drain_until_finished(tk_root, app)
+    assert app.result["files"] == result["files"] and len(app.tree.get_children()) == 1
+    assert "本地模型加载失败" in app.recovery_text.get()
+    assert app.catalog_bar.winfo_manager() == "grid"
+    app.retry_backend_button.invoke()
+    retry.assert_called_once_with()
+
+
 def test_result_table_keeps_same_site_orientation_differences_visible(tk_root, settings):
     app = gui.create_app(tk_root, lambda **_kwargs: {}, settings)
     common = {"site_type": "bridge", "site_index": "8", "anchor_index": "2", "anchor_element": "O", "height": "1.8", "min_surface_distance": "1.802345"}
@@ -1183,6 +1198,7 @@ def test_closing_gui_waits_for_cancelled_generation_and_owned_viewer(tk_root, se
         destroy.assert_called_once()
         assert app._destroyed
         assert app._native_process is None
+        assert app.task_store.load()["desktop"]["result"] == result["output"]
 
 
 def _curation_source(tmp_path):

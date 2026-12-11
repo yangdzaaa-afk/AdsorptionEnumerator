@@ -797,7 +797,10 @@ class AdsorptionApp:
         editor = self._molecule_editor
         panel = self._site_panel
         queue_panel = getattr(self, "_queue_panel", None)
-        queue_inputs = queue_panel._source() if queue_panel is not None and not queue_panel._closed else None
+        has_queue = queue_panel is not None and not queue_panel._closed
+        queue_inputs = queue_panel._source() if has_queue else None
+        queue_selection = queue_panel.tree.selection() if has_queue else ()
+        queue_result = (queue_panel.result or {}) if has_queue else {}
         return {"theme": self.theme.get(), "workspace": self.notebook.index(self.notebook.select()),
                 "result": self.result.get("output") if self.result else None,
                 "panels": [{"widths": panes.widths, "left": str(panes.left) in panes.panes(),
@@ -807,6 +810,8 @@ class AdsorptionApp:
                 "drawing": editor.drawing, "drawing_source": editor.import_text.get(),
                 "molecule_3d": self.molecule_view_visible,
                 "queue_inputs": queue_inputs,
+                "queue_record": queue_result.get("queue_record"),
+                "queue_selection": queue_selection[0] if queue_selection else None,
                 "queue_visible": bool(queue_inputs and self._queue_host.winfo_manager()),
                 "surface_camera": self.input_preview.get_state(), "molecule_camera": self.molecule_preview.get_state(),
                 "site_filter": panel.filter.get(), "site_view": panel.view_mode.get(),
@@ -856,6 +861,9 @@ class AdsorptionApp:
                 widget.delete("1.0", "end")
                 widget.insert("1.0", value)
             panel.prepare()
+            record = saved.get("queue_record")
+            if isinstance(record, str) and record:
+                panel.restore_record(record, saved.get("queue_selection"))
             if not saved.get("queue_visible"):
                 self._show_generation_settings()
             if type(page) is int and 0 <= page < len(tabs):
@@ -3358,9 +3366,12 @@ class AdsorptionApp:
         self._show_recovery_actions(stats)
         if active:
             self.status.set(f"推荐 {active.get('recommended_count', 0)} 个；候选库 {stats.get('accepted', 0):,} 个。" + screening_summary(result, rows)[1])
-            if active.get("status") in {"failed", "completed_with_errors", "completed_with_model_skips"}:
-                reason = active.get("error") or "模型有未完成项，详细原因见运行日志。"
-                self._show_recovery_actions({}, f"几何候选已保留。{reason}", field="model_enabled")
+        backend = active or result.get("backend", {})
+        if backend.get("status") in {"failed", "completed_with_errors", "completed_with_model_skips"}:
+            reason = backend.get("error") or "模型有未完成项，详细原因见运行日志。"
+            self.status.set("模型后处理未完成，已有几何候选可浏览和导出。")
+            self._show_recovery_actions({}, f"几何候选已保留。{reason}", field="model_enabled")
+            self.catalog_bar.grid()
         if self._closing:
             self._maybe_finish_close()
 
@@ -4107,18 +4118,15 @@ class AdsorptionApp:
             self.status.set("正在取消；等待当前步骤结束并保存记录…")
 
     def close(self):
-        if self._destroyed:
+        if self._closing or self._destroyed:
             return
         self._closing = True
         summary_cancel = getattr(self, "_summary_cancel", None)
         if summary_cancel is not None:
             summary_cancel.set()
-        try:
-            self.task_store.save_defaults(self._settings_snapshot(), desktop=self._desktop_snapshot())
-        except (OSError, ValueError, TypeError) as error:
-            self._append_log(f"默认设置未保存：{error}")
-        self._save_browser_state()
+        self._closing_desktop = self._desktop_snapshot()
         self._cancel_browser_save()
+        self._save_browser_state()
         if self._preview_after_id is not None:
             self.root.after_cancel(self._preview_after_id)
             self._preview_after_id = None
@@ -4180,6 +4188,20 @@ class AdsorptionApp:
             except tk.TclError:
                 pass
             self._queue_close_wait_id = None
+        desktop = getattr(self, "_closing_desktop", None)
+        if desktop is not None:
+            output = self.result.get("output") if self.result else None
+            if output != desktop["result"]:
+                desktop["result"] = output
+                self._cancel_browser_save()
+                self._save_browser_state()
+            queue_result = getattr(getattr(self, "_queue_panel", None), "result", None)
+            if queue_result:
+                desktop["queue_record"] = queue_result.get("queue_record")
+            try:
+                self.task_store.save_defaults(self._settings_snapshot(), desktop=desktop)
+            except (OSError, ValueError, TypeError) as error:
+                self._append_log(f"默认设置未保存：{error}")
         self._destroyed = True
         self._cancel_native_poll()
         try:

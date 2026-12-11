@@ -4,11 +4,32 @@ from __future__ import annotations
 
 from copy import deepcopy
 from datetime import datetime, timezone
+import json
 from pathlib import Path
 import threading
 import uuid
 
 from .task_store import atomic_json, default_task_name, file_label, reuse_settings
+
+
+QUEUE_VERSION = "adsorption-queue-1"
+
+
+def load_queue_record(path):
+    """Read the completed queue state saved by the current task format."""
+    path = Path(path).expanduser().resolve(strict=True)
+    record = json.loads(path.read_text(encoding="utf-8"))
+    if (not isinstance(record, dict) or record.get("schema_version") != QUEUE_VERSION
+            or record.get("status") not in ("completed", "completed_with_errors", "cancelled")
+            or not isinstance(record.get("items"), list) or not record["items"]):
+        raise ValueError("队列记录缺少当前格式的完成状态。")
+    for index, item in enumerate(record["items"], start=1):
+        if (not isinstance(item, dict) or type(item.get("index")) is not int or item["index"] != index
+                or not isinstance(item.get("settings"), dict)
+                or not all(isinstance(item.get(field), str) for field in ("name", "input", "poscar", "status"))
+                or not all(item.get(field) is None or isinstance(item[field], str) for field in ("output", "error"))):
+            raise ValueError(f"队列记录的第 {index} 项无效。")
+    return {**record, "queue_record": str(path)}
 
 
 def run_queue(inputs, settings, generate_callback, *, cancel_event=None, on_update=None, output=None):
@@ -28,7 +49,7 @@ def run_queue(inputs, settings, generate_callback, *, cancel_event=None, on_upda
     stamp = datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S_%f")
     directory = root / f"queue_{stamp}_{uuid.uuid4().hex[:8]}"
     directory.mkdir(parents=True, exist_ok=False)
-    record = {"schema_version": "adsorption-queue-1", "status": "running", "output": str(directory),
+    record = {"schema_version": QUEUE_VERSION, "status": "running", "output": str(directory),
               "created_utc": datetime.now(timezone.utc).isoformat(), "items": []}
     for index, item in enumerate(items, start=1):
         entry = {"adsorbate": item} if isinstance(item, str) else dict(item)

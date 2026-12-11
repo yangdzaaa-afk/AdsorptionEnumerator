@@ -8,6 +8,7 @@ import importlib.util
 import json
 from pathlib import Path
 import shutil
+import threading
 import time
 
 import numpy as np
@@ -155,6 +156,87 @@ def test_offline_generate_pick_five_export_move_and_reopen(tmp_path, monkeypatch
             assert not errors
         finally:
             if app is not None and not app._destroyed:
+                app.close()
+                wait_for(root, lambda: app._destroyed)
+            app = None
+            root = None
+
+
+def test_close_stops_real_queue_and_restores_completed_and_waiting_items(tmp_path):
+    script = Path(__file__).resolve().parents[2] / "adsorption-C.py"
+    spec = importlib.util.spec_from_file_location("adsorption_queue_restore", script)
+    program = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(program)
+    surface = script.parent / "adsorption_support/examples/POSCAR_Cu111"
+    defaults = dict(gui.DEFAULTS, poscar=str(surface), adsorbate="name:CO2", output=str(tmp_path / "runs"),
+                    conformers=1, budget_per_stratum=3, off_symmetry=0, max_candidates=25,
+                    max_denticity=1, distance_scales=(1.,), make_plot=False)
+    second_has_candidate = threading.Event()
+    errors, seen = [], []
+
+    def generate(**request):
+        seen.append(request["adsorbate"])
+        if request["adsorbate"] == "name:O2":
+            def progress(done, total, stats):
+                if total is not None and 0 < done < total and stats.get("accepted") and not second_has_candidate.is_set():
+                    second_has_candidate.set()
+                    assert request["cancel_event"].wait(10), "Close did not stop the running queue item"
+
+            request["progress"] = progress
+        return program.generate(**request)
+
+    with MainThreadGC() as guard:
+        try:
+            root = gui.tk.Tk()
+        except gui.tk.TclError as error:
+            pytest.skip(f"Tk display unavailable: {error}")
+        root.withdraw()
+        guard.attach(root)
+        root.report_callback_exception = lambda _kind, error, _tb: errors.append(str(error))
+        app = gui.create_app(root, generate, defaults)
+        try:
+            panel = app.open_queue()
+            panel.molecules.insert("end", "\nname:O2\nname:N2")
+            assert panel.prepare()
+            panel.start()
+            wait_for(root, lambda: second_has_candidate.is_set() and panel.items.get("1", {}).get("status") == "completed")
+            panel.tree.selection_set("1")
+            app.close()
+            wait_for(root, lambda: app._destroyed)
+            assert panel.result["status"] == "cancelled"
+            record_path = panel.result["queue_record"]
+            assert app.task_store.load()["desktop"]["queue_record"] == record_path
+            assert seen == ["name:CO2", "name:O2"]
+        finally:
+            if not app._destroyed:
+                app.close()
+                wait_for(root, lambda: app._destroyed)
+        app = None
+
+        root = gui.tk.Tk()
+        root.withdraw()
+        guard.attach(root)
+        root.report_callback_exception = lambda _kind, error, _tb: errors.append(str(error))
+        app = gui.create_app(root, generate)
+        try:
+            wait_for(root, lambda: getattr(app, "_queue_panel", None) is not None)
+            restored = app.open_queue()
+            assert [restored.items[str(i)]["status"] for i in range(1, 4)] == ["completed", "cancelled", "not_started"]
+            assert restored.tree.selection() == ("1",)
+            assert restored.result["queue_record"] == record_path
+            restored.open_selected()
+            wait_for(root, lambda: not app._selection_busy)
+            assert app.result["output"] == restored.items["1"]["output"]
+            assert app.result["files"] and not app.result["missing_files"]
+            assert app.open_queue() is restored
+            restored.tree.selection_set("2")
+            restored.open_selected()
+            wait_for(root, lambda: not app._selection_busy)
+            assert app.result["output"] == restored.items["2"]["output"] and app.result["stats"]["status"] == "cancelled"
+            assert app.result["files"] and not app.result["missing_files"]
+            assert seen == ["name:CO2", "name:O2"] and not errors, errors
+        finally:
+            if not app._destroyed:
                 app.close()
                 wait_for(root, lambda: app._destroyed)
             app = None

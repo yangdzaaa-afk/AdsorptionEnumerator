@@ -10,12 +10,13 @@ import tkinter as tk
 from tkinter import filedialog, ttk
 
 from .task_store import TaskStore, default_task_name, file_label, reuse_settings
-from .tasks import run_queue
+from .tasks import load_queue_record, run_queue
 
 
 STATUS_LABELS = {"pending": "待运行", "running": "运行中", "completed": "已完成",
                  "cancelled": "已停止并保留", "not_started": "未开始", "failed": "失败",
-                 "no_valid_candidates": "零有效构型", "completed_with_errors": "完成，部分失败"}
+                 "no_valid_candidates": "零有效构型", "completed_with_errors": "完成，部分失败",
+                 "backend_incomplete": "几何可用 · 后处理未完成"}
 
 
 def make_pairs(molecules, surfaces, settings):
@@ -156,6 +157,7 @@ class QueuePanel(ttk.Frame):
             self.status.set(str(error))
             return False
         self._prepared_source = self._source()
+        self.result = None
         self.items = {}
         self.tree.delete(*self.tree.get_children())
         root = Path(self.settings.get("output") or "adsorption_output").expanduser()
@@ -166,6 +168,19 @@ class QueuePanel(ttk.Frame):
         self.status.set(f"共 {len(self.pairs)} 个表面－分子配对；核对清单后点击运行。输出父目录：{root}")
         self._selected()
         return True
+
+    def restore_record(self, path, selection):
+        try:
+            self.result = load_queue_record(path)
+        except (OSError, ValueError) as error:
+            self.status.set(f"队列记录未能恢复。{error}")
+            return
+        self._update(self.result)
+        if isinstance(selection, str) and self.tree.exists(selection):
+            self.tree.selection_set(selection)
+            self.tree.see(selection)
+        self._selected()
+        self.status.set(f"已恢复队列 · {STATUS_LABELS[self.result['status']]}")
 
     def start(self):
         if self._running:
