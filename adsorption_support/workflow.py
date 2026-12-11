@@ -5,7 +5,7 @@ import importlib.util
 import os
 from pathlib import Path
 
-from .backend_config import BackendOptions, load_backend_config
+from .backend_config import BackendOptions, load_backend_config, skips_soap_and_models
 from .geometry import resolve_search_strategy
 
 
@@ -67,6 +67,9 @@ def workflow_text(config):
                 steps.append("核验来源后全部输出，跳过模型和 SOAP")
                 return " → ".join(steps)
             if settings.postprocess:
+                if settings.screening_strategy == "geometry":
+                    steps.append(f"按实际几何类别选样，VASP 单点标注上限 {settings.selection_budget}")
+                    return " → ".join(steps)
                 steps.append("适用模型单点评价，保持原始坐标" if settings.models else "几何多样性选样（ML 未启用）")
                 steps.append(f"覆盖几何与可用能量/受力区域，VASP 单点标注上限 {settings.selection_budget}")
                 steps.append("预测失败保留几何探索，不用低能窗口或弛豫收敛筛除")
@@ -114,9 +117,12 @@ def screening_plan_text(config):
             return "科研用途：训练数据准备；自动推荐已关闭，保留原始几何候选供人工选样。"
         if options.training_output == "all":
             return "科研用途：训练构型准备；核验来源后输出全部有效构型，跳过模型和 SOAP，不受推荐数量上限限制。"
+        from .backend_config import TRAINING_OUTPUTS, SCREENING_STRATEGIES
+        if options.screening_strategy == "geometry":
+            return (f"训练数据准备 · {TRAINING_OUTPUTS[options.training_output]}。保持原始坐标，按实际几何类别选样，"
+                    f"最多推荐 {options.selection_budget} 个构型供 VASP 单点标注。")
         prediction = ("适用模型做单点能量和力评价，预测失败不自动排除有效几何。" if options.models else
                       "ML 未启用，仅按几何多样性选样，不计算模型能量或力。")
-        from .backend_config import TRAINING_OUTPUTS, SCREENING_STRATEGIES
         return (f"科研用途：势函数训练数据准备；输出 {TRAINING_OUTPUTS[options.training_output]}；"
                 f"评价策略 {SCREENING_STRATEGIES[options.screening_strategy]}；单点尝试上限 {options.model_evaluation_budget}；" + prediction +
                 f"保持原始坐标，不做模型预优化；覆盖几何与可用预测区域，最多推荐 {options.selection_budget} 个供 VASP 单点能量/力标注。"
@@ -162,7 +168,7 @@ def validate_runtime(config):
     options = BackendOptions.from_dict(backend)
     options.validate_sampling(config.get("options", {}))
     missing = []
-    needs_soap = options.screening_strategy != "geometry" and not (options.research_goal == "training_data" and options.training_output == "all")
+    needs_soap = not skips_soap_and_models(options.research_goal, options.screening_strategy, options.training_output)
     if options.postprocess and needs_soap and importlib.util.find_spec("dscribe") is None:
         missing.append("SOAP 需要 DScribe：安装 requirements-backend.txt")
     if "catkit" in options.site_backends and not options.catkit_python:

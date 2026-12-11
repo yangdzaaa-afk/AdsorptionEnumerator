@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from dataclasses import asdict
 
+from .backend_config import SCREENING_STRATEGIES, TRAINING_OUTPUTS, skips_soap_and_models
 from .geometry import SamplingOptions, CONFORMER_POLICIES
 from .contact_distances import POLICIES
 from .workflow import PRESET_VERSION
@@ -18,10 +19,18 @@ def recommended_values(current):
     return result
 
 
+def screening_flags(values):
+    strategy = values.get("screening_strategy")
+    output = values.get("training_output")
+    strategy = next((key for key, label in SCREENING_STRATEGIES.items() if label == strategy), strategy)
+    output = next((key for key, label in TRAINING_OUTPUTS.items() if label == output), output)
+    skip = skips_soap_and_models(values.get("research_goal"), strategy, output)
+    soap = bool(values.get("backend_enabled") and values.get("soap_enabled")) and not skip
+    return soap, soap and bool(values.get("model_enabled"))
+
+
 def effective_text(values, origin, *, compact=False):
-    backend = bool(values.get("backend_enabled"))
-    model = backend and bool(values.get("model_enabled"))
-    soap = backend and bool(values.get("soap_enabled"))
+    soap, model = screening_flags(values)
     distance = POLICIES.get(
         values.get("distance_policy"), values.get("distance_policy", "未指定"))
     conformer = CONFORMER_POLICIES.get(

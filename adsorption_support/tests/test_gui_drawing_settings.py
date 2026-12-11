@@ -42,11 +42,11 @@ def test_effective_summary_does_not_claim_ml_when_backend_is_off():
     assert "恢复上次保存配置" in text and "自动识别" in text
 
 
-def test_compact_summary_shows_the_budget_and_model_when_soap_is_off():
+def test_compact_summary_shows_the_budget_when_postprocessing_is_off():
     text = effective_text({"backend_enabled": True, "model_enabled": True, "soap_enabled": False,
                            "max_candidates": "64"}, "当前配置", compact=True)
     assert "总起点预算 64" in text
-    assert "SOAP 关 · ML 开" in text
+    assert "SOAP 关 · ML 关" in text
 
 
 def test_advanced_parameters_round_trip_and_validate():

@@ -24,6 +24,8 @@ python tools/benchmark_desktop_catalog.py <结果目录> evidence/desktop
 
 Windows 验收可在真实交互桌面执行同样的命令。仓库的 `Windows desktop evidence` 手动工作流也可采集 Windows 运行器证据。真人首用验收请让首次操作的课题组成员从空白工作台导入示例基底、选择三个位置、完成带电中间体身份核验，再比较并导出构型。分别记录操作次数、返回或求助次数、首次可见反馈和完成耗时。
 
+「本次生成摘要」随评价策略和训练输出更新。纯几何评价和训练「全部有效构型」会跳过 SOAP 和 ML，仍可查看已选模型的权重、适用体系及本地依赖。切回使用模型的流程即可沿用该选择。
+
 ## 云端检查点
 
 从 `codex/desktop-workbench` 取得本次源码。在 Windows 桌面工作流中选择对应提交，下载 `windows-workbench-evidence`。验收包包含原生窗口截图、连续录屏、逐步计时和 Qt 原型记录。复跑时使用仓库内置的 Cu(111) 示例，模拟「导入基底 → 三次点选 → 核对带电吸附物 → 调整预算 → 生成 → 同视角比较 → 勾选并导出」。[Windows 桌面工作流](https://github.com/yangdzaaa-afk/AdsorptionEnumerator/actions/workflows/windows-desktop-evidence.yml?query=branch%3Acodex%2Fdesktop-workbench)
@@ -94,6 +96,8 @@ Windows 验收可在真实交互桌面执行同样的命令。仓库的 `Windows
 在结果页点按三维区上方的「同视角对照」可固定当前构型。选中另一构型后再点按，即可并排对照。空间不足时暂时收起右侧属性栏，表格和导出按钮继续可用。从「工作台」菜单可随时展开属性栏。点按「放大对照」后可用 Esc 返回带表格的对照布局。
 
 macOS Retina 上再次用 Cu(111)–CO₂ 在 820 × 690 窗口回放，相对 `d40e156`，参考和当前画布分别由 143 × 236、139 × 236 增至 226 × 236、222 × 236。回放核对了同步视角、放大后返回、对照时更换当前构型，并成功导出原先勾选的 POSCAR。
+
+Windows 托管桌面对应 `fcbf11f` 的验收包也通过了同一流程。820 × 690 窗口下两个对照画布为 226 × 247 和 222 × 247，结果表、对照按钮和导出按钮均保持可用，回调错误为 0。[Windows 验收包](https://github.com/yangdzaaa-afk/AdsorptionEnumerator/actions/runs/48889182939/artifacts/16576046360)
 
 在生成页点按「核对位点与预算」，右栏显示后台预检的位点库大小、实际搜索范围和内部构象数。修改设置后可在原处重新核对。小规模试跑保留完整设置，并可从生成页恢复。结果页的「选择与排列结果列」在中央区域打开。再次打开同一面板会保留尚未应用的选择，应用后可在完整列与自选列之间切换。
 

@@ -113,8 +113,9 @@ def recommendation_plan(candidates, features, limit, exploration_fraction, **kwa
 
 def screen_single_points(run, settings, *, cancel_event=None, log=None, calculator_factory=None, reuse_scores=None,
                          publish_active=True, evaluation_budget=None, primary_reserve=0, fallback_reason=None):
+    from .backend_config import skips_soap_and_models
     from .model_routing import route_options, attach_routing
-    if settings.screening_strategy == "geometry" or (settings.research_goal == "training_data" and settings.training_output == "all"):
+    if skips_soap_and_models(settings.research_goal, settings.screening_strategy, settings.training_output):
         settings = replace(settings, models=())
     settings, routing = route_options(run, settings, injected=calculator_factory is not None)
     training = settings.research_goal == "training_data"

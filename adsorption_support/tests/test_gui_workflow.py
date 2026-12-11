@@ -49,6 +49,35 @@ def test_research_goal_controls_restore_search_preferences_and_replay_cli(ui_roo
     assert app.values["research_goal"].get() == "structure_search"
 
 
+def test_model_summary_follows_the_selected_workflow_without_losing_the_model(ui_root, ui_settings, tmp_path):
+    weights = tmp_path / "surface.model"
+    weights.touch()
+    model = {"kind": "mace", "name": "Cu 界面", "path": str(weights), "profile": "mace-mh1-oc20-pbe",
+             "head": "oc20_usemppbe"}
+    app = gui.create_app(ui_root, lambda **kwargs: {}, {**ui_settings, **fields({"models": [model]}, enabled=True)})
+    assert "SOAP 开 · ML 开" in app.effective_settings_short.get()
+    app.values["screening_strategy"].set("纯几何")
+    assert "SOAP 关 · ML 关" in app.effective_settings_short.get()
+    assert app.model_mode_text.get() == "本次跳过模型"
+    assert "surface.model" in app.generation_model.get()
+    assert not app.collect_config()["backend"]["models"]
+    app.values["soap_enabled"].set(False)
+    assert not app.collect_config()["backend"]["postprocess"]
+    app.values["soap_enabled"].set(True)
+    app.values["screening_strategy"].set("全库 ML")
+    app.values["research_goal"].set("training_data")
+    app.values["training_output"].set("全部有效构型")
+    assert "SOAP 关 · ML 关" in app.effective_settings_short.get()
+    assert app.model_mode_text.get() == "本次跳过模型"
+    assert not app.collect_config()["backend"]["models"]
+    app.values["training_output"].set("代表性选样")
+    assert "SOAP 开 · ML 开" in app.effective_settings_short.get()
+    assert app.model_mode_text.get() == "训练用途 · 单点评价"
+    assert app.collect_config()["backend"]["models"][0]["path"] == str(weights)
+    app.values["research_goal"].set("structure_search")
+    assert app.model_mode_text.get() == "单点评价 + 预优化"
+
+
 @pytest.mark.parametrize("source", ["task_settings", "effective_config"])
 def test_research_goal_history_restores_goal_and_old_task_does_not_inherit_training(tmp_path, source):
     from types import SimpleNamespace

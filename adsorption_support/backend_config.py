@@ -15,6 +15,10 @@ STAGED_SCREENING_VERSION = "staged-interface-screening-1.3"
 RESUMABLE_SCREENING_STATUSES = {"running", "cancelled", "failed"}
 
 
+def skips_soap_and_models(research_goal, screening_strategy, training_output):
+    return screening_strategy == "geometry" or (research_goal == "training_data" and training_output == "all")
+
+
 def is_resumable_screening(record):
     return (isinstance(record, dict) and record.get("version") == STAGED_SCREENING_VERSION
             and record.get("status") in RESUMABLE_SCREENING_STATUSES

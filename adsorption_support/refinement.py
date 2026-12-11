@@ -15,7 +15,7 @@ import numpy as np
 from pymatgen.core import Molecule, Structure
 from pymatgen.io.vasp.inputs import Poscar
 
-from .backend_config import BackendOptions
+from .backend_config import BackendOptions, skips_soap_and_models
 from .binding import _graph
 from .descriptors import FeatureStore, contact_class, interface_features, select_diverse, shortlist_ledger
 from .energy import compare_model_rankings, pre_relax, constraint_text
@@ -122,7 +122,7 @@ def _write_pose(root, name, slab, symbols, candidate, order):
 def refine_result(run, options=None, *, cancel_event=None, log=None, calculator_factory=None):
     from .model_routing import attach_routing, route_options
     settings = options if isinstance(options, BackendOptions) else BackendOptions.from_dict(options)
-    if settings.screening_strategy == "geometry" or (settings.research_goal == "training_data" and settings.training_output == "all"):
+    if skips_soap_and_models(settings.research_goal, settings.screening_strategy, settings.training_output):
         from dataclasses import replace
         settings = replace(settings, models=())
     routed, report = route_options(run, settings, injected=calculator_factory is not None, log=log)

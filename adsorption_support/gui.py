@@ -2287,6 +2287,7 @@ class AdsorptionApp:
             button.configure(text=label)
 
     def _update_generation_summary(self, values):
+        from .desktop_settings import screening_flags
         from .workflow_controls import MODEL_MODES
 
         self._update_generation_inputs()
@@ -2304,13 +2305,18 @@ class AdsorptionApp:
         kinds = values["binding_kinds"]
         label = "自动识别" if set(kinds) == set(DEFAULTS["binding_kinds"]) else f"已选 {len(kinds)} 种方式"
         _set_text(self.binding_summary, label)
-        mode = MODEL_MODES.get(values["model_mode"], values["model_mode"])
-        if values["research_goal"] == "training_data":
+        _, model_active = screening_flags(values)
+        if not model_active:
+            mode = "本次跳过模型"
+        elif values["research_goal"] == "training_data":
             mode = "训练用途 · 单点评价"
+        else:
+            mode = MODEL_MODES.get(values["model_mode"], values["model_mode"])
         _set_text(self.model_mode_text, mode)
         self._update_generation_model(values)
 
     def _update_generation_model(self, values, *, refresh=False):
+        from .desktop_settings import screening_flags
         from .workflow_controls import model_choices, model_description
 
         raw = values["backend_json"]
@@ -2321,7 +2327,11 @@ class AdsorptionApp:
         models = self._model_descriptions
         if values["model_enabled"] and values["backend_enabled"] and models:
             _set_text(self.model_name_text, models[0].name)
-            _set_text(self.generation_model, models[0].detail)
+            _, model_active = screening_flags(values)
+            detail = models[0].detail
+            if not model_active:
+                detail = "本次跳过模型\n" + detail
+            _set_text(self.generation_model, detail)
         else:
             _set_text(self.model_name_text, "几何候选 · 选择模型…")
             _set_text(self.generation_model, "模型未启用")

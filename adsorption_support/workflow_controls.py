@@ -4,7 +4,9 @@ import json
 from dataclasses import asdict, dataclass
 from pathlib import Path
 
-from .backend_config import BackendOptions, RESEARCH_GOALS, SCREENING_STRATEGIES, TRAINING_OUTPUTS, load_backend_config
+from .backend_config import (
+    BackendOptions, RESEARCH_GOALS, SCREENING_STRATEGIES, TRAINING_OUTPUTS, load_backend_config, skips_soap_and_models,
+)
 from .workflow import PRESET_VERSION, recommended_backend
 from .geometry import SamplingOptions
 
@@ -45,14 +47,18 @@ def from_values(values):
         backend[key] = {label: name for name, label in choices.items()}.get(value, value)
     raw_limit = values.get("model_evaluation_budget", backend.get("model_evaluation_budget"))
     backend["model_evaluation_budget"] = int(raw_limit) if raw_limit is not None and str(raw_limit).strip() else None
-    if values.get("model_enabled") and not backend["postprocess"]:
-        raise ValueError("模型预弛豫依赖 SOAP 后处理；请启用 SOAP，或同时关闭模型预弛豫。")
-    if values.get("model_enabled") and not backend.get("models") and backend["screening_strategy"] != "geometry":
-        raise ValueError("请先加载带本地 checkpoint 的模型配置；程序不会在线下载模型。")
-    if not values.get("model_enabled"):
+    use_models = values.get("model_enabled") and not skips_soap_and_models(
+        backend["research_goal"], backend["screening_strategy"], backend["training_output"],
+    )
+    if not use_models:
         backend["models"] = []
-    elif not values.get("secondary_enabled"):
-        backend["models"] = backend["models"][:1]
+    else:
+        if not backend["postprocess"]:
+            raise ValueError("模型评价依赖 SOAP 后处理。请勾选「生成后自动选样」。")
+        if not backend.get("models"):
+            raise ValueError("请先加载带本地 checkpoint 的模型配置。")
+        if not values.get("secondary_enabled"):
+            backend["models"] = backend["models"][:1]
     for key in ("selection_budget", "relaxation_budget", "adaptive_rounds"):
         backend[key] = int(values.get(key, backend[key]))
     backend["relaxation"]["max_steps"] = int(values.get("model_max_steps", 50))
@@ -219,7 +225,7 @@ def build(app, common, frame):
     box = disclosure(frame, "模型优化与选样", row=1, column=0, sticky="ew", pady=3)
     app._search_workflow_widgets = [mode_button]
     for row, key, text in ((0, "backend_enabled", "启用联合后端"),
-                           (1, "soap_enabled", "使用 SOAP 多样性选样"),
+                           (1, "soap_enabled", "生成后自动选样"),
                            (2, "secondary_enabled", "使用配置中的额外模型复核")):
         button = ttk.Checkbutton(box, text=text, variable=app.values[key])
         button.grid(row=row, column=0, columnspan=2, sticky="w", pady=3)
