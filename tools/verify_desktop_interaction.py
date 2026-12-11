@@ -161,7 +161,10 @@ def run(evidence, work, *, record=False):
         def measure(name, action, complete):
             start = perf_counter()
             action()
-            wait_for(root, complete)
+            try:
+                wait_for(root, complete)
+            except RuntimeError as error:
+                raise RuntimeError(f"{name}: {error}") from error
             timing[name] = round((perf_counter() - start) * 1000, 2)
 
         if movie is not None:
@@ -269,6 +272,18 @@ def run(evidence, work, *, record=False):
                 assert app.notebook.select() == str(app.enumeration_tab)
                 output.set(previous_output)
             assert not errors, errors
+        except (AssertionError, RuntimeError):
+            diagnostics = [app.log_text.get("1.0", "end-1c"), *errors]
+            for preview in (app.input_preview, app.molecule_preview, app.embedded_preview, *app._reference_previews):
+                worker = getattr(preview, "_worker", None)
+                if worker is not None:
+                    path = worker.directory / "worker.stderr.log"
+                    try:
+                        diagnostics.append(path.read_text(encoding="utf-8", errors="replace"))
+                    except OSError:
+                        pass
+            (evidence / "desktop-error.log").write_text("\n".join(diagnostics), encoding="utf-8")
+            raise
         finally:
             if movie is not None:
                 movie.stop_event.set()

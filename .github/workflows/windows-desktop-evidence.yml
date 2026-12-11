@@ -16,6 +16,7 @@ jobs:
       OMP_NUM_THREADS: '2'
       OPENBLAS_NUM_THREADS: '2'
       VTK_SMP_MAX_THREADS: '2'
+      VTK_DEFAULT_OPENGL_WINDOW: vtkOSOpenGLRenderWindow
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -23,6 +24,18 @@ jobs:
           python-version: '3.12'
           cache: pip
       - run: python -m pip install -r requirements.txt -r requirements-optional.txt -r requirements-dev.txt 'Pillow>=12'
+      - name: Install software OpenGL for the hosted Windows desktop
+        uses: pyvista/setup-headless-display-action@64a01f40f6d177dfcc261cdc4e8aafba95260cfc
+        with:
+          mesa3d-version: '24.3.0'
+          install-mesa3d-offscreen: 'true'
+      - name: Render the Cu(111) sample with VTK
+        timeout-minutes: 2
+        run: |
+          New-Item -ItemType Directory -Force evidence/windows | Out-Null
+          python -m adsorption_support.viewer --poscar adsorption_support/examples/POSCAR_Cu111 --screenshot evidence/windows/vtk-probe.png
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python -c "from PIL import Image; image = Image.open('evidence/windows/vtk-probe.png').convert('RGB'); assert any(high - low > 30 for low, high in image.getextrema()), 'VTK rendered a blank frame'"
       - name: Verify the native workbench
         run: python tools/verify.py gui
       - name: Capture the Windows workbench and Qt prototype

@@ -111,6 +111,12 @@ def test_renderer_drops_only_the_tk_transport_and_its_process_owner(monkeypatch,
     assert native_launcher.os.environ["LD_PRELOAD"] == f"{raster}:{other}"
 
 
+def test_viewer_keeps_explicit_mesa_thread_setting(monkeypatch):
+    monkeypatch.setenv("LP_NUM_THREADS", "0")
+    _, environment = native_launcher.viewer_runtime()
+    assert environment["LP_NUM_THREADS"] == "0"
+
+
 def test_returning_from_native_window_restores_shared_checks_and_notes(tmp_path, monkeypatch):
     root, rows = make_run(tmp_path)
     browser = ResultBrowser(root, write=lambda _: None)

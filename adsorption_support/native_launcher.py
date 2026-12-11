@@ -54,8 +54,9 @@ def viewer_runtime():
     environment.setdefault("QT_X11_NO_MITSHM", "1")
     environment.setdefault("QT_XCB_NO_MITSHM", "1")
     environment["PYTHONPATH"] = str(ROOT) + os.pathsep + environment.get("PYTHONPATH", "")
-    for name in ("OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "VTK_SMP_MAX_THREADS", "LP_NUM_THREADS"):
+    for name in ("OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "VTK_SMP_MAX_THREADS"):
         environment[name] = "1"
+    environment.setdefault("LP_NUM_THREADS", "1")
     if Path(python).absolute() == installed.absolute():
         runtime = ROOT / ".backends/native-runtime"
         if sys.platform.startswith("linux") and runtime.is_dir():
