@@ -43,6 +43,7 @@ jobs:
       - name: Verify the native workbench
         run: python tools/verify.py gui
       - name: Capture the Windows workbench and Qt prototype
+        id: replay
         if: ${{ !cancelled() && steps.vtk-probe.outcome == 'success' }}
         run: |
           python tools/verify_desktop_interaction.py evidence/windows --work workbench-test-data --record
@@ -53,6 +54,12 @@ jobs:
           }
           $run = Get-Content evidence/windows/desktop.json | ConvertFrom-Json
           python tools/qt_workbench_probe.py $run.result --evidence evidence/windows/qt
+      - name: Measure native browsing with 20,000 catalog rows
+        if: ${{ !cancelled() && steps.replay.outcome == 'success' }}
+        timeout-minutes: 4
+        run: |
+          $run = Get-Content evidence/windows/desktop.json | ConvertFrom-Json
+          python tools/benchmark_desktop_catalog.py $run.result evidence/windows
       - uses: actions/upload-artifact@v4
         if: always()
         with:

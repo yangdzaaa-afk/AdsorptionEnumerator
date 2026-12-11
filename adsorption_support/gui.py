@@ -2124,7 +2124,7 @@ class AdsorptionApp:
                                   ("molecular_charge", ""), ("molecular_multiplicity", "")):
                 if self.values[name].get() != default:
                     self.values[name].set(default)
-            _set_text(self.status, "分子输入已更换；已清除旧锚点及电子态覆盖，正在重新识别。")
+            _set_text(self.status, "分子输入已更换。旧锚点和电子态覆盖已清除。")
             if getattr(self, "molecule_view_visible", False):
                 self.preview_molecule_input()
         self._sync_input_selection()
@@ -3594,15 +3594,19 @@ class AdsorptionApp:
         self._queue_browser_save()
 
     def _visible_rows(self):
-        elements = set(re.findall(r"[A-Z][a-z]?", self.element_filter.get()))
         view = next((key for key, label in VIEWS.items() if label == self.result_view.get()), "all")
         refinement = self.refinement_filter.get()
         group = self.group_filter.get() if hasattr(self, "group_filter") else ""
         favorites = getattr(self, "favorites_only", None)
         favorites_only = bool(favorites and favorites.get())
-        key = (id(self._result_rows), view, refinement, group, favorites_only, self.mode_filter.get(),
-               self.environment_filter.get(), self.side_filter.get(), self.element_filter.get(), self.flag_filter.get(),
-               self.category_filter.get() if hasattr(self, "category_filter") else "all")
+        mode = self.mode_filter.get()
+        environment = self.environment_filter.get()
+        side = self.side_filter.get()
+        element_filter = self.element_filter.get()
+        flag = self.flag_filter.get()
+        category = self.category_filter.get() if hasattr(self, "category_filter") else "all"
+        key = (id(self._result_rows), view, refinement, group, favorites_only,
+               mode, environment, side, element_filter, flag, category)
         cached = getattr(self, "_result_visibility_cache", None)
         if cached is not None and cached[0] == key:
             return cached[1]
@@ -3612,18 +3616,17 @@ class AdsorptionApp:
         allowed = {row["file"]: row for row in view_rows(self._result_rows, actual_view, round_id, active)}
         if group:
             allowed = {path: row for path, row in allowed.items() if self._group_id(row) == group}
+        elements = set(re.findall(r"[A-Z][a-z]?", element_filter))
         indices = [index for index, row in enumerate(self._result_rows)
                    if row.get("file") in allowed
                    and (not favorites_only or row.get("file") in self._favorite_files)
-                   and in_category(row, self.category_filter.get() if hasattr(self, "category_filter") else "all")
-                   and (self.mode_filter.get() == "全部" or str(row.get("binding_mode", "") or "未标记") == self.mode_filter.get())
-                   and (self.environment_filter.get() == "全部" or (_compact(row.get("local_environment", "")) or "未标记") == self.environment_filter.get())
-                   and (self.side_filter.get() == "全部" or row.get("surface_side") == self.side_filter.get())
-                   and elements.issubset(set(re.findall(r"[A-Z][a-z]?", _surface_elements(row))))
-                   and (self.flag_filter.get() == "全部" or
-                        (self.flag_filter.get() == "有标记" and bool(_flags(row))) or
-                        (self.flag_filter.get() == "无标记" and not _flags(row)) or
-                        self.flag_filter.get() in _compact(_flags(row)))]
+                   and in_category(row, category)
+                   and (mode == "全部" or str(row.get("binding_mode", "") or "未标记") == mode)
+                   and (environment == "全部" or (_compact(row.get("local_environment", "")) or "未标记") == environment)
+                   and (side == "全部" or row.get("surface_side") == side)
+                   and (not elements or elements.issubset(set(re.findall(r"[A-Z][a-z]?", _surface_elements(row)))))
+                   and (flag == "全部" or (flag == "有标记" and bool(_flags(row))) or
+                        (flag == "无标记" and not _flags(row)) or flag in _compact(_flags(row)))]
         self._result_visibility_cache = (key, indices)
         self._visible_result_records = allowed
         return indices

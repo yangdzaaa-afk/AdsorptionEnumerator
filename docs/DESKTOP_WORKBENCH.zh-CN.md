@@ -19,6 +19,7 @@
 python tools/verify.py all
 python tools/verify_desktop_interaction.py evidence/desktop --work desktop-test-data --record
 python tools/qt_workbench_probe.py <结果目录> --evidence evidence/desktop/qt
+python tools/benchmark_desktop_catalog.py <结果目录> evidence/desktop
 ```
 
 Windows 验收可在真实交互桌面执行同样的命令。仓库的 `Windows desktop evidence` 手动工作流也可采集 Windows 运行器证据。真人首用验收请让首次操作的课题组成员从空白工作台导入示例基底、选择三个位置、完成带电中间体身份核验，再比较并导出构型。分别记录操作次数、返回或求助次数、首次可见反馈和完成耗时。
@@ -56,6 +57,8 @@ Windows 验收可在真实交互桌面执行同样的命令。仓库的 `Windows
 | 写入失败后显示修复入口 | 200 ms | 350 ms |
 | Qt 原型三维页渲染和截图 | 89 ms | 420 ms |
 
-20,000 行表格使用实际结果字段构造了压力测试数据。五次测量的中位数为首次分页 107 ms、按类别过滤并重绘 45 ms、翻页 42 ms。同视角对照见两平台录屏。
+目录性能测试使用同一次回放的 11 个真实示例构型创建 20,000 条测试记录。工作台按正常入口后台读取目录，每页加载 200 行，通过 Tk 更新表格，通过 VTK 为实际选中的 POSCAR 绘制帧。脚本验证了 10 次键盘切换、5 次翻页、6 次结合方式切换，以及跨筛选保留勾选。每个操作的原始计时和窗口截图保存在 `catalog-performance.json` 和 `catalog-performance.png`。
+
+本机按相同流程在修改前后各跑一次。macOS 切换结合方式的表格更新时间中位数从 93 ms 降到 67 ms，显示三维帧从 161 ms 降到 135 ms。修改后键盘切换和翻页到三维帧的中位数分别为 117 ms 和 120 ms。首次打开全部记录约 3.10 秒，显示首个结构约 3.90 秒。文件复制和测试清单写入不计入打开时间。
 
 本地关闭并重建工作台后恢复了当前工作区、输入草稿、队列文本、结果勾选、收藏及备注。两平台回放还核对了源 POSCAR 与导出文件的清单散列。人为将输出目录的上级设成普通文件时，程序保留已有构型和勾选，并通过「更改输出目录」聚焦对应设置。当前采集脚本在 `desktop.json` 记录窗口尺寸和常用预算调整计时。
