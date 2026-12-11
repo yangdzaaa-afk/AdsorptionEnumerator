@@ -10,6 +10,7 @@ import json
 from pathlib import Path
 import platform
 import plistlib
+import shutil
 import sys
 import tempfile
 import threading
@@ -411,6 +412,27 @@ def run(evidence, work, *, record=False):
                 app.recovery_button.invoke()
                 assert app.notebook.select() == str(app.enumeration_tab)
                 output.set(previous_output)
+
+            app._save_browser_state()
+            failed_run = work / "backend-startup-failure"
+            shutil.copytree(result, failed_run)
+            metadata_path = failed_run / "metadata.json"
+            metadata = json.loads(metadata_path.read_text(encoding="utf-8"))
+            metadata["backend_refinement"] = {"status": "failed", "error": "模拟后处理初始化失败"}
+            task_store.atomic_json(metadata_path, metadata)
+            root.geometry(compact_size)
+            wait_for(root, lambda: (root.winfo_width(), root.winfo_height()) == tuple(window_sizes["compact"]))
+            try:
+                gui.filedialog.askdirectory = lambda **_kwargs: str(failed_run)
+                measure("reopen_after_backend_startup_failure", app.toolbar_buttons["open"].invoke,
+                        lambda: not app._selection_busy and app.result["output"] == str(failed_run))
+            finally:
+                gui.filedialog.askdirectory = askdirectory
+            assert len(app._checked_files) == 1 and app.tree.get_children()
+            assert "模拟后处理初始化失败" in app.recovery_text.get()
+            assert app.recovery_button.cget("text") == "重试后处理" and app.recovery_button.winfo_viewable()
+            assert not app.catalog_bar.winfo_manager()
+            capture("10-backend-recovery")
             assert not errors, errors
         except (AssertionError, RuntimeError):
             diagnostics = [f"Workbench: {app.status.get()}", f"Surface: {app.input_status.get()}",

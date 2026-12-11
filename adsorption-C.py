@@ -484,10 +484,12 @@ def cli_result_code(result):
     if result["stats"].get("status") == "fit_budget_exhausted":
         print("内部拟合预算用尽；已生成的有效结构与进度记录保留。", file=sys.stderr)
         return 5
-    if result.get("backend", {}).get("status") == "cancelled":
+    backend = result.get("backend", {})
+    if backend.get("status") == "cancelled":
         return 130
-    if result.get("backend", {}).get("status") in {"failed", "completed_with_errors", "completed_with_model_skips"}:
-        print(f"联合后端未完整完成：{result['backend']['manifest']}", file=sys.stderr)
+    if backend.get("status") in {"failed", "completed_with_errors", "completed_with_model_skips"}:
+        detail = backend.get("manifest") or backend.get("error") or result["output"]
+        print(f"联合后端未完整完成：{detail}", file=sys.stderr)
         return 4
     return 0
 

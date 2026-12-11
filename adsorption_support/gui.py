@@ -408,6 +408,8 @@ def _read_result_rows(result: dict) -> list[dict]:
     root = Path(result["output"])
     if (root / "metadata.json").is_file() and (root / "manifest.csv").is_file():
         loaded, rows, _metadata = load_run(root)
+        if "backend" in loaded:
+            result.setdefault("backend", loaded.pop("backend"))
         result.update(loaded)
         return rows
     path = result.get("csv")
@@ -763,7 +765,8 @@ class AdsorptionApp:
             self._apply_pending_site_scope()
         elif selected == str(getattr(self, "results_tab", None)):
             self._update_result_settings_notice(self._settings_snapshot())
-        if self.running or getattr(self, "_queue_running", False):
+        backend_running = getattr(self, "_selection_busy", False) and getattr(self, "_selection_operation", None) == "backend"
+        if self.running or backend_running or getattr(self, "_queue_running", False):
             target = self.cancel_button
         elif hasattr(self, "site_tab") and selected == str(self.site_tab):
             target = self.next_substrate_button
@@ -1300,9 +1303,10 @@ class AdsorptionApp:
         self.recovery_bar.grid(row=1, column=0, columnspan=3, sticky="ew", pady=(5, 0))
         self.recovery_bar.columnconfigure(0, weight=1)
         self.recovery_text = tk.StringVar(self.root, value="")
-        _wrap(ttk.Label(self.recovery_bar, textvariable=self.recovery_text, wraplength=460)).grid(row=0, column=0, sticky="ew")
+        _wrap(ttk.Label(self.recovery_bar, textvariable=self.recovery_text, wraplength=460)).grid(
+            row=0, column=0, sticky="ew", padx=(0, 8))
         self.recovery_button = ttk.Button(self.recovery_bar)
-        self.recovery_button.grid(row=1, column=0, sticky="w", pady=(4, 0))
+        self.recovery_button.grid(row=0, column=1, sticky="e")
         self.recovery_bar.grid_remove()
         catalog_bar = ttk.Frame(result_header)
         self.catalog_bar = catalog_bar
@@ -1315,13 +1319,11 @@ class AdsorptionApp:
         self.round_combo = ttk.Combobox(catalog_bar, textvariable=self.refinement_filter, state="readonly",
                                        values=("所有轮次",), width=24)
         self.round_combo.pack(side="left", padx=5)
-        self.round_combo.bind("<<ComboboxSelected>>", self._filter_changed)
-        self.retry_backend_button = ttk.Button(catalog_bar, text="重试模型 / 选样后处理", command=self.retry_backend)
+        self.round_combo.bind("<<ComboboxSelected>>", self._refinement_changed)
+        self.retry_backend_button = ttk.Button(catalog_bar, text="新一轮后处理", command=self.retry_backend)
         self.retry_backend_button.pack(side="left", padx=5)
-        self.reselect_button = ttk.Button(catalog_bar, text="重新分组（复用分数）", command=self.reselect_backend)
+        self.reselect_button = ttk.Button(catalog_bar, text="复用分数选样", command=self.reselect_backend)
         self.reselect_button.pack(side="left", padx=5)
-        self.resume_backend_button = ttk.Button(catalog_bar, text="继续未完成筛选", command=self.resume_backend)
-        self.resume_backend_button.pack(side="left", padx=5)
         catalog_bar.grid_remove()
         self.browser_area = ttk.Frame(frame)
         self.browser_area.grid(row=4, column=0, sticky="nsew")
@@ -1931,7 +1933,7 @@ class AdsorptionApp:
         self._show_generation_settings()
         self.status.set("已恢复试跑前的完整设置。试跑结果可在「结果与导出」中查看。")
 
-    def _show_recovery_actions(self, stats, message="", *, field=None):
+    def _show_recovery_actions(self, stats, message="", *, field=None, action=None):
         if stats.get("status") == "no_valid_candidates":
             field, explanation = zero_result_recovery(stats, message)
         elif message:
@@ -1941,12 +1943,43 @@ class AdsorptionApp:
             return
         actions = {"repeat": "检查面内扩胞", "surface_region_indices": "检查表面选区",
                    "distance_scales": "检查接触距离", "output": "更改输出目录", "model_enabled": "检查模型设置"}
-        if field in actions:
+        if action is not None:
+            text, command = action
+            self.recovery_button.configure(text=text, command=command)
+        elif field in actions:
             self.recovery_button.configure(text=actions[field], command=lambda: self.return_to_generation_setting(field))
         else:
             self.recovery_button.configure(text="打开运行日志", command=self._open_run_log)
         self.recovery_text.set(explanation)
         self.recovery_bar.grid()
+
+    def _refinement_changed(self, event=None):
+        self._filter_changed(event)
+        self._show_result_recovery()
+
+    def _recovery_round(self):
+        result = self.result or {}
+        rounds = result.get("refinement_runs", [])
+        selected = self.refinement_filter.get()
+        if selected != "所有轮次":
+            return next((item for item in rounds if item["id"] == selected), {})
+        return rounds[-1] if rounds else result.get("backend", {})
+
+    def _show_result_recovery(self):
+        if not self.result:
+            return False
+        round_info = self._recovery_round()
+        status = round_info.get("status")
+        if not round_info.get("resumable") and status not in {
+                "cancelled", "failed", "completed_with_errors", "completed_with_model_skips"}:
+            self._show_recovery_actions(self.result.get("stats", {}))
+            return False
+        reason = round_info.get("error") or "后处理未完成，详细记录见运行日志。"
+        name = f"轮次 {round_info['id']}。" if round_info.get("id") else ""
+        action = (("继续此轮筛选", self.resume_backend) if round_info.get("resumable")
+                  else ("重试后处理", self.retry_backend))
+        self._show_recovery_actions({}, f"{name}已有几何候选可浏览和导出。{reason}", action=action)
+        return True
 
     def _open_run_log(self):
         self.show_log.set(True)
@@ -2966,10 +2999,11 @@ class AdsorptionApp:
         self.curate_button.configure(state="disabled")
         if kind == "backend":
             self.cancel_button.configure(state="normal")
+            self._workflow_page_changed()
         output = self.result["output"] if kind == "backend" else None
         self.status.set({"open": "正在读取已有结果…", "restore": "正在恢复上次浏览的结果…",
                          "export": "正在导出勾选的 POSCAR…", "excel": "正在重试 Excel 导出；核心结果可继续浏览。",
-                         "backend": "正在进行新一轮后处理；已有几何与选择保留。"}[kind])
+                         "backend": "正在后处理。已有几何候选可继续浏览与勾选。"}[kind])
 
         def run():
             try:
@@ -2988,7 +3022,9 @@ class AdsorptionApp:
         if error:
             self.status.set(f"结果操作失败：{error}")
             self._append_log(f"{kind}: {error}")
-            if not self._closing and kind != "restore":
+            if not self._closing and kind == "backend":
+                self._show_recovery_actions({}, f"已有几何候选可浏览和导出。{error}")
+            elif not self._closing and kind != "restore":
                 messagebox.showerror("结果操作失败", error, parent=self.root)
         elif kind in {"open", "restore"}:
             result, rows, metadata = value
@@ -3020,6 +3056,8 @@ class AdsorptionApp:
                 except (OSError, ValueError):
                     pass
         elif kind == "backend":
+            self._cancel_browser_save()
+            self._save_browser_state()
             result, rows, metadata = value
             self._run_metadata = metadata
             self._task_kind = "refresh"
@@ -3086,17 +3124,21 @@ class AdsorptionApp:
             self.cancel_event.clear()
             self._run_selection_task("backend", work)
         except (OSError, ValueError) as error:
+            self.return_to_generation_setting("model_enabled")
             self.status.set(str(error))
 
     def resume_backend(self):
         if not self.result or self.running or self._selection_busy:
+            return
+        round_info = self._recovery_round()
+        if not round_info.get("resumable"):
             return
         from .staged_screening import resume_result
         self._save_browser_state()
         output = self.result["output"]
         self.cancel_event.clear()
         def work():
-            return resume_result(output, cancel_event=self.cancel_event,
+            return resume_result(output, source_round=round_info["manifest"], cancel_event=self.cancel_event,
                                  log=lambda text: self.events.put(("log", text)))
         self._run_selection_task("backend", work)
 
@@ -3122,7 +3164,8 @@ class AdsorptionApp:
         self.check_visible_button.configure(text=f"勾选当前筛选的 {len(visible):,} 个")
         available = bool(self.result) and not self.running and not self._selection_busy and not self._closing
         self.reselect_button.configure(state="normal" if available else "disabled")
-        self.resume_backend_button.configure(state="normal" if available else "disabled")
+        self.retry_backend_button.configure(state="normal" if available else "disabled")
+        self.recovery_button.configure(state="disabled" if self.running or self._selection_busy else "normal")
         self.export_selected_button.configure(state="normal" if available and count else "disabled")
         self.export_selected_button.configure(text=f"导出已勾选的 {count:,} 个")
         self.retry_excel_button.configure(state="normal" if available and not (self.result or {}).get("xlsx") else "disabled")
@@ -3511,9 +3554,11 @@ class AdsorptionApp:
         self._current_index = None
         saved_view = state.get("result_view", result.get("default_view", "all"))
         self.result_view.set(VIEWS.get(saved_view, VIEWS["all"]))
-        self.round_combo.configure(values=("所有轮次", *(r["id"] for r in result.get("refinement_runs", []))))
-        self.refinement_filter.set(state.get("refinement_filter") or "所有轮次")
         rounds = result.get("refinement_runs", [])
+        choices = ("所有轮次", *(r["id"] for r in rounds))
+        self.round_combo.configure(values=choices)
+        chosen = state.get("refinement_filter")
+        self.refinement_filter.set(chosen if chosen in choices else "所有轮次")
         active = next((r for r in rounds if r["id"] == result.get("active_refinement")), None)
         self.backend_status_text.set("\n".join([*screening_summary(result, rows), *result.get("catalog_warnings", [])]))
         if rounds:
@@ -3583,15 +3628,11 @@ class AdsorptionApp:
             self._remember_current_settings()
             if getattr(self, "_trial_full_settings", None):
                 self.status.set(self.status.get() + " 本次为小规模试跑；可恢复完整设置再生成。")
-        self._show_recovery_actions(stats)
         if active:
             self.status.set(f"推荐 {active.get('recommended_count', 0)} 个；候选库 {stats.get('accepted', 0):,} 个。" + screening_summary(result, rows)[1])
-        backend = active or result.get("backend", {})
-        if backend.get("status") in {"failed", "completed_with_errors", "completed_with_model_skips"}:
-            reason = backend.get("error") or "模型有未完成项，详细原因见运行日志。"
-            self.status.set("模型后处理未完成，已有几何候选可浏览和导出。")
-            self._show_recovery_actions({}, f"几何候选已保留。{reason}", field="model_enabled")
-            self.catalog_bar.grid()
+        if self._show_result_recovery():
+            self.status.set("后处理未完成。已有几何候选可浏览和导出。")
+            self.progress_text.set(f"后处理未完成 · 已保留 {stats.get('accepted', count):,} 个几何候选")
         if self._closing:
             self._maybe_finish_close()
 

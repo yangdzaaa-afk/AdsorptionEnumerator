@@ -90,6 +90,23 @@ def test_generation_integrates_joint_sites_and_soap_preserving_original_poscars(
     assert reopened["status"] == "completed", reopened.get("error")
 
 
+def test_postprocess_startup_failure_leaves_a_reopenable_geometric_run(program, tmp_path, slab, monkeypatch):
+    from adsorption_support.result_selection import load_run
+
+    def fail(*_args, **_kwargs):
+        raise RuntimeError("测试模型初始化失败")
+
+    monkeypatch.setattr("adsorption_support.refinement.refine_result", fail)
+    result = small_run(program, tmp_path, slab, backend={"site_backends": ["native"], "postprocess": True})
+    assert result["stats"]["status"] == "completed" and result["files"]
+    assert result["backend"]["status"] == "failed"
+    assert program.cli_result_code(result) == 4
+    reopened, rows, _ = load_run(result["output"])
+    assert reopened["files"] == result["files"] and len(rows) == len(result["files"])
+    assert reopened["backend"]["status"] == "failed"
+    assert "测试模型初始化失败" in reopened["backend"]["error"]
+
+
 def test_disabling_postprocess_preserves_joint_sites_without_soap_or_refinement(program, tmp_path, slab):
     result = small_run(program, tmp_path, slab, backend={"site_backends": ["native"], "postprocess": False})
     assert result["files"] and "backend" not in result

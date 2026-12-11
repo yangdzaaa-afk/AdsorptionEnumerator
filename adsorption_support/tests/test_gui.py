@@ -226,10 +226,10 @@ def tk_root(monkeypatch):
 
 def _drain_until_finished(root, app):
     deadline = time.monotonic() + 5
-    while app.running and time.monotonic() < deadline:
+    while (app.running or app._selection_busy) and time.monotonic() < deadline:
         root.update()
         time.sleep(0.01)
-    assert not app.running, "Background callback did not finish within five seconds"
+    assert not (app.running or app._selection_busy), "Background callback did not finish within five seconds"
     root.update()
 
 
@@ -827,9 +827,59 @@ def test_backend_failure_before_a_round_is_written_exposes_retry(tk_root, settin
     _drain_until_finished(tk_root, app)
     assert app.result["files"] == result["files"] and len(app.tree.get_children()) == 1
     assert "本地模型加载失败" in app.recovery_text.get()
-    assert app.catalog_bar.winfo_manager() == "grid"
-    app.retry_backend_button.invoke()
+    assert app.recovery_bar.winfo_manager() == "grid" and not app.catalog_bar.winfo_manager()
+    assert app.recovery_button.cget("text") == "重试后处理"
+    app.recovery_button.invoke()
     retry.assert_called_once_with()
+
+
+def test_backend_recovery_targets_selected_checkpoint_and_keeps_live_checks(tk_root, settings, tmp_path, monkeypatch):
+    from adsorption_support.backend_config import STAGED_SCREENING_VERSION
+    from adsorption_support.result_selection import load_run
+    from adsorption_support.tests.test_result_selection import make_run
+
+    root, rows = make_run(tmp_path)
+    completed, older, latest = "refinement_01", "refinement_02", "refinement_03"
+    for round_id, status in ((completed, "completed"), (older, "cancelled"), (latest, "failed")):
+        manifest = root / round_id / "backend.json"
+        manifest.parent.mkdir()
+        manifest.write_text(json.dumps({"version": STAGED_SCREENING_VERSION, "model_mode": "screen_relax",
+                                        "status": status, "settings": {}, "input_identity": "0" * 64}), encoding="utf-8")
+    metadata_path = root / "metadata.json"
+    metadata = json.loads(metadata_path.read_text(encoding="utf-8"))
+    metadata["backend_refinement"] = {"manifest": f"{completed}/backend.json", "status": "completed"}
+    metadata_path.write_text(json.dumps(metadata), encoding="utf-8")
+
+    resumed = []
+
+    def resume(output, *, source_round, cancel_event, **_kwargs):
+        resumed.append((Path(output), source_round))
+        assert cancel_event.wait(4)
+
+    monkeypatch.setattr("adsorption_support.staged_screening.resume_result", resume)
+    app = gui.create_app(tk_root, lambda **_kwargs: None, settings)
+    app._run_selection_task("open", lambda: load_run(root))
+    _drain_until_finished(tk_root, app)
+    assert app.result["active_refinement"] == completed
+    assert latest in app.recovery_text.get()
+    app.refinement_filter.set(completed)
+    app._refinement_changed()
+    assert not app.recovery_bar.winfo_manager()
+    app.refinement_filter.set(older)
+    app._refinement_changed()
+    assert older in app.recovery_text.get()
+    assert app.recovery_button.cget("text") == "继续此轮筛选"
+    app.recovery_button.invoke()
+    assert app.cancel_button.winfo_manager() == "pack"
+    app._browser_key("space")
+    app.note_text.set("恢复运行期间新增的备注")
+    app.cancel_button.invoke()
+    _drain_until_finished(tk_root, app)
+    assert resumed == [(root.resolve(), f"{older}/backend.json")]
+    assert app._checked_files == {rows[0]["file"]}
+    assert app._notes[rows[0]["file"]] == "恢复运行期间新增的备注"
+    assert app.refinement_filter.get() == older
+    assert not app.cancel_button.winfo_manager()
 
 
 def test_result_table_keeps_same_site_orientation_differences_visible(tk_root, settings):

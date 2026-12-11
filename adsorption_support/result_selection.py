@@ -188,6 +188,8 @@ def load_run(output) -> tuple[dict, list[dict], dict]:
               "coverage_assessment": metadata.get("coverage_assessment"),
               "stats": metadata.get("stats", {}), "missing_files": missing,
               "plot": str(plot) if plot.is_file() else None, **catalog}
+    if isinstance(metadata.get("backend_refinement"), dict):
+        result["backend"] = metadata["backend_refinement"].copy()
     return result, rows, metadata
 
 

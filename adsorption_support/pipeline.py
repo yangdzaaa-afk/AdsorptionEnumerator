@@ -895,10 +895,27 @@ def generate_periodic(poscar, adsorbate, output, *, sampling, site_types, repeat
               "coverage_assessment": assessment,
               "output": str(run), "stats": stats, "membership": str(membership_path)}
     if backend is not None and backend.postprocess and stats["status"] not in {"cancelled", "no_valid_candidates"}:
-        from .refinement import refine_result
         # Postprocessing reopens the durable ledger. Do not retain the full
         # generation bookkeeping and equivalence index beside the ML model.
         del rows, rejections, memberships, streams, strict, approximate, coverage, metadata
         report_stage("SOAP与模型选样", counts=stats)
-        result["backend"] = refine_result(run, backend, cancel_event=cancel_event, log=say)
+        try:
+            from .refinement import refine_result
+
+            result["backend"] = refine_result(run, backend, cancel_event=cancel_event, log=say)
+        except Exception as error:
+            status = "cancelled" if isinstance(error, InterruptedError) else "failed"
+            failure = {"status": status, "error": f"{type(error).__name__}: {error}"}
+            result["backend"] = failure
+            say(f"后处理未完成。几何候选已保存。{failure['error']}")
+            try:
+                from .task_store import atomic_json
+
+                path = Path(result["metadata"])
+                saved = json.loads(path.read_text(encoding="utf-8"))
+                if not (saved.get("backend_refinement") or {}).get("manifest"):
+                    saved["backend_refinement"] = failure
+                    atomic_json(path, saved)
+            except (OSError, ValueError) as write_error:
+                say(f"后处理状态未写入元数据：{write_error}")
     return result

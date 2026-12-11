@@ -12,6 +12,7 @@ import json
 import math
 from pathlib import Path, PurePosixPath, PureWindowsPath
 
+from .backend_config import is_resumable_screening
 from .result_labels import label
 
 VIEWS = {"recommended": "推荐结构", "original": "全部几何初态", "endpoints": "模型终点",
@@ -114,6 +115,7 @@ def augment_catalog(root, rows, metadata):
                            "research_goal": record.get("research_goal", "structure_search"),
                            "vasp_task": record.get("vasp_task", "geometry_optimization"),
                            "status": record.get("status"), "phase": record.get("phase"),
+                           "resumable": is_resumable_screening(record),
                            "error": record.get("error") or record.get("model_skip_reason") or record.get("model_load_error"),
                            "models": record.get("models", []), "counts": record.get("counts", {}),
                            "model_routing": record.get("model_routing", {}),

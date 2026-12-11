@@ -21,7 +21,7 @@ from pymatgen.core import Molecule, Structure
 from pymatgen.io.vasp.inputs import Poscar
 from rdkit import Chem
 
-from .backend_config import BackendOptions
+from .backend_config import BackendOptions, RESUMABLE_SCREENING_STATUSES, STAGED_SCREENING_VERSION, is_resumable_screening
 from .descriptors import FeatureStore, interface_features, soap_distance
 from .endpoint_review import VERSION as REVIEW_VERSION, review_endpoint, qualify_endpoint, force_evidence, classify_endpoint
 from .energy import compare_model_rankings, pre_relax, constraint_text
@@ -34,7 +34,7 @@ from .single_point import accepted_rows, safe_source, scoring_atoms, screen_sing
 from .task_store import atomic_json
 
 
-VERSION = "staged-interface-screening-1.3"
+VERSION = STAGED_SCREENING_VERSION
 
 
 def digest(path):
@@ -222,7 +222,7 @@ def screen_relax(run, settings, *, cancel_event=None, log=None, calculator_facto
         record = json.loads(path.read_text(encoding="utf-8"))
         if record.get("version") != VERSION or record.get("input_identity") != identity:
             raise ValueError("源结构、分子身份、模型权重或科学参数已改变，不能续接此轮次。")
-        if record["status"] not in {"cancelled", "failed", "running"}:
+        if record["status"] not in RESUMABLE_SCREENING_STATUSES:
             raise ValueError("此轮次已经完成；需要重算时请新建轮次。")
         record.update(status="running", error=None, recommended=[])
         record["resume_count"] = record.get("resume_count", 0) + 1
@@ -497,8 +497,7 @@ def resume_result(run, source_round=None, *, cancel_event=None, log=None, calcul
         path = safe_source(run, relative)
     else:
         paths = sorted(run.glob("refinement_*/backend.json"), reverse=True)
-        path = next((p for p in paths if (r := json.loads(p.read_text(encoding="utf-8"))).get("version") == VERSION
-                     and r.get("status") in {"running", "cancelled", "failed"}), None)
+        path = next((p for p in paths if is_resumable_screening(json.loads(p.read_text(encoding="utf-8")))), None)
         if path is None:
             raise ValueError("没有可续接的分阶段筛选轮次。")
     old = json.loads(path.read_text(encoding="utf-8"))
