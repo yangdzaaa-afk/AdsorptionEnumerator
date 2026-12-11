@@ -119,8 +119,10 @@ def test_invalid_combination_does_not_partly_apply_catalog(ui_root, tmp_path):
         wait(ui_root, lambda: not panel.busy)
         panel.toggle_site(panel.rows[0]["site_id"])
         panel.selection_mode.set("指定所选多齿组合")
-        panel.apply()
+        app.next_substrate_button.invoke()
         assert "2–3" in panel.status.get()
+        assert "2–3" in app.status.get()
+        assert app.notebook.select() == str(app.site_tab)
         assert not app.values["site_catalog"].get()
         assert app.values["site_sampling_policy"].get() == "all"
     finally:

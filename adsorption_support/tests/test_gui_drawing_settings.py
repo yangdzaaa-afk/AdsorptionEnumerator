@@ -81,6 +81,10 @@ def test_sketch_draw_edit_anchor_undo_validate_and_accept_3d(ui_root, tmp_path):
         editor.release(SimpleNamespace(x=290, y=180))
         assert len(editor.drawing["atoms"]) == 2
         assert len(editor.drawing["bonds"]) == 1
+        assert editor.atom_status.get().startswith("N  #1")
+        assert editor.element.get() == "O"
+        editor.apply_atom()
+        assert editor.drawing["atoms"][0]["symbol"] == "N"
         editor.tool.set("吸附锚点")
         editor.press(SimpleNamespace(x=220, y=180))
         assert editor.drawing["anchors"] == [0]

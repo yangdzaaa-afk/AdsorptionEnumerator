@@ -198,7 +198,10 @@ def run(evidence, work, *, record=False):
             assert len(panel.selected_ids) == 3
             ids = sorted(panel.selected_ids)
             capture("02-substrate")
-            panel.apply_button.invoke()
+            assert "选中的 3 个位点" in app.next_substrate_button.cget("text")
+            measure("apply_sites_and_open_adsorbate", app.next_substrate_button.invoke,
+                    lambda: app.notebook.select() == str(app.basic_tab))
+            assert ids == app.values["selected_site_ids"].get().split(",")
             app.draw_molecule()
             editor = app._molecule_editor
             editor.restore(drawing_from_source("smiles:CO"))
@@ -209,11 +212,24 @@ def run(evidence, work, *, record=False):
             measure("keyboard_C_to_N", lambda: editor.canvas.event_generate("<KeyPress-n>"),
                     lambda: editor.drawing["atoms"][0]["symbol"] == "N")
             assert inspect_drawing(editor.drawing)["formula"] == "H3NO"
-            editor.restore(drawing_from_source("smiles:[OH-]"))
-            editor.drawing["anchors"] = [0]
-            editor.fit_view()
-            editor.check_button.invoke()
-            wait_for(root, lambda: editor.checked_revision == editor.revision)
+            editor.clear()
+            x, y = editor.canvas.winfo_width() // 2, editor.canvas.winfo_height() // 2
+
+            def draw_hydroxide():
+                editor.element.set("O")
+                editor.canvas.event_generate("<ButtonPress-1>", x=x, y=y)
+                editor.canvas.event_generate("<ButtonRelease-1>", x=x, y=y)
+                assert editor.atom_status.get().startswith("O  #1")
+                editor.charge.set("-1")
+                editor.hydrogens.set("1")
+                editor.apply_atom_button.invoke()
+                editor.tool.set("吸附锚点")
+                editor.canvas.event_generate("<ButtonPress-1>", x=x, y=y)
+                editor.canvas.event_generate("<ButtonRelease-1>", x=x, y=y)
+                editor.check_button.invoke()
+
+            measure("draw_and_verify_hydroxide", draw_hydroxide, lambda: editor.checked_revision == editor.revision)
+            assert "电荷 -1" in editor.status.get() and "H 数 1" in editor.status.get() and "锚点 [1]" in editor.status.get()
             capture("03-charged-drawing")
             measure("charged_drawing_to_3d", editor.accept_button.invoke, lambda: app.molecule_preview._image is not None)
             assert app.values["molecular_charge"].get() == "-1"
@@ -224,7 +240,8 @@ def run(evidence, work, *, record=False):
                     lambda: str(app.start_button.cget("state")) == "normal")
             assert app.values["site_catalog"].get() == catalog and not panel.busy
             assert tuple(ids) == app.collect_config()["options"]["selected_site_ids"]
-            app.notebook.select(app.enumeration_tab)
+            measure("open_generation_settings", app.next_molecule_button.invoke,
+                    lambda: app.notebook.select() == str(app.enumeration_tab))
             root.update_idletasks()
             budget = app._entries["max_candidates"]
             assert budget.winfo_viewable()

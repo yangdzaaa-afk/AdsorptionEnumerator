@@ -273,12 +273,20 @@ def test_real_site_workspace_reuses_viewport_and_generates_exact_clicked_site(tm
             wait_for(root, lambda: app.input_preview._image is not None and
                 app.input_preview._last_frame_info.get("site_selected_count") == 0)
             assert not panel.selected_ids
+            assert "完整位点池" in app.next_substrate_button.cget("text")
+            app.next_substrate_button.invoke()
+            assert app.notebook.select() == str(app.basic_tab)
+            assert app.values["site_catalog"].get() == panel.result["path"]
+            assert app.values["selected_site_ids"].get() == ""
+            app.notebook.select(panel.window)
             app.input_preview._image.write(str(tmp_path / "site-preview.png"), format="png")
             top = next(s for s in panel.rows if s["site_type"] == "ontop")
             panel.clear_selection()
             app.input_preview.on_site(top["site_id"])
             assert panel.selected_ids == {top["site_id"]}
-            panel.apply()
+            assert "选中的 1 个位点" in app.next_substrate_button.cget("text")
+            app.next_substrate_button.invoke()
+            assert app.notebook.select() == str(app.basic_tab)
             assert app.collect_config()["options"]["selected_site_ids"] == (top["site_id"],)
             wait_for(root, lambda: str(app.start_button.cget("state")) == "normal")
             app.start()

@@ -293,7 +293,7 @@ def test_preparation_shows_inputs_and_preview_before_advanced_settings(tk_root, 
     assert not app.region_options.winfo_ismapped()
     assert not app.co_choices.winfo_ismapped()
     assert not app.component_area.winfo_ismapped()
-    assert app.start_button.winfo_ismapped()
+    assert app.next_molecule_button.winfo_ismapped()
     assert not app.cancel_button.winfo_ismapped()
 
 
@@ -356,7 +356,11 @@ def test_footer_main_action_tracks_preparation_running_and_results(tk_root, sett
     tk_root.deiconify()
     tk_root.update()
     assert app.next_substrate_button.winfo_ismapped()
-    app.notebook.select(app.enumeration_tab)
+    app.next_substrate_button.invoke()
+    tk_root.update()
+    assert app.next_molecule_button.winfo_ismapped()
+    assert not app.start_button.winfo_ismapped()
+    app.next_molecule_button.invoke()
     tk_root.update()
     assert app.start_button.winfo_ismapped()
     app.notebook.select(app.results_tab)

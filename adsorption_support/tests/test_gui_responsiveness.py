@@ -156,16 +156,18 @@ def test_hidden_page_defers_label_wrapping_until_it_is_shown_at_its_final_width(
     label.configure.assert_called_once()
 
 
-def test_action_bar_reuses_its_existing_layout_across_same_target_pages():
-    start, cancel, back = Mock(), Mock(), Mock()
+def test_action_bar_reuses_its_existing_layout_for_repeated_events():
+    substrate, molecule, start, cancel, back = Mock(), Mock(), Mock(), Mock(), Mock()
     app = SimpleNamespace(start_button=start, cancel_button=cancel, back_to_setup_button=back,
-                          basic_tab="basic", notebook=Mock(), running=False)
+                          next_substrate_button=substrate, next_molecule_button=molecule,
+                          site_tab="site", basic_tab="basic", enumeration_tab="generation", notebook=Mock(), running=False)
     app.notebook.select.return_value = "basic"
     for _ in range(3):
         gui.AdsorptionApp._workflow_page_changed(app)
-    assert start.pack.call_count == start.pack_forget.call_count == 1
-    app.notebook.select.return_value = "advanced"
+    assert molecule.pack.call_count == molecule.pack_forget.call_count == 1
+    app.notebook.select.return_value = "generation"
     gui.AdsorptionApp._workflow_page_changed(app)
+    assert start.pack.call_count == 1
     app.notebook.select.return_value = "results"
     gui.AdsorptionApp._workflow_page_changed(app)
     assert back.pack.call_count == 1

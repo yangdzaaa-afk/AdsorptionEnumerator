@@ -126,13 +126,10 @@ class SitePanel:
         summary.grid(row=0, column=0, sticky="ew")
         self.selection_text = tk.StringVar(self.window, value="已选 0 个位点")
         ttk.Label(summary, textvariable=self.selection_text, font=("TkDefaultFont", 11, "bold")).pack(anchor="w")
-        self.full_button = ttk.Button(summary, text="使用完整位点池", command=lambda: self.apply(full_pool=True), state="disabled")
-        self.full_button.pack(fill="x", pady=(5, 3))
         ttk.Combobox(summary, textvariable=self.selection_mode, state="readonly", width=20,
             values=("限定结合中心池", "仅限定参考起点", "指定所选多齿组合")).pack(fill="x", pady=3)
-        self.apply_button = ttk.Button(summary, text="使用所选位点", command=self.apply,
-                                       style="Primary.TButton", state="disabled")
-        self.apply_button.pack(fill="x", pady=(3, 6))
+        self.full_button = ttk.Button(summary, text="改用完整位点池", command=lambda: self.apply(full_pool=True), state="disabled")
+        self.full_button.pack(fill="x", pady=(3, 6))
         _wrap(ttk.Label(summary, textvariable=self.status, wraplength=222), minimum=120).pack(fill="x")
 
         view = disclosure(right, "显示与批量选择", row=1, column=0, sticky="ew", pady=(5, 0))
@@ -228,8 +225,17 @@ class SitePanel:
 
     def refresh_actions(self):
         available = self.result is not None and not self.busy
-        self.full_button.configure(state="normal" if available else "disabled")
-        self.apply_button.configure(state="normal" if available and self.selected_ids else "disabled")
+        self.full_button.configure(state="normal" if available and self.selected_ids else "disabled")
+        label = "吸附物 →"
+        if available:
+            label = f"使用选中的 {len(self.selected_ids)} 个位点 →" if self.selected_ids else "使用完整位点池 →"
+        self.app.next_substrate_button.configure(text=label)
+
+    def continue_to_molecule(self):
+        if self.result is None or self.busy:
+            self.app.notebook.select(self.app.basic_tab)
+        elif not self.apply(full_pool=not self.selected_ids):
+            self.app.status.set(self.status.get())
 
     def change_selection(self, selection):
         if self.busy or selection == self.selected_ids:
@@ -519,6 +525,7 @@ class SitePanel:
         self.status.set("当前任务使用完整位点库。" if full_pool else f"当前任务使用 {len(ids)} 个指定位置。")
         self.app.status.set(self.status.get())
         self.app.notebook.select(self.app.basic_tab)
+        return True
 
     def close(self):
         if self.closed:

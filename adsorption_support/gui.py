@@ -738,7 +738,9 @@ class AdsorptionApp:
                         command=self._toggle_result_log).pack(side="right", padx=(10, 0))
         self.back_to_setup_button = ttk.Button(actions, text="返回生成设置", command=lambda: self.notebook.select(self.enumeration_tab))
         self.next_substrate_button = ttk.Button(actions, text="吸附物 →", style="Primary.TButton",
-                                                command=lambda: self.notebook.select(self.basic_tab))
+                                                command=self._site_panel.continue_to_molecule)
+        self.next_molecule_button = ttk.Button(actions, text="生成设置 →", style="Primary.TButton",
+                                               command=lambda: self.notebook.select(self.enumeration_tab))
         self.notebook.bind("<<NotebookTabChanged>>", self._workflow_page_changed, add="+")
         self._workflow_page_changed()
 
@@ -752,7 +754,9 @@ class AdsorptionApp:
             target = self.next_substrate_button
         elif hasattr(self, "_queue_host") and self._queue_host.winfo_manager() and selected == str(self.enumeration_tab):
             target = None
-        elif selected in {str(self.basic_tab), str(getattr(self, "enumeration_tab", None))}:
+        elif selected == str(self.basic_tab):
+            target = self.next_molecule_button
+        elif selected == str(self.enumeration_tab):
             target = self.start_button
         else:
             target = self.back_to_setup_button
@@ -761,9 +765,7 @@ class AdsorptionApp:
             return
         if previous is None:
             for widget in (self.start_button, self.cancel_button, self.back_to_setup_button,
-                           getattr(self, "next_substrate_button", None)):
-                if widget is None:
-                    continue
+                           self.next_substrate_button, self.next_molecule_button):
                 widget.pack_forget()
         else:
             previous.pack_forget()
@@ -2324,7 +2326,7 @@ class AdsorptionApp:
                               "task_name": "离线示例_Cu111_CO2", "conformers": 1,
                               "budget_per_stratum": 2, "off_symmetry": 0, "free_orientations": 1,
                               "distance_scales": [1.0], "max_denticity": 1})
-        self.status.set("示例已载入；确认结构后点击“生成吸附候选”。")
+        self.status.set("示例已载入。核对位点和吸附物后，进入生成设置。")
         self.notebook.select(self.site_tab)
         self.preview_surface_input()
 

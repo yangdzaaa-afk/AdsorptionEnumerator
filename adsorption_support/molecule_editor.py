@@ -86,7 +86,8 @@ class MoleculeEditor:
             ("显式氢", self.hydrogens, ("自动", "0", "1", "2", "3", "4"))), 1):
             ttk.Label(props, text=title).grid(row=row, column=0, sticky="w", padx=(0, 6), pady=2)
             ttk.Combobox(props, textvariable=variable, values=values, width=5).grid(row=row, column=1, sticky="w")
-        ttk.Button(props, text="应用属性", command=self.apply_atom).grid(row=4, column=0, columnspan=2, sticky="w", pady=(5, 0))
+        self.apply_atom_button = ttk.Button(props, text="应用属性", command=self.apply_atom)
+        self.apply_atom_button.grid(row=4, column=0, columnspan=2, sticky="w", pady=(5, 0))
         self.canvas = tk.Canvas(box, background="white", highlightthickness=1,
                                 highlightbackground="#CBD5E1", takefocus=True,
                                 scrollregion=(-12000, -12000, 12000, 12000), confine=False)
@@ -192,17 +193,22 @@ class MoleculeEditor:
     def select(self, indices, primary=None):
         self.selected_atoms = set(indices)
         self.selected = primary if primary in self.selected_atoms else min(self.selected_atoms, default=None)
+        if self.selected is not None:
+            self.element.set(self.drawing["atoms"][self.selected]["symbol"])
+        self._refresh_atom_properties()
+        self.redraw()
+
+    def _refresh_atom_properties(self):
         if self.selected is None:
             self.atom_status.set("从画布选择原子")
         else:
             record = self.drawing["atoms"][self.selected]
             valence = f"  ·  价态 {self.checked_valences[self.selected]}" if self.selected < len(self.checked_valences) else ""
             self.atom_status.set(f"{record['symbol']}  #{self.selected + 1}  ·  已选 {len(self.selected_atoms)}{valence}")
-            for variable, key, default in ((self.element, "symbol", "C"), (self.charge, "charge", 0),
-                                           (self.radicals, "radicals", 0), (self.hydrogens, "hydrogens", -1)):
+            for variable, key, default in ((self.charge, "charge", 0), (self.radicals, "radicals", 0),
+                                           (self.hydrogens, "hydrogens", -1)):
                 value = record.get(key, default)
                 variable.set("自动" if key == "hydrogens" and value == -1 else str(value))
-        self.redraw()
 
     def key(self, event):
         symbol = event.keysym.upper()
@@ -380,6 +386,8 @@ class MoleculeEditor:
             self.changed()
         else:
             self.redraw()
+        if gesture == "bond":
+            self._refresh_atom_properties()
 
     def cancel_gesture(self):
         if self.gesture in {"move", "bond"}:
@@ -399,9 +407,9 @@ class MoleculeEditor:
             self.status.set("请输入整数电荷、0–8 个自由基电子及显式氢数。")
             return
         self.checkpoint()
-        self.drawing["atoms"][self.selected].update(symbol=self.element.get().strip(),
-            charge=charge, radicals=radicals, hydrogens=hydrogens)
+        self.drawing["atoms"][self.selected].update(charge=charge, radicals=radicals, hydrogens=hydrogens)
         self.changed()
+        self._refresh_atom_properties()
 
     def delete_selected(self):
         indices = self.active_atoms()
