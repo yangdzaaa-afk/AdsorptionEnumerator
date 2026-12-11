@@ -513,49 +513,50 @@ class SitePanel:
         self.change_selection({s["symmetry_group"] for s in self.rows})
         self.status.set("已选择保守对称组代表；多齿搜索建议保留完整位点池，以覆盖不同距离和方向的组合。")
 
-    def apply(self, *, full_pool=False, advance=True):
-        if not self.result or self.busy:
-            if self.busy:
-                self.status.set("请等位点分析完成后再应用搜索范围。")
-            return
+    def scope_settings(self, current, *, full_pool=False):
+        if self.busy:
+            raise ValueError("请等位点分析完成后再使用搜索范围。")
+        if not self.result:
+            raise ValueError(self.status.get())
         if not self.selected_ids and not full_pool:
-            self.status.set("请至少选择一个位点，或返回基底页明确使用完整位点池。")
-            return
-        if not self.app._can_accept_drop():
-            self.status.set("请等待当前生成或结果操作结束后再应用位点库。")
-            return
-        current = self.app._settings_snapshot()
+            raise ValueError("请至少选择一个位点，或返回基底页明确使用完整位点池。")
         if not self.matches_settings(current):
-            self.status.set("基底或位点设置已变化，请重新分析后再应用。")
-            return
+            raise ValueError("基底或位点设置已变化，请重新分析后再应用。")
         params = self.result["catalog"]["parameters"]
         # A library is an explicit source; generation checks substrate and
         # matching sampling settings again before using any saved endpoint.
-        selected = self.app.values["surface_side"].get()
+        selected = current["surface_side"]
         side = {"上表面": "top", "下表面": "bottom", "双面": "both"}.get(selected, selected)
         if (params["side"] != side or params["off_symmetry"] != int(current["off_symmetry"])
             or params["seed"] != int(current["seed"]) or set(params["site_types"]) != set(current["site_types"])):
-            self.status.set("此位点库的吸附侧、偏心采样或种子与当前设置不同，请重新分析。")
-            return
+            raise ValueError("此位点库的吸附侧、偏心采样或种子与当前设置不同，请重新分析。")
         mode = "pool" if full_pool else next(key for key, label in self.selection_modes.items()
                                                 if label == self.selection_mode.get())
         if mode == "combination" and not 2 <= len(self.selected_ids) <= 3:
-            self.status.set("指定多齿组合需要恰好选择 2–3 个位点；一般多选请使用限定结合中心池。")
+            raise ValueError("指定多齿组合需要恰好选择 2–3 个位点。一般多选请使用限定结合中心池。")
+        sampling = next(key for key, label in self.sampling_policies.items() if label == self.sampling_policy.get())
+        # The complete pool includes long-range images used by multidentate placement.
+        ids = [] if full_pool else sorted(self.selected_ids)
+        return {"site_catalog": self.result["path"], "site_sampling_policy": sampling,
+                "selected_site_ids": ",".join(ids), "site_selection_mode": mode,
+                "site_combinations": json.dumps([ids] if mode == "combination" else [])}
+
+    def apply(self, *, full_pool=False, advance=True):
+        if not self.app._can_accept_drop():
+            self.status.set("请等待当前生成或结果操作结束后再应用位点库。")
+            return
+        try:
+            scope = self.scope_settings(self.app._settings_snapshot(), full_pool=full_pool)
+        except ValueError as error:
+            self.status.set(str(error))
             return
         if full_pool:
             self.change_selection(set())
             self.selection_mode.set(self.selection_modes["pool"])
         self.scope_pending = False
-        self.app.values["site_catalog"].set(self.result["path"])
-        self.app.values["site_sampling_policy"].set(next(key for key, label in self.sampling_policies.items()
-                                                         if label == self.sampling_policy.get()))
-        ids = sorted(self.selected_ids)
-        # Selecting the complete catalog means the entire periodic surface,
-        # including long-range images required by multidentate placement.
-        self.app.values["selected_site_ids"].set("" if full_pool else ",".join(ids))
-        self.app.values["site_selection_mode"].set(mode)
-        self.app.values["site_combinations"].set(json.dumps([ids] if mode == "combination" else []))
-        self.status.set("当前任务使用完整位点库。" if full_pool else f"当前任务使用 {len(ids)} 个指定位置。")
+        for field, value in scope.items():
+            self.app.values[field].set(value)
+        self.status.set("当前任务使用完整位点库。" if full_pool else f"当前任务使用 {len(self.selected_ids)} 个指定位置。")
         self.app.status.set(self.status.get())
         if advance:
             self.app.notebook.select(self.app.basic_tab)

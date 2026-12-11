@@ -761,6 +761,8 @@ class AdsorptionApp:
         if (selected == str(self.enumeration_tab) and getattr(self, "_site_panel", None) is not None
                 and self._can_accept_drop()):
             self._apply_pending_site_scope()
+        elif selected == str(getattr(self, "results_tab", None)):
+            self._update_result_settings_notice(self._settings_snapshot())
         if self.running or getattr(self, "_queue_running", False):
             target = self.cancel_button
         elif hasattr(self, "site_tab") and selected == str(self.site_tab):
@@ -1600,6 +1602,18 @@ class AdsorptionApp:
             raise InputError("site_catalog", self._site_panel.status.get())
         return parse_settings(self._settings_snapshot())
 
+    def _settings_with_site_draft(self, values):
+        if self._site_panel.scope_pending:
+            return {**values, **self._site_panel.scope_settings(values)}
+        return values
+
+    def _settings_for_export(self):
+        try:
+            return self._settings_with_site_draft(self._settings_snapshot())
+        except ValueError as error:
+            self.status.set(str(error))
+            return None
+
     def _refresh_recent(self):
         if not hasattr(self, "recent_combo"):
             return
@@ -1636,8 +1650,11 @@ class AdsorptionApp:
             self.status.set("最近任务目录不存在；请确认目录仍在原位置，或选择打开已有结果。")
 
     def copy_cli(self):
+        settings = self._settings_for_export()
+        if settings is None:
+            return
         try:
-            command = cli_command(self._settings_snapshot(), script=Path(__file__).parent.parent / "adsorption-C.py")
+            command = cli_command(settings, script=Path(__file__).parent.parent / "adsorption-C.py")
         except (OSError, ValueError, TypeError) as error:
             messagebox.showerror("CLI 复制失败", str(error), parent=self.root)
             return
@@ -1721,7 +1738,9 @@ class AdsorptionApp:
         if baseline is None:
             messagebox.showinfo("设置比较", "此结果缺少生成设置记录。", parent=self.root)
             return
-        current = self._settings_snapshot()
+        current = self._settings_for_export()
+        if current is None:
+            return
         changes = compare_settings(baseline, {key: current.get(key) for key in baseline})
         if not changes:
             messagebox.showinfo("设置比较", "当前设置与上次生成相同。", parent=self.root)
@@ -2130,7 +2149,14 @@ class AdsorptionApp:
 
     def _update_result_settings_notice(self, values):
         baseline = self._run_settings_snapshot or {}
-        changed = self.result is not None and any(values.get(key) != value for key, value in baseline.items())
+        changed = False
+        if self.result is not None and baseline:
+            try:
+                current = self._settings_with_site_draft(values)
+            except ValueError:
+                changed = True
+            else:
+                changed = any(current.get(key) != value for key, value in baseline.items())
         visible = bool(self.result_settings_button.winfo_manager())
         if changed and not visible:
             self.result_settings_button.grid()
@@ -2344,10 +2370,13 @@ class AdsorptionApp:
             self._configuration_origin = "加载/复用设置（以实际参数为准）"
 
     def save_settings(self):
+        settings = self._settings_for_export()
+        if settings is None:
+            return
         path = filedialog.asksaveasfilename(parent=self.root, title="保存可复用设置", defaultextension=".json", filetypes=(("JSON", "*.json"),))
         if path:
             try:
-                atomic_json(path, {"schema_version": SETTINGS_VERSION, "settings": self._settings_snapshot()})
+                atomic_json(path, {"schema_version": SETTINGS_VERSION, "settings": settings})
                 self.status.set(f"设置已保存：{path}")
             except (OSError, ValueError, TypeError) as error:
                 self.status.set(f"设置保存失败：{error}")

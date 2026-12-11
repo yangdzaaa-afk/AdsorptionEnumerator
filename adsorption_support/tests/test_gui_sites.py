@@ -1,4 +1,5 @@
 """One shared viewport, no molecule prerequisite, real reusable site pool."""
+import json
 from pathlib import Path
 import time
 
@@ -114,7 +115,7 @@ def test_clearing_selection_cannot_silently_apply_all_sites(ui_root, tmp_path):
         panel.close()
 
 
-def test_invalid_combination_does_not_partly_apply_catalog(ui_root, tmp_path):
+def test_invalid_combination_does_not_partly_apply_catalog(ui_root, tmp_path, monkeypatch):
     source = Path(__file__).parents[1] / "examples/POSCAR_Cu111"
     app = gui.create_app(ui_root, lambda **kwargs: None, dict(gui.DEFAULTS,
         poscar=str(source), output=str(tmp_path / "output"), off_symmetry=0))
@@ -135,6 +136,16 @@ def test_invalid_combination_does_not_partly_apply_catalog(ui_root, tmp_path):
         assert app.search_scope.get().startswith("待确认")
         with pytest.raises(gui.InputError, match="2–3"):
             app.collect_config()
+        settings_file = tmp_path / "scope.json"
+        monkeypatch.setattr(gui.filedialog, "asksaveasfilename", lambda **kw: str(settings_file))
+        clipboard = ["existing clipboard contents"]
+        monkeypatch.setattr(ui_root, "clipboard_clear", clipboard.clear)
+        monkeypatch.setattr(ui_root, "clipboard_append", clipboard.append)
+        app.save_settings()
+        assert not settings_file.exists()
+        app.copy_cli()
+        assert clipboard == ["existing clipboard contents"]
+        assert "2–3" in app.status.get()
         panel.selection_mode.set("限定结合中心池")
         config = app.collect_config()
         assert config["options"]["selected_site_ids"] == (panel.rows[0]["site_id"],)
@@ -144,6 +155,54 @@ def test_invalid_combination_does_not_partly_apply_catalog(ui_root, tmp_path):
             app.collect_config()
         assert panel.apply(full_pool=True, advance=False)
         assert app.collect_config()["options"]["selected_site_ids"] == ()
+    finally:
+        panel.close()
+
+
+def test_saving_and_copying_uses_visible_site_draft_without_changing_it(ui_root, tmp_path, monkeypatch):
+    source = Path(__file__).parents[1] / "examples/POSCAR_Cu111"
+    app = gui.create_app(ui_root, lambda **kwargs: None, dict(gui.DEFAULTS,
+        poscar=str(source), output=str(tmp_path / "output"), off_symmetry=0))
+    app.analyze_substrate_sites()
+    panel = app._site_panel
+    try:
+        wait(ui_root, lambda: not panel.busy)
+        app._task_kind = "generate"
+        app._submitted_settings = app._settings_snapshot()
+        app._finished(base_gui._result(tmp_path), [], False)
+        app.notebook.select(app.site_tab)
+        ui_root.update()
+        selected = sorted(site["site_id"] for site in panel.rows[:2])
+        panel.add_sites(selected)
+        panel.selection_mode.set("指定所选多齿组合")
+        app.notebook.select(app.results_tab)
+        ui_root.update()
+        assert app.result_settings_button.winfo_manager() == "grid"
+        compared = []
+        monkeypatch.setattr(gui.messagebox, "showinfo", lambda _title, text, **kw: compared.append(text))
+        app.result_settings_button.invoke()
+        assert ",".join(selected) in compared[0]
+        app.notebook.select(app.site_tab)
+        ui_root.update()
+        settings_file = tmp_path / "scope.json"
+        monkeypatch.setattr(gui.filedialog, "asksaveasfilename", lambda **kw: str(settings_file))
+        clipboard = []
+        monkeypatch.setattr(ui_root, "clipboard_clear", clipboard.clear)
+        monkeypatch.setattr(ui_root, "clipboard_append", clipboard.append)
+        app.save_settings()
+        saved = json.loads(settings_file.read_text(encoding="utf-8"))["settings"]
+        assert saved["site_catalog"] == panel.result["path"]
+        assert saved["site_selection_mode"] == "combination"
+        assert json.loads(saved["site_combinations"]) == [selected]
+        assert saved["selected_site_ids"].split(",") == selected
+        app.copy_cli()
+        assert "--site-selection-mode combination" in clipboard[0]
+        assert f"--site-ids {' '.join(selected)}" in clipboard[0]
+        assert panel.scope_pending and not app.values["site_catalog"].get()
+        assert app.notebook.select() == str(app.site_tab)
+        monkeypatch.setattr(gui.filedialog, "askopenfilename", lambda **kw: str(settings_file))
+        app.load_settings()
+        assert app.collect_config()["options"]["site_combinations"] == [selected]
     finally:
         panel.close()
 
