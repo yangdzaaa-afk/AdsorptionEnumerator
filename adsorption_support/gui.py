@@ -615,6 +615,7 @@ class AdsorptionApp:
         self._reference_camera_sync = False
         self._reference_window = None
         self._reference_previews = []
+        self._comparison_inspector = None
         self.note_text = tk.StringVar(root, value="")
         self.atom_text = tk.StringVar(root, value="点击三维结构中的原子查看编号。")
         self.compare_text = tk.StringVar(root, value="可固定一个参考构型，与当前构型比较接触和取向。")
@@ -884,6 +885,12 @@ class AdsorptionApp:
         tabs = (self.site_tab, self.basic_tab, self.enumeration_tab, self.results_tab)
         editor = self._molecule_editor
         panel = self._site_panel
+        panels = []
+        for tab in tabs:
+            panes = self.workspaces[str(tab)]
+            visible = self._result_panes_for_restore() if tab is self.results_tab else panes.panes()
+            panels.append({"widths": panes.widths, "left": str(panes.left) in visible,
+                           "right": str(panes.right) in visible})
         queue_panel = getattr(self, "_queue_panel", None)
         has_queue = queue_panel is not None and not queue_panel._closed
         queue_inputs = queue_panel._source() if has_queue else None
@@ -891,9 +898,7 @@ class AdsorptionApp:
         queue_result = (queue_panel.result or {}) if has_queue else {}
         return {"theme": self.theme.get(), "workspace": self.notebook.index(self.notebook.select()),
                 "result": self.result.get("output") if self.result else None,
-                "panels": [{"widths": panes.widths, "left": str(panes.left) in panes.panes(),
-                            "right": str(panes.right) in panes.panes()}
-                           for tab in tabs if (panes := self.workspaces.get(str(tab)))],
+                "panels": panels,
                 "settings_scroll": self._form_canvases[str(self.enumeration_tab)].yview()[0],
                 "drawing": editor.drawing, "drawing_source": editor.import_text.get(),
                 "drawing_applied": not editor.has_draft,
@@ -1007,9 +1012,17 @@ class AdsorptionApp:
                 self._refresh_theme()
 
     def _toggle_workspace_panes(self, side=None):
-        panes = self.workspaces.get(self.notebook.select())
-        if self.notebook.select() == str(self.results_tab) and side is None:
-            self.toggle_preview_size()
+        page = self.notebook.select()
+        panes = self.workspaces.get(page)
+        if page == str(self.results_tab):
+            if side is None or self._expanded_preview:
+                self.toggle_preview_size()
+            if side is None:
+                return
+            if side == "right" and self._reference_window is not None:
+                self._comparison_inspector = "pinned" if str(panes.right) not in panes.panes() else None
+            panes.toggle(getattr(panes, side))
+            self._layout_result_comparison()
         elif panes is not None:
             panes.toggle(getattr(panes, side) if side else None)
 
@@ -1332,6 +1345,8 @@ class AdsorptionApp:
         self.browser_area.rowconfigure(0, weight=1)
         self.browser_split = WorkspacePanes(self.browser_area, widths=(310, 195))
         self.browser_split.grid(row=0, column=0, sticky="nsew")
+        for sequence in ("<Configure>", "<ButtonRelease-1>"):
+            self.browser_split.bind(sequence, self._layout_result_comparison, add="+")
         self.workspaces[str(frame)] = self.browser_split
         table_frame = self.browser_split.left
         table_frame.grid_propagate(False)
@@ -1343,10 +1358,13 @@ class AdsorptionApp:
         preview_title = ttk.Frame(self.preview_frame)
         preview_title.grid(row=0, column=0, sticky="ew", padx=(8, 0))
         preview_title.columnconfigure(0, weight=1)
-        self.preview_title = tk.StringVar(self.root, value="三维结构 · 选中构型即可查看")
-        ttk.Label(preview_title, textvariable=self.preview_title, wraplength=450).grid(row=0, column=0, sticky="w")
-        self.expand_button = ttk.Button(preview_title, text="放大 / 详情", command=self.toggle_preview_size)
-        self.expand_button.grid(row=0, column=1, padx=(6, 0))
+        self.preview_title = tk.StringVar(self.root, value="三维结构")
+        _wrap(ttk.Label(preview_title, textvariable=self.preview_title, justify="left"), minimum=1).grid(
+            row=0, column=0, sticky="ew")
+        self.compare_button = ttk.Button(preview_title, text="同视角对照", command=self.toggle_reference)
+        self.compare_button.grid(row=0, column=1, padx=(6, 0))
+        self.expand_button = ttk.Button(preview_title, text="放大查看", command=self.toggle_preview_size)
+        self.expand_button.grid(row=0, column=2, padx=(6, 0))
         self.embedded_preview = make_embedded_preview(
             self.preview_frame, on_expand=self.toggle_preview_size,
             on_key=self._browser_key, on_error=self._preview_error,
@@ -1368,8 +1386,6 @@ class AdsorptionApp:
         self.group_button.pack(fill="x", pady=3)
         ttk.Separator(inspector).pack(fill="x", pady=7)
         ttk.Button(inspector, text="固定参考", command=self.pin_reference).pack(fill="x", pady=3)
-        self.compare_button = ttk.Button(inspector, text="同视角对照", command=self.toggle_reference)
-        self.compare_button.pack(fill="x", pady=3)
         ttk.Button(inspector, text="初态 / 终点对照", command=self.compare_parent).pack(fill="x", pady=3)
         ttk.Button(inspector, text="能量分布", command=self.show_energy_distribution).pack(fill="x", pady=3)
         ttk.Button(inspector, text="搜索覆盖", command=self.show_search_coverage).pack(fill="x", pady=3)
@@ -4228,6 +4244,34 @@ class AdsorptionApp:
         current = self._result_rows[self._current_index]
         self.compare_text.set(f"参考 #{reference.get('candidate_id', self._reference_index + 1)}：{_contact_summary(reference)}；最近 {_nearest_summary(reference)}\n当前：{_contact_summary(current)}；最近 {_nearest_summary(current)}\n取向差异：{'相同记录' if reference.get('orientation') == current.get('orientation') else '不同（完整记录见详情）'}")
 
+    def _comparison_controls_changed(self):
+        comparing = self._reference_window is not None
+        self.compare_button.configure(text="关闭对照" if comparing else "同视角对照")
+        title = "放大对照" if comparing else "放大查看"
+        self.expand_button.configure(text="返回列表 · Esc" if self._expanded_preview else title)
+
+    def _result_panes_for_restore(self):
+        if self._expanded_preview:
+            return self._visible_result_panes
+        visible = self.browser_split.panes()
+        if self._comparison_inspector == "collapsed":
+            return (*visible, str(self.browser_split.right))
+        return visible
+
+    def _layout_result_comparison(self, _event=None):
+        if self._reference_window is None or self._expanded_preview or self._comparison_inspector == "pinned":
+            return
+        panes = self.browser_split
+        visible = self._result_panes_for_restore()
+        if str(panes.right) not in visible:
+            return
+        left_width = panes.widths[0] if str(panes.left) in visible else 0
+        # Allow about 220 logical pixels per structure before showing the inspector.
+        collapse = panes.winfo_width() - left_width - panes.widths[1] < 440
+        if collapse != (self._comparison_inspector == "collapsed"):
+            self._comparison_inspector = "collapsed" if collapse else None
+            panes.toggle(panes.right)
+
     def _close_reference_window(self, *, preserve_camera=True):
         """Return the current viewport to its original grid cell."""
         previews = tuple(self._reference_previews)
@@ -4246,7 +4290,10 @@ class AdsorptionApp:
         if window is not None and self.embedded_preview in previews:
             self.embedded_preview.grid(in_=self.preview_frame, row=1, column=0, sticky="nsew")
             self.embedded_preview.set_comparing(False)
-            self.compare_button.configure(text="同视角对照")
+            if self._comparison_inspector == "collapsed":
+                self.browser_split.toggle(self.browser_split.right)
+            self._comparison_inspector = None
+            self._comparison_controls_changed()
         for preview in previews:
             if preview is self.embedded_preview:
                 continue
@@ -4291,8 +4338,12 @@ class AdsorptionApp:
         if self._reference_window is not None:
             self._close_reference_window()
             self._queue_browser_save()
-        else:
-            self.show_reference()
+            self.status.set("已关闭对照。")
+        elif self._reference_index is None and self._current_index is not None:
+            self.pin_reference()
+            self.status.set("已固定当前为参考。选择另一构型，再点按「同视角对照」。")
+        elif self.show_reference() is not None:
+            self.status.set("拖动或缩放任一视口，可同步两个视角。")
 
     def compare_parent(self):
         if self.pin_parent():
@@ -4326,7 +4377,8 @@ class AdsorptionApp:
             self.embedded_preview.set_comparing(True)
             self._reference_window = host
             self._reference_previews = [preview, self.embedded_preview]
-            self.compare_button.configure(text="关闭对照")
+            self._comparison_controls_changed()
+            self._layout_result_comparison()
         reference = self._result_rows[self._reference_index]
         self.reference_label.configure(text=f"参考 #{reference.get('display_id', reference.get('candidate_id', ''))}")
         preview = self._reference_previews[0]
@@ -4341,13 +4393,16 @@ class AdsorptionApp:
         return self._reference_window
 
     def toggle_preview_size(self):
+        visible = self._result_panes_for_restore()
         self._expanded_preview = not self._expanded_preview
         if self._expanded_preview:
             self.preview_detail_tabs.grid()
             self.browser_split._remember_widths()
-            self._visible_result_panes = tuple(self.browser_split.panes())
+            self._visible_result_panes = visible
+            if self._comparison_inspector == "collapsed":
+                self._comparison_inspector = None
             for side in (self.browser_split.left, self.browser_split.right):
-                if str(side) in self._visible_result_panes:
+                if str(side) in self.browser_split.panes():
                     self.browser_split.forget(side)
             self._escape_binding = self.root.bind("<Escape>", lambda _event: self._browser_key("Escape"), add="+")
             self._hidden_result_widgets = [widget for widget in self.results_tab.winfo_children()
@@ -4372,11 +4427,12 @@ class AdsorptionApp:
             self.results_tab.rowconfigure(6, weight=0)
             for widget in self._hidden_result_widgets:
                 widget.grid()
+            self._layout_result_comparison()
             selected = self.tree.selection()
             if selected:
                 self.tree.see(selected[0])
             self.tree.focus_set()
-        self.expand_button.configure(text="返回列表 · Esc" if self._expanded_preview else "放大 / 详情")
+        self._comparison_controls_changed()
         self.embedded_preview.set_expanded(self._expanded_preview)
 
     def _preview_error(self, message):

@@ -333,7 +333,8 @@ def run(evidence, work, *, record=False):
             app.tree.event_generate("<Button-1>", x=x + cell_width // 2, y=y + cell_height // 2)
             assert len(app._checked_files) == 1
             app.toggle_favorite()
-            app.pin_reference()
+            app.compare_button.invoke()
+            assert app._reference_index == app._current_index
             app._browser_key("Down")
             assert app._reference_index != app._current_index
             comparison_files = [app._result_rows[index]["file"] for index in (app._reference_index, app._current_index)]
@@ -367,10 +368,27 @@ def run(evidence, work, *, record=False):
             root.geometry(compact_size)
             wait_for(root, lambda: (root.winfo_width(), root.winfo_height()) == (min(820, width), min(690, height)))
             viewport_sizes["compact_comparison"] = [canvas_size(view) for view in app._reference_previews]
+            assert min(size[0] for size in viewport_sizes["compact_comparison"]) >= 220
+            assert app.tree.winfo_viewable() and app.export_selected_button.winfo_viewable()
+            assert str(app.browser_split.right) not in app.browser_split.panes()
+            assert app._desktop_snapshot()["panels"][3]["right"]
+            assert app.compare_button.winfo_viewable() and app.compare_button.cget("text") == "关闭对照"
             capture("06a-comparison-compact")
+            app.expand_button.invoke()
+            wait_for(root, lambda: app._expanded_preview and not app.tree.winfo_viewable())
+            app._browser_key("Escape")
+            wait_for(root, lambda: not app._expanded_preview and app.tree.winfo_viewable() and comparison_ready())
+            assert app._desktop_snapshot()["panels"][3]["right"]
+            assert camera_view(reference_view) == camera_view(current_view)
+            assert len(app._checked_files) == 1
+            app._browser_key("Down")
+            comparison_files[1] = app._result_rows[app._current_index]["file"]
+            wait_for(root, comparison_ready)
+            assert len(app._checked_files) == 1
             app.theme.set("dark")
             app._refresh_theme()
-            app.toggle_reference()
+            app.compare_button.invoke()
+            assert str(app.browser_split.right) in app.browser_split.panes()
             root.geometry(compact_size)
             viewport = app.embedded_preview
             wait_for(root, lambda: viewport.canvas.winfo_width() >= 280 and viewport._image is not None
