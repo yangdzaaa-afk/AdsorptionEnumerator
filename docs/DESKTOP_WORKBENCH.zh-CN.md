@@ -25,13 +25,13 @@ Windows 验收可在真实交互桌面执行同样的命令。仓库的 `Windows
 
 ## 云端检查点
 
-从 `codex/desktop-workbench` 取得本次源码。向该分支推送会运行 Windows 桌面工作流，验收包 `windows-workbench-evidence` 包含原生窗口截图、录屏、操作计时和 Qt 原型记录。入口命令使用仓库内置的 Cu(111) 示例。检查时可沿着「导入基底 → 三次点选 → 核对带电吸附物 → 生成 → 同视角比较 → 勾选并导出」复跑。
+从 `codex/desktop-workbench` 取得本次源码。在 Windows 桌面工作流中选择对应提交，下载 `windows-workbench-evidence`。验收包包含原生窗口截图、连续录屏、逐步计时和 Qt 原型记录。复跑时使用仓库内置的 Cu(111) 示例，模拟「导入基底 → 三次点选 → 核对带电吸附物 → 调整预算 → 生成 → 同视角比较 → 勾选并导出」。[Windows 桌面工作流](https://github.com/yangdzaaa-afk/AdsorptionEnumerator/actions/workflows/windows-desktop-evidence.yml?query=branch%3Acodex%2Fdesktop-workbench)
 
 请在首次使用者试用记录里保留任务起止时间、完成或卡住的步骤、点击和键盘操作次数、返回和求助次数，以及操作系统、显示比例和窗口尺寸。Windows 运行器提供可复查的操作记录，首次使用者的现场记录仍由试用者提供。
 
-## macOS 原型与发布选择
+## Qt 原型与发布选择
 
-工作台以现有 Tk 桌面入口交付。PySide6 6.12 的原型在 macOS 27.2 arm64 Retina 验证了停靠面板、结果视图和分子快捷键。直接使用 `QVTKRenderWindowInteractor` 时首帧卡在 `vtkCocoaRenderWindow::Frame` 的 OpenGL 提交路径。同一原型使用离屏 VTK 时能完成渲染和窗口采集。Qt 默认桌面入口的迁移判断仍需 Windows 原型和更长的真实操作验收。
+工作台沿用 Tk 桌面入口。PySide6 6.12 的原型在 macOS Retina 和 Windows 托管桌面验证了停靠面板、结果视图和分子快捷键。离屏 VTK 在两台机器上完成渲染和窗口采集。在 macOS 直接使用 `QVTKRenderWindowInteractor` 时，首帧卡在 `vtkCocoaRenderWindow::Frame` 的 OpenGL 提交路径。
 
 ## 2026-12-11 本地记录
 
@@ -43,10 +43,19 @@ Windows 验收可在真实交互桌面执行同样的命令。仓库的 `Windows
 | 从初始状态选择三个指定位置 | 4 次，含清除全选 | 3 次实际三维点选 |
 | 选中碳后改为氮 | 2 步 | 1 次按键 |
 
-当前工作台的三次点选分别收到约 113、184 和 259 ms 的选择反馈，C→N 约 2 ms，带电绘图到三维约 1.4 秒。Cu(111) 与 CO₂ 生成并显示首个候选约 1.17 秒。连续原生窗口录屏、深浅色截图和原始计时保存在本地 `evidence/desktop-workbench-20261211`。
+首次完成的跨平台回放使用同一 Cu(111) 与 CO₂ 示例。每台机器各运行一次，窗口系统与渲染环境有差异。三次点选计时包含三维标记刷新。原始截图、连续录屏及逐步计时见本地 `evidence/desktop-workbench-20261211/macos-replay-verified` 和 [Windows 验收包](https://github.com/yangdzaaa-afk/AdsorptionEnumerator/actions/runs/48735357226/artifacts/16496513222)。
 
-20,000 行表格使用实际结果字段构造了压力测试数据。五次测量的中位数为首次分页 107 ms、按类别过滤并重绘 45 ms、翻页 42 ms。这组测量覆盖表格与筛选。实际三维显示和同视角切换见录屏。Windows 原生桌面和首次使用者现场操作尚待验收。
+| 操作 | macOS Retina | Windows 托管桌面 |
+| --- | ---: | ---: |
+| 拖入基底到首帧 | 1.88 s | 2.13 s |
+| 三次点选各自的反馈 | 173 / 179 / 270 ms | 213 / 230 / 323 ms |
+| C→N | 2 ms | 5 ms |
+| 带电绘图到三维 | 1.41 s | 2.02 s |
+| 生成并显示首个候选 | 1.18 s | 1.95 s |
+| 导出一个 POSCAR | 162 ms | 213 ms |
+| 写入失败后显示修复入口 | 200 ms | 350 ms |
+| Qt 原型三维页渲染和截图 | 89 ms | 420 ms |
 
-`tools/verify.py all` 完成 Ruff、计算、Tk、渲染和 X11 组，共 1,789 项通过、4 项跳过。另行关闭并重建桌面窗口，从本地记录核对当前工作区、输入草稿、队列文本、结果勾选、收藏及备注恢复。
+20,000 行表格使用实际结果字段构造了压力测试数据。五次测量的中位数为首次分页 107 ms、按类别过滤并重绘 45 ms、翻页 42 ms。同视角对照见两平台录屏。
 
-检查点另用 macOS 原生窗口确认了勾选导出和真实写入故障。一个 POSCAR 在约 156 ms 内导出，源文件及导出文件分别与清单散列一致。输出路径的上级是普通文件时，约 211 ms 后显示失败原因和「更改输出目录」入口。已有构型和勾选仍可浏览，入口将焦点置于输出设置。本机复跑记录位于 `evidence/desktop-workbench-20261211/checkpoint-macos`。
+本地关闭并重建工作台后恢复了当前工作区、输入草稿、队列文本、结果勾选、收藏及备注。两平台回放还核对了源 POSCAR 与导出文件的清单散列。人为将输出目录的上级设成普通文件时，程序保留已有构型和勾选，并通过「更改输出目录」聚焦对应设置。当前采集脚本在 `desktop.json` 记录窗口尺寸和常用预算调整计时。

@@ -168,7 +168,7 @@ def remote_preview():
 
 def _bounded_size(value, interacting=False, *, remote=None):
     width, height = value or (800, 600)
-    width, height = max(240, int(width)), max(180, int(height))
+    width, height = max(64, int(width)), max(64, int(height))
     remote = remote_preview() if remote is None else remote
     maximum = ((400, 300) if interacting else (720, 540)) if remote else ((650, 488) if interacting else (1600, 1200))
     scale = min(1.0, maximum[0] / width, maximum[1] / height)

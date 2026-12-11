@@ -19,6 +19,7 @@ def test_remote_preview_bounds_preserve_the_requested_aspect_ratio(size, interac
 def test_local_viewport_budget_is_retained():
     assert preview_worker._bounded_size((1600, 1200), remote=False) == (1600, 1200)
     assert preview_worker._bounded_size((1600, 1200), True, remote=False) == (650, 488)
+    assert preview_worker._bounded_size((280, 110), remote=False) == (280, 110)
 
 
 @pytest.mark.parametrize("render_size", [(720, 540), (400, 300)])

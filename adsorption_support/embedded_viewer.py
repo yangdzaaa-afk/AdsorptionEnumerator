@@ -373,10 +373,10 @@ class EmbeddedPreview(ttk.Frame):
             self.export_png(path)
 
     def _size(self):
-        width, height = max(240, self.canvas.winfo_width()), max(180, self.canvas.winfo_height())
+        width, height = max(64, self.canvas.winfo_width()), max(64, self.canvas.winfo_height())
         maximum = (720, 540) if self._remote_preview else ((1600, 1200) if self._expanded else (1100, 825))
         scale = min(1.0, maximum[0] / width, maximum[1] / height)
-        return [max(240, int(width * scale)), max(180, int(height * scale))]
+        return [max(64, int(width * scale)), max(64, int(height * scale))]
 
     def load(self, path, metadata_path=None, camera_key=None, candidate=None):
         """Select a POSCAR without waiting for parsing or GPU work."""

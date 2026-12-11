@@ -132,9 +132,10 @@ def run(evidence, work, *, record=False):
         guard.attach(root)
         root.report_callback_exception = lambda _kind, error, _tb: errors.append(str(error))
         app = gui.create_app(root, program.generate, choices, resolver_callback=program.resolve)
-        root.geometry("1240x840+35+45")
+        root.geometry("+12+12" if sys.platform == "win32" else "+35+45")
         root.lift()
         root.update()
+        window_sizes = {"initial": [root.winfo_width(), root.winfo_height()]}
         capture_lock = threading.Lock()
         capture_native = native_window_capture(root)
 
@@ -224,6 +225,16 @@ def run(evidence, work, *, record=False):
             assert app.values["site_catalog"].get() == catalog and not panel.busy
             assert tuple(ids) == app.collect_config()["options"]["selected_site_ids"]
             app.notebook.select(app.enumeration_tab)
+            root.update_idletasks()
+            budget = app._entries["max_candidates"]
+            assert budget.winfo_viewable()
+
+            def change_budget():
+                budget.delete(0, "end")
+                budget.insert(0, "64")
+
+            measure("edit_common_budget", change_budget, lambda: "总起点预算 64" in app.effective_settings_short.get())
+            assert app.collect_config()["options"]["max_candidates"] == 64
             capture("05-generation")
             measure("generate_and_show_first_structure", app.start_button.invoke,
                     lambda: not app.running and app.result and app.embedded_preview._image is not None)
@@ -238,10 +249,13 @@ def run(evidence, work, *, record=False):
             app.theme.set("dark")
             app._refresh_theme()
             app.toggle_reference()
-            root.geometry("820x690+35+45")
+            width, height = window_sizes["initial"]
+            root.geometry(f"{min(820, width)}x{min(690, height)}")
             viewport = app.embedded_preview
             wait_for(root, lambda: viewport.canvas.winfo_width() >= 280 and viewport._image is not None
-                     and viewport._image.width() <= viewport.canvas.winfo_width() + 2)
+                     and viewport._image.width() <= viewport.canvas.winfo_width()
+                     and viewport._image.height() <= viewport.canvas.winfo_height())
+            window_sizes["compact"] = [root.winfo_width(), root.winfo_height()]
             capture("07-dark-compact")
             assert app.embedded_preview.canvas.winfo_width() >= 280
             result = app.result["output"]
@@ -304,7 +318,7 @@ def run(evidence, work, *, record=False):
     if movie is not None:
         movie.save(evidence / "desktop-recording.gif")
     record = {"platform": platform.platform(), "tk": gui.tk.TkVersion, "actions": {"site_clicks": 3, "element_keypresses": 1},
-              "timing_ms": timing, "callback_errors": errors, "result": result}
+              "window_sizes_px": window_sizes, "timing_ms": timing, "callback_errors": errors, "result": result}
     (evidence / "desktop.json").write_text(json.dumps(record, ensure_ascii=False, indent=2), encoding="utf-8")
     return result
 

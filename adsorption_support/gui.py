@@ -648,8 +648,10 @@ class AdsorptionApp:
         from .site_panel import SitePanel
 
         self.root.title("AdsorptionEnumerator · 吸附构型工作台")
-        self.root.geometry("1240x840")
-        self.root.minsize(820, 690)
+        width = min(1240, self.root.winfo_screenwidth() - 40)
+        height = min(840, self.root.winfo_screenheight() - 78)
+        self.root.geometry(f"{width}x{height}")
+        self.root.minsize(min(820, width), min(690, height))
         self.root.columnconfigure(0, weight=1)
         self.root.rowconfigure(0, weight=1)
         self.theme = tk.StringVar(self.root, value=getattr(self, "_desktop_session", {}).get("theme", "system"))
@@ -1252,8 +1254,8 @@ class AdsorptionApp:
         ttk.Label(inspector, text="备注").pack(anchor="w", pady=(9, 1))
         ttk.Entry(inspector, textvariable=self.note_text, width=12).pack(fill="x")
         self.embedded_preview.grid(row=1, column=0, sticky="nsew", padx=(8, 0))
-        ttk.Label(self.preview_frame, text="拖动旋转 · 滚轮缩放 · ↑↓ 浏览 · 空格勾选 · 双击放大 / Esc 返回",
-                  wraplength=450).grid(row=2, column=0, sticky="ew", padx=(8, 0), pady=(5, 0))
+        ttk.Label(self.preview_frame, text="↑↓ 浏览 · 空格勾选").grid(
+            row=2, column=0, sticky="ew", padx=(8, 0), pady=(5, 0))
         detail_tabs = ttk.Notebook(self.preview_frame)
         self.preview_detail_tabs = detail_tabs
         detail_tabs.grid(row=3, column=0, sticky="ew", padx=(8, 0), pady=5)
