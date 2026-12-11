@@ -58,6 +58,7 @@ class SitePanel:
         self.scope_pending = False
         self.undo_stack, self.redo_stack = [], []
         self.active_site = None
+        self._site_camera_keys = set()
         self.view_mode = tk.StringVar(self.window, value="完整位点")
         self.manual_atoms = []
         self.manual_mode = tk.BooleanVar(self.window, value=False)
@@ -176,16 +177,27 @@ class SitePanel:
         self.selection_mode.trace_add("write", self.scope_edited)
         self.sampling_policy.trace_add("write", self.scope_edited)
 
-    def mount_preview(self):
+    def restore_camera_state(self, state):
+        cameras = state.get("cameras")
+        if isinstance(cameras, dict):
+            self._site_camera_keys.update(cameras)
+        self.preview.restore_state(state)
+
+    def mount_preview(self, *, reload=False):
         if self.closed:
             return
         self.preview.set_site_box_mode(self.box_mode.get())
-        if self.result and getattr(self.preview, "_path", None) != self.result["preview"][0]:
-            self.preview.load(*self.result["preview"], camera_key=f"surface|{self.source_key}")
+        if not self.result:
+            return
+        path, metadata = self.result["preview"]
+        if reload or getattr(self.preview, "_path", None) != str(Path(path).resolve()):
+            key = f"surface|{self.source_key}"
+            self.preview.load(path, metadata, camera_key=key)
             self.sync_sites()
             focus = getattr(self.preview, "choose_focus", None)
-            if callable(focus):
+            if key not in self._site_camera_keys and callable(focus):
                 focus("sites")
+            self._site_camera_keys.add(key)
 
     def sync_sites(self, site_id=None):
         if site_id is not None:
@@ -198,9 +210,10 @@ class SitePanel:
             visible = sorted({s[field] for s in self.rows})
         elif mode == "当前等价组":
             active = next((site for site in self.rows if site["site_id"] == self.active_site), None)
-            highlighted = sorted(site["site_id"] for site in self.rows
-                                 if active and site["exact_equivalence_id"] == active["exact_equivalence_id"])
-            visible = highlighted
+            if active is not None:
+                highlighted = sorted(site["site_id"] for site in self.rows
+                                     if site["exact_equivalence_id"] == active["exact_equivalence_id"])
+                visible = highlighted
         if self.filter.get() != "全部":
             matching = self.filtered_ids()
             visible = sorted(matching if visible is None else matching.intersection(visible))
@@ -337,7 +350,11 @@ class SitePanel:
         if self.busy:
             return
         path = filedialog.askopenfilename(parent=self.window.winfo_toplevel(), title="打开基底位点库", filetypes=(("JSON", "*.json"),))
-        if not path:
+        if path:
+            self.open_catalog(path)
+
+    def open_catalog(self, path):
+        if self.busy:
             return
         values = deepcopy(self.app._settings_snapshot())
         directory = self.directory
@@ -390,14 +407,18 @@ class SitePanel:
                 self.result = result
                 payload = result["catalog"]
                 self.rows = payload["sites"]
-                self.active_site = None
+                valid_ids = {site["site_id"] for site in self.rows}
+                if self.active_site not in valid_ids:
+                    self.active_site = None
                 applied = self.app.values["site_catalog"].get() == result["path"]
                 if applied and not self.scope_pending:
                     self.restore_scope(self.app._settings_snapshot())
                 else:
-                    self.selected_ids.intersection_update(s["site_id"] for s in self.rows)
-                self.show_page(0)
-                self.mount_preview()
+                    self.selected_ids.intersection_update(valid_ids)
+                self.show_page(self.page)
+                if self.active_site and self.tree.exists(self.active_site):
+                    self.tree.selection_set(self.active_site)
+                self.mount_preview(reload=True)
                 counts = "、".join(f"{TYPE_NAMES.get(k, k)} {v}" for k, v in payload["summary"]["by_type"].items())
                 self.status.set(f"{'复用缓存' if result['cache_hit'] else '分析完成'}：{len(self.rows)} 个完整位点；{counts}。"
                                 f"严格组 {payload['summary']['symmetry_groups']}；近似组 {payload['summary'].get('approximate_groups', len(self.rows))}。"

@@ -43,6 +43,8 @@ def test_parent_load_keeps_selection_but_clear_drops_it_without_camera_persisten
     preview._restore_next = {}
     preview._cameras = {}
     preview._camera_key = None
+    preview._view = "isometric"
+    preview._focus = "whole"
     preview._message = Mock()
     preview._send = Mock()
     preview._size = lambda: (320, 240)

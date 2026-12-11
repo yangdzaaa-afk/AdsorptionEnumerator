@@ -303,6 +303,76 @@ def test_real_site_workspace_reuses_viewport_and_generates_exact_clicked_site(tm
             app = root = None
 
 
+def test_relaunch_restores_manual_site_draft_equivalence_group_and_camera(tmp_path, monkeypatch):
+    pytest.importorskip("vtkmodules")
+    from adsorption_support import task_store
+
+    monkeypatch.setattr(task_store, "default_store_path", lambda: tmp_path / "task-history.json")
+    surface = Path(__file__).resolve().parents[1] / "examples/POSCAR_Cu111"
+    defaults = dict(gui.DEFAULTS, poscar=str(surface), adsorbate="", off_symmetry=0)
+    errors = []
+
+    def create(guard, settings=None):
+        try:
+            root = gui.tk.Tk()
+        except gui.tk.TclError as error:
+            pytest.skip(f"Tk display unavailable: {error}")
+        guard.attach(root)
+        root.report_callback_exception = lambda _kind, error, _tb: errors.append(str(error))
+        return root, gui.create_app(root, lambda **_kwargs: None, settings, resolver_callback=lambda **_kwargs: None)
+
+    def camera(view):
+        state = view.get_state()
+        return state["cameras"].get(state["camera_key"])
+
+    with MainThreadGC() as guard:
+        root, app = create(guard, defaults)
+        try:
+            panel, view = app._site_panel, app.input_preview
+            wait_for(root, lambda: panel.result and view._last_frame_info.get("site_count"))
+            panel.collect_atom({"poscar_index": 9, "image": [0, 0, 0]})
+            panel.manual_offset.set("0.12,0,0.2")
+            panel.add_manual()
+            wait_for(root, lambda: not panel.busy and any(site["sources"] == ["manual"] for site in panel.rows))
+            manual = next(site["site_id"] for site in panel.rows if site["sources"] == ["manual"])
+            catalog = panel.result["path"]
+            panel.toggle_site(manual)
+            panel.view_mode.set("当前等价组")
+            panel.sync_sites()
+            wait_for(root, lambda: view._last_frame_info.get("site_visible_count") == 1
+                     and view._last_frame_info.get("site_selected_count") == 1 and camera(view) and not view._request_pending)
+            initial = camera(view)
+            view.choose_view("side")
+            wait_for(root, lambda: camera(view) != initial and not view._request_pending)
+            saved_camera = camera(view)
+            assert panel.scope_pending
+        finally:
+            app.close()
+            wait_for(root, lambda: app._destroyed)
+        root = app = None
+
+        root, app = create(guard)
+        try:
+            panel, view = app._site_panel, app.input_preview
+            wait_for(root, lambda: panel.result and view._last_frame_info.get("site_count")
+                     and view._path == str(Path(panel.result["preview"][0]).resolve()) and not view._request_pending)
+            recovered = {"catalog": panel.result["path"] == catalog,
+                         "draft": panel.scope_pending and panel.selected_ids == {manual},
+                         "active": panel.active_site == manual and panel.tree.selection() == (manual,),
+                         "group": panel.view_mode.get() == "当前等价组" and view._last_frame_info["site_visible_count"] == 1,
+                         "camera": camera(view) == saved_camera}
+            assert all(recovered.values()), (recovered, saved_camera, camera(view))
+            view._image.write(str(tmp_path / "restored-manual-site.png"), format="png")
+            app.notebook.select(app.enumeration_tab)
+            wait_for(root, lambda: not panel.scope_pending)
+            assert app.values["site_catalog"].get() == catalog
+            assert app.values["selected_site_ids"].get() == manual
+            assert not errors, errors
+        finally:
+            app.close()
+            wait_for(root, lambda: app._destroyed)
+
+
 
 def test_preflight_gate_and_persistent_input_selection_with_real_worker(tmp_path):
     pytest.importorskip("vtkmodules")

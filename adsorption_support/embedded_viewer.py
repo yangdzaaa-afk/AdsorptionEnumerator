@@ -169,6 +169,7 @@ class EmbeddedPreview(ttk.Frame):
         self._camera_key = None
         self._cameras = {}
         self._restore_next = {}
+        self._camera_restore_request = None
         self._silent_camera_requests = set()
         self._candidate = {}
         self._selection = []
@@ -286,6 +287,7 @@ class EmbeddedPreview(ttk.Frame):
     def get_state(self):
         return {"schema_version": "adsorption-preview-state-1",
                 "display": {key: variable.get() for key, variable in self.display.items()},
+                "view": self._view, "focus": self._focus,
                 "camera_key": self._camera_key, "cameras": deepcopy(self._cameras)}
 
     def restore_state(self, state):
@@ -294,13 +296,19 @@ class EmbeddedPreview(ttk.Frame):
         for key, value in state.get("display", {}).items():
             if key in self.display:
                 self.display[key].set(bool(value))
+        if state.get("view") in ("isometric", "top", "side"):
+            self._view = state["view"]
+        if state.get("focus") in ("whole", "adsorbate", "sites"):
+            self._focus = state["focus"]
         cameras = state.get("cameras", {})
         if isinstance(cameras, dict):
             self._cameras.update(deepcopy(cameras))
             self._restore_next.update(deepcopy(cameras))
         self._send("display", display=self.get_state()["display"])
         if self._camera_key in self._restore_next:
-            self.set_camera(self._restore_next.pop(self._camera_key), notify=False)
+            request_id = self.set_camera(self._restore_next[self._camera_key], notify=False)
+            if request_id is not None:
+                self._camera_restore_request = (self._camera_key, request_id)
 
     def set_camera(self, camera, notify=False):
         """Apply one camera to this viewport; silent updates avoid sync loops."""
@@ -311,6 +319,7 @@ class EmbeddedPreview(ttk.Frame):
         request_id = self._send("restore_camera", camera=camera)
         if request_id is not None and not notify:
             self._silent_camera_requests.add(request_id)
+        return request_id
 
     def _notify_state(self):
         if self.on_state is not None:
@@ -386,7 +395,10 @@ class EmbeddedPreview(ttk.Frame):
         self._path = str(Path(path).expanduser().resolve())
         self._camera_key = str(camera_key) if camera_key is not None else None
         self._candidate = dict(candidate or {})
+        camera = self._restore_next.get(self._camera_key)
         if self._worker is None or self._worker.process.poll() is not None:
+            if camera is None:
+                camera = self._cameras.get(self._camera_key)
             if self._worker is not None:
                 self._worker.close()
             try:
@@ -397,13 +409,14 @@ class EmbeddedPreview(ttk.Frame):
                 return
         self._message(f"正在载入 {Path(path).name}…")
         self._last_sent_size = self._size()
-        self._send("load", path=self._path,
-                   metadata_path=str(Path(metadata_path).expanduser().resolve()) if metadata_path else None,
-                   camera_key=self._camera_key, candidate=candidate,
-                   camera=self._restore_next.pop(self._camera_key, None),
-                   selection=deepcopy(self._selection),
-                   display=self.get_state()["display"], size=self._last_sent_size,
-                   remote_preview=self._remote_preview)
+        request_id = self._send("load", path=self._path,
+                                metadata_path=str(Path(metadata_path).expanduser().resolve()) if metadata_path else None,
+                                camera_key=self._camera_key, candidate=candidate, camera=camera,
+                                selection=deepcopy(self._selection),
+                                display=self.get_state()["display"], size=self._last_sent_size,
+                                remote_preview=self._remote_preview)
+        if self._camera_key in self._restore_next and request_id is not None:
+            self._camera_restore_request = (self._camera_key, request_id)
 
     def clear(self, message="没有可预览的构型。"):
         if self._closed:
@@ -529,6 +542,11 @@ class EmbeddedPreview(ttk.Frame):
                         if len(self._cameras) > 64:
                             del self._cameras[next(iter(self._cameras))]
                     request_id = latest_frame.get("request_id")
+                    restore = self._camera_restore_request
+                    if restore and restore[0] == camera_key and request_id is not None and request_id >= restore[1]:
+                        # A superseded load can drop its camera before the worker sees it.
+                        self._restore_next.pop(camera_key, None)
+                        self._camera_restore_request = None
                     if request_id in self._silent_camera_requests:
                         self._silent_camera_requests.discard(request_id)
                     else:
