@@ -188,8 +188,10 @@ def test_molecule_edits_clear_overrides_without_retriggering_unchanged_defaults(
         values[name].get.return_value = "override" if overridden else value
     values["adsorbate"].get.return_value = "smiles:O"
     app = SimpleNamespace(values=values, _input_sources={"adsorbate": "smiles:CO"},
+                          _molecule_editor=Mock(),
                           _applying_settings=False, status=Mock(), _sync_input_selection=Mock())
     gui.AdsorptionApp._input_source_changed(app, "adsorbate")
+    app._molecule_editor.supersede_save.assert_called_once_with()
     for name, value in defaults.items():
         if overridden:
             values[name].set.assert_called_once_with(value)

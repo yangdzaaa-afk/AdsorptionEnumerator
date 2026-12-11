@@ -74,9 +74,10 @@ def test_old_settings_file_and_trial_restore_explicit_stable_strategy(tmp_path, 
     path = tmp_path / "settings.json"
     atomic_json(path, {"schema_version": "adsorption-settings-3", "settings": {"conformers": 1}})
     monkeypatch.setattr(gui.filedialog, "askopenfilename", lambda **_: str(path))
-    app = SimpleNamespace(root=None, _apply_settings=Mock(), status=Mock(), result=False)
+    app = SimpleNamespace(root=None, _apply_settings=Mock(), status=Mock(), result=False, _molecule_editor=Mock())
     gui.AdsorptionApp.load_settings(app)
     assert app._apply_settings.call_args.args[0]["search_strategy"] == "stratified"
+    app._molecule_editor.supersede_save.assert_called_once_with()
     atomic_json(tmp_path / "task_settings.json", {"schema_version": "adsorption-task-settings-2", "settings": {"adsorbate": "smiles:O"},
                                                  "trial_full_settings": {"conformers": 12}})
     app = SimpleNamespace(_append_log=Mock())

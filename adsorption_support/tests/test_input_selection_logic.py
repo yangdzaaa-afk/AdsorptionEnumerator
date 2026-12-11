@@ -36,6 +36,7 @@ def application(kind="surface", mapping=(1, 2, 3)):
     app.input_status = Value()
     app.status = Value()
     app.input_preview = Mock()
+    app._molecule_editor = Mock()
     return app
 
 

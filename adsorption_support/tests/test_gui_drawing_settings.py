@@ -2,11 +2,13 @@
 from copy import deepcopy
 from types import SimpleNamespace
 import json
+from threading import Event, current_thread
 import time
 
 import pytest
 
 from adsorption_support import gui
+from adsorption_support.drawing_chemistry import drawing_from_source
 from adsorption_support.desktop_settings import recommended_values, effective_text, DESKTOP_PRESET
 from adsorption_support.molecule_editor import MoleculeEditor
 from adsorption_support.tests import test_gui as base_gui
@@ -103,6 +105,58 @@ def test_sketch_draw_edit_anchor_undo_validate_and_accept_3d(ui_root, tmp_path):
         assert editor.closed
     finally:
         editor.close()
+
+
+@pytest.mark.parametrize("change", ["replace_input", "new_task", "reuse_surface"])
+def test_pending_drawing_cannot_replace_the_new_adsorbate(ui_root, tmp_path, monkeypatch, change):
+    settings = base_gui.settings.__wrapped__(tmp_path)
+    settings["adsorbate"] = "name:CO2" if change == "replace_input" else ""
+    app = gui.create_app(ui_root, lambda **_kwargs: None, settings)
+    app.draw_molecule()
+    editor = app._molecule_editor
+    drawing = drawing_from_source("smiles:[OH-]")
+    drawing["anchors"] = [0]
+    editor.restore(drawing)
+    editor.check_button.invoke()
+    wait(ui_root, lambda: editor.checked_revision == editor.revision)
+
+    release = Event()
+    workers = []
+
+    def finish_drawing(*_args, **_kwargs):
+        workers.append(current_thread())
+        assert release.wait(10)
+        return {"path": str(tmp_path / "old-drawing.mol"), "charge": -1, "anchors": [1], "formula": "HO-"}
+
+    monkeypatch.setattr("adsorption_support.drawing_chemistry.save_drawing", finish_drawing)
+    editor.accept_button.invoke()
+    try:
+        wait(ui_root, lambda: bool(workers))
+        assert "disabled" in app.start_button.state()
+        assert "正在从绘图生成三维" in app.generation_inputs.get()
+        if change == "replace_input":
+            app.values["adsorbate"].set("smiles:N")
+            expected_source = "smiles:N"
+            assert "disabled" not in app.start_button.state()
+        elif change == "new_task":
+            app.toolbar_buttons["new"].invoke()
+            expected_source = ""
+        else:
+            app.reuse_task("molecule")
+            expected_source = ""
+        assert "正在从绘图生成三维" not in app.generation_inputs.get()
+    finally:
+        release.set()
+        for worker in workers:
+            worker.join(timeout=5)
+    wait(ui_root, lambda: not editor.busy)
+    assert app.values["adsorbate"].get() == expected_source
+    assert app.values["molecular_charge"].get() == ""
+    assert app.values["anchors"].get() == "heavy"
+    if change == "new_task":
+        assert editor.drawing["atoms"] == []
+    else:
+        assert editor.drawing == drawing
 
 
 def test_restored_config_is_visible_and_recommended_button_changes_only_on_request(ui_root, tmp_path):

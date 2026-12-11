@@ -104,6 +104,7 @@ def test_start_button_requires_the_current_surface_to_pass(state):
     app = SimpleNamespace(resolver_callback=None, values={"adsorbate": Value("name:CO2")},
                           _surface_generation_state=lambda: (state, state),
                           _can_accept_drop=lambda: True,
+                          _molecule_editor=SimpleNamespace(saving=False),
                           surface_check_text=Value(""), start_button=Mock(),
                           running=False, _selection_busy=False, _closing=False)
     gui.AdsorptionApp._refresh_start_state(app)
@@ -114,6 +115,7 @@ def test_start_button_requires_the_current_surface_to_pass(state):
 def test_start_cannot_bypass_preflight_by_invoking_callback_directly(state):
     app = SimpleNamespace(values={"adsorbate": Value("name:CO2")}, resolver_callback=None,
                           running=False, _selection_busy=False, _closing=False,
+                          _molecule_editor=SimpleNamespace(saving=False),
                           collect_config=lambda: {}, _surface_generation_state=lambda: (state, "check me"),
                           basic_tab="basic", notebook=Mock(), status=Value(""),
                           _queue_surface_preview=Mock(), _begin_task=Mock())

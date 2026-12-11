@@ -53,7 +53,8 @@ def _chemistry(name, *args, **kwargs):
 
 
 class MoleculeEditor:
-    def __init__(self, parent, directory, on_accept, source="", seed=61453, *, host=None, sidebars=None):
+    def __init__(self, parent, directory, on_accept, source="", seed=61453, *, host=None, sidebars=None,
+                 on_save_state=None):
         self.hosted = host is not None
         self.window = host if self.hosted else tk.Toplevel(parent)
         if not self.hosted:
@@ -61,6 +62,7 @@ class MoleculeEditor:
             self.window.geometry("940x710")
             self.window.minsize(760, 610)
         self.directory, self.on_accept, self.seed = directory, on_accept, seed
+        self.on_save_state = on_save_state
         self.drawing = {"atoms": [], "bonds": [], "anchors": []}
         self.history, self.future = [], []
         self.selected = self.drag_origin = None
@@ -69,7 +71,9 @@ class MoleculeEditor:
         self.checked_revision = None
         self.checked_valences = []
         self.events = queue.Queue()
+        # A superseded worker still finishes before the editor starts new work.
         self.busy = self.closed = False
+        self.pending_operation = None
         self.zoom = 1.0
         self.template = self.template_name = None
         self.pointer = None
@@ -758,10 +762,15 @@ class MoleculeEditor:
             self.history.append(deepcopy(self.drawing))
             self.restore(self.future.pop())
 
-    def clear(self):
-        if not self.busy:
-            self.checkpoint()
-            self.restore({"atoms": [], "bonds": [], "anchors": []})
+    def clear(self, *, reset=False):
+        if reset:
+            self.supersede_save()
+            self.pending_operation = None
+            self.import_text.set("")
+        elif self.busy:
+            return
+        self.checkpoint()
+        self.restore({"atoms": [], "bonds": [], "anchors": []})
 
     def redraw(self):
         self.canvas.delete("all")
@@ -828,10 +837,22 @@ class MoleculeEditor:
         self.refresh_tools()
         self.redraw()
 
+    @property
+    def saving(self):
+        return self.pending_operation == "save"
+
+    def supersede_save(self):
+        if self.saving:
+            self.pending_operation = None
+            self.status.set("已切换当前吸附物。绘图仍在画布中。")
+            if self.on_save_state is not None:
+                self.on_save_state()
+
     def work(self, operation, callback):
         if self.busy:
             return
         self.busy = True
+        self.pending_operation = operation
         self.check_button.configure(state="disabled")
         self.accept_button.configure(state="disabled")
         for field in self.property_fields:
@@ -844,6 +865,8 @@ class MoleculeEditor:
                 self.events.put((operation, None, str(error)))
         threading.Thread(target=run, name="molecule-drawing", daemon=True).start()
         self.poll_id = self.timer_host.after(50, self.poll)
+        if self.saving and self.on_save_state is not None:
+            self.on_save_state()
 
     def import_graph(self, source):
         self.work("import", lambda: _chemistry("drawing_from_source", source))
@@ -880,11 +903,15 @@ class MoleculeEditor:
         except queue.Empty:
             pass
         else:
+            pending = self.pending_operation
+            self.pending_operation = None
             self.busy = False
             self.check_button.configure(state="normal")
             self._refresh_atom_properties()
             if self.checked_revision == self.revision:
                 self.accept_button.configure(state="normal")
+            if pending is None:
+                return
             if error:
                 self.status.set("未完成：" + error)
             elif operation == "import":
@@ -920,6 +947,8 @@ class MoleculeEditor:
                     return
                 self.status.set(f"已生成 {value['formula']} 的三维结构。")
                 self.accept_button.configure(state="normal")
+            if operation == "save" and self.on_save_state is not None:
+                self.on_save_state(error)
         if self.busy:
             self.poll_id = self.timer_host.after(50, self.poll)
 

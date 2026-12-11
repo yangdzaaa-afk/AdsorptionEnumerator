@@ -2182,6 +2182,8 @@ class AdsorptionApp:
         molecule = values["adsorbate"] or "待输入"
         if Path(molecule).is_absolute():
             molecule = Path(molecule).name
+        if self._molecule_editor.saving:
+            molecule = "正在从绘图生成三维…"
         _set_text(self.generation_inputs, f"基底\n{surface}\n\n吸附物\n{molecule}")
         ids = [item for item in values["selected_site_ids"].split(",") if item]
         scope = {"pool": "指定中心", "reference": "指定起点", "combination": "指定多齿组合"}
@@ -2236,6 +2238,8 @@ class AdsorptionApp:
         self._input_sources[field] = value
         if value == previous:
             return
+        if field == "adsorbate":
+            self._molecule_editor.supersede_save()
         invalidated_fields = {"surface_region_indices"} if field == "poscar" else {"anchors", "required_anchor_indices"}
         self._input_pick_undo = [(name, old) for name, old in getattr(self, "_input_pick_undo", [])
                                  if name not in invalidated_fields]
@@ -2301,7 +2305,16 @@ class AdsorptionApp:
                 self.preview_molecule_input()
         self._molecule_editor = MoleculeEditor(self.root, directory, accepted,
             source="" if self._desktop_session.get("drawing") else self.values["adsorbate"].get(),
-            seed=lambda: self.values["seed"].get(), host=host, sidebars=sidebars)
+            seed=lambda: self.values["seed"].get(), host=host, sidebars=sidebars,
+            on_save_state=self._drawing_save_state_changed)
+
+    def _drawing_save_state_changed(self, error=None):
+        self._update_generation_summary(self._settings_snapshot())
+        self._refresh_start_state()
+        if error:
+            self.status.set(f"绘图转三维失败。请回到吸附物工作区检查绘图。{error}")
+        elif self._molecule_editor.saving:
+            self.status.set("正在从绘图生成三维吸附物…")
 
     def analyze_substrate_sites(self):
         panel = self._site_panel
@@ -2335,7 +2348,7 @@ class AdsorptionApp:
         self._refresh_result_filters()
         self._show_page(0)
         self._update_selection_actions()
-        self._molecule_editor.clear()
+        self._molecule_editor.clear(reset=True)
         self.notebook.select(self.site_tab)
         self.status.set("新任务已准备；请选择表面文件并输入分子。之前结果保留在原目录。")
 
@@ -2407,6 +2420,7 @@ class AdsorptionApp:
                 self._apply_settings({**loaded, "distance_policy": resolve_distance_policy(loaded),
                                       "search_strategy": resolve_search_strategy(loaded), "research_goal": snapshot_goal(loaded),
                                       **_experiment_settings(loaded), **snapshot_production(loaded)})
+                self._molecule_editor.supersede_save()
                 self.status.set(f"已载入设置：{Path(path).name}；当前结果仍属于上一轮，可比较改动后重新生成。" if self.result
                                 else f"已载入设置：{Path(path).name}；请核对基底与分子身份。")
             except (OSError, ValueError, AttributeError, TypeError) as error:
@@ -2414,6 +2428,8 @@ class AdsorptionApp:
 
     def reuse_task(self, change):
         from .task_store import reuse_settings
+        if change == "molecule":
+            self._molecule_editor.supersede_save()
         self._apply_settings(reuse_settings(self._settings_snapshot(), change=change),
                              preserve_site_draft=change == "molecule")
         self.notebook.select(self.basic_tab if change == "molecule" else self.site_tab)
@@ -2428,6 +2444,7 @@ class AdsorptionApp:
                               "task_name": "离线示例_Cu111_CO2", "conformers": 1,
                               "budget_per_stratum": 2, "off_symmetry": 0, "free_orientations": 1,
                               "distance_scales": [1.0], "max_denticity": 1})
+        self._molecule_editor.supersede_save()
         self.status.set("示例已载入。核对位点和吸附物后，进入生成设置。")
         self.notebook.select(self.site_tab)
         self.preview_surface_input()
@@ -2716,7 +2733,8 @@ class AdsorptionApp:
             self.surface_check_label.configure(foreground="#B42318" if state == "error" else "")
         molecule = self.values["adsorbate"].get().strip()
         ambiguous = molecule.casefold() == "co"
-        self.start_button.configure(state="normal" if ready and surface_ready and molecule and not ambiguous and self._can_accept_drop() else "disabled")
+        can_start = ready and surface_ready and molecule and not ambiguous and not self._molecule_editor.saving
+        self.start_button.configure(state="normal" if can_start and self._can_accept_drop() else "disabled")
 
     def _queue_identity_parse(self, *_args):
         if self._closing:
@@ -2809,6 +2827,9 @@ class AdsorptionApp:
         if getattr(self, "_queue_running", False):
             return
         if self.running or self._selection_busy or self._closing:
+            return
+        if self._molecule_editor.saving:
+            self.status.set("正在从绘图生成三维吸附物，请等待完成。")
             return
         if self.values["adsorbate"].get().strip().casefold() == "co":
             self.notebook.select(self.basic_tab)
@@ -3380,6 +3401,7 @@ class AdsorptionApp:
             if restored is None:
                 self._run_settings_snapshot = None
             elif self._task_kind == "reopen":
+                self._molecule_editor.supersede_save()
                 self._apply_settings(restored)
                 self._run_settings_snapshot = self._settings_snapshot()
                 self._settings_baseline = dict(self._run_settings_snapshot)
