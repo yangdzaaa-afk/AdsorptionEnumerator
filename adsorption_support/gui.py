@@ -746,11 +746,11 @@ class AdsorptionApp:
         self.cancel_button.pack(side="left")
         ttk.Checkbutton(actions, text="任务日志", variable=self.show_log,
                         command=self._toggle_result_log).pack(side="right", padx=(10, 0))
-        self.back_to_setup_button = ttk.Button(actions, text="返回生成设置", command=lambda: self.notebook.select(self.enumeration_tab))
+        self.back_to_setup_button = ttk.Button(actions, text="返回生成设置", command=self._open_generation_settings)
         self.next_substrate_button = ttk.Button(actions, text="吸附物 →", style="Primary.TButton",
                                                 command=self._site_panel.continue_to_molecule)
-        self.next_molecule_button = ttk.Button(actions, text="生成设置 →", style="Primary.TButton",
-                                               command=lambda: self.notebook.select(self.enumeration_tab))
+        self.next_molecule_button = ttk.Button(actions, style="Primary.TButton", command=self._advance_molecule)
+        self._update_molecule_action()
         self.notebook.bind("<<NotebookTabChanged>>", self._workflow_page_changed, add="+")
         self._workflow_page_changed()
 
@@ -787,6 +787,47 @@ class AdsorptionApp:
         if target is not None:
             target.pack(side="left")
         self._active_workflow_action = target
+
+    def _molecule_action(self):
+        editor = self._molecule_editor
+        if editor.saving:
+            return "正在生成三维…", None
+        if editor.has_draft and not self.molecule_view_visible:
+            if editor.busy:
+                return "正在处理绘图…", None
+            if editor.checked_revision == editor.revision:
+                return "生成三维并使用", editor.accept
+            return "核对化学身份", editor.check
+        if not self.values["adsorbate"].get().strip():
+            return "输入吸附物", self._focus_molecule_input
+        return "生成设置 →", self._open_generation_settings
+
+    def _update_molecule_action(self):
+        if hasattr(self, "next_molecule_button"):
+            text, action = self._molecule_action()
+            button = self.next_molecule_button
+            state = "normal" if action else "disabled"
+            if button.cget("text") != text or str(button.cget("state")) != state:
+                button.configure(text=text, state=state)
+
+    def _advance_molecule(self):
+        _text, action = self._molecule_action()
+        if action is not None:
+            action()
+
+    def _focus_molecule_input(self):
+        panes = self.workspaces[str(self.basic_tab)]
+        if str(panes.left) not in panes.panes():
+            panes.toggle(panes.left)
+        self.root.after_idle(self._entries["adsorbate"].focus_set)
+
+    def _open_generation_settings(self):
+        self.notebook.select(self.enumeration_tab)
+
+    def _show_generation_molecule(self):
+        self.notebook.select(self.basic_tab)
+        if self._molecule_editor.has_draft:
+            self.show_drawing()
 
     def _build_toolbar(self, parent):
         from .desktop_workbench import hint
@@ -852,6 +893,7 @@ class AdsorptionApp:
                            for tab in tabs if (panes := self.workspaces.get(str(tab)))],
                 "settings_scroll": self._form_canvases[str(self.enumeration_tab)].yview()[0],
                 "drawing": editor.drawing, "drawing_source": editor.import_text.get(),
+                "drawing_applied": not editor.has_draft,
                 "molecule_3d": self.molecule_view_visible,
                 "queue_inputs": queue_inputs,
                 "queue_record": queue_result.get("queue_record"),
@@ -907,7 +949,7 @@ class AdsorptionApp:
         drawing = saved.get("drawing")
         if isinstance(drawing, dict) and not editor.busy:
             try:
-                editor.restore(drawing)
+                editor.restore(drawing, applied=saved.get("drawing_applied") is True)
                 editor.import_text.set(saved.get("drawing_source", ""))
             except (KeyError, TypeError, ValueError, IndexError, tk.TclError):
                 editor.clear()
@@ -2149,6 +2191,7 @@ class AdsorptionApp:
             _set_text(self.effective_settings_short, effective_text(values, self._configuration_origin, compact=True))
         if hasattr(self, "generation_inputs"):
             self._update_generation_summary(values)
+        self._update_molecule_action()
         self._sync_input_selection()
         if hasattr(self, "start_button"):
             self._refresh_start_state()
@@ -2175,16 +2218,26 @@ class AdsorptionApp:
         elif visible and not changed:
             self.result_settings_button.grid_remove()
 
+    def _update_generation_inputs(self):
+        surface = Path(self.values["poscar"].get()).name or "待导入"
+        molecule = self.values["adsorbate"].get() or "待输入"
+        if Path(molecule).is_absolute():
+            molecule = Path(molecule).name
+        editor = self._molecule_editor
+        if editor.saving:
+            molecule = "正在从绘图生成三维…"
+        elif editor.has_draft:
+            molecule += "\n绘图草稿待使用"
+        _set_text(self.generation_inputs, f"基底\n{surface}\n\n吸附物\n{molecule}")
+        button = self.generation_molecule_button
+        label = "查看绘图草稿" if editor.has_draft else "查看吸附物"
+        if button.cget("text") != label:
+            button.configure(text=label)
+
     def _update_generation_summary(self, values):
         from .workflow_controls import MODEL_MODES
 
-        surface = Path(values["poscar"]).name or "待导入"
-        molecule = values["adsorbate"] or "待输入"
-        if Path(molecule).is_absolute():
-            molecule = Path(molecule).name
-        if self._molecule_editor.saving:
-            molecule = "正在从绘图生成三维…"
-        _set_text(self.generation_inputs, f"基底\n{surface}\n\n吸附物\n{molecule}")
+        self._update_generation_inputs()
         ids = [item for item in values["selected_site_ids"].split(",") if item]
         scope = {"pool": "指定中心", "reference": "指定起点", "combination": "指定多齿组合"}
         if self._site_panel.scope_pending:
@@ -2306,13 +2359,18 @@ class AdsorptionApp:
         self._molecule_editor = MoleculeEditor(self.root, directory, accepted,
             source="" if self._desktop_session.get("drawing") else self.values["adsorbate"].get(),
             seed=lambda: self.values["seed"].get(), host=host, sidebars=sidebars,
-            on_save_state=self._drawing_save_state_changed)
+            on_state=self._drawing_state_changed)
 
-    def _drawing_save_state_changed(self, error=None):
-        self._update_generation_summary(self._settings_snapshot())
+    def _drawing_state_changed(self, *, saving_changed=False, save_error=None):
+        if not hasattr(self, "next_molecule_button"):
+            return
+        self._update_molecule_action()
+        self._update_generation_inputs()
+        if not saving_changed:
+            return
         self._refresh_start_state()
-        if error:
-            self.status.set(f"绘图转三维失败。请回到吸附物工作区检查绘图。{error}")
+        if save_error:
+            self.status.set(f"绘图转三维失败。请回到吸附物工作区检查绘图。{save_error}")
         elif self._molecule_editor.saving:
             self.status.set("正在从绘图生成三维吸附物…")
 

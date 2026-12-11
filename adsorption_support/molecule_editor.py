@@ -54,7 +54,7 @@ def _chemistry(name, *args, **kwargs):
 
 class MoleculeEditor:
     def __init__(self, parent, directory, on_accept, source="", seed=61453, *, host=None, sidebars=None,
-                 on_save_state=None):
+                 on_state=None):
         self.hosted = host is not None
         self.window = host if self.hosted else tk.Toplevel(parent)
         if not self.hosted:
@@ -62,12 +62,13 @@ class MoleculeEditor:
             self.window.geometry("940x710")
             self.window.minsize(760, 610)
         self.directory, self.on_accept, self.seed = directory, on_accept, seed
-        self.on_save_state = on_save_state
+        self.on_state = on_state
         self.drawing = {"atoms": [], "bonds": [], "anchors": []}
         self.history, self.future = [], []
         self.selected = self.drag_origin = None
         self.selected_atoms = set()
         self.revision = 0
+        self._applied_revision = 0
         self.checked_revision = None
         self.checked_valences = []
         self.events = queue.Queue()
@@ -152,11 +153,11 @@ class MoleculeEditor:
         ttk.Button(imported, text="选文件…", command=self.browse).pack(side="left", padx=(4, 0))
         from .guided_setup import _wrap
         _wrap(ttk.Label(box, textvariable=self.status, wraplength=300, justify="left"), minimum=120).pack(fill="x", pady=(6, 0))
-        self.check_button = ttk.Button(right, text="核对化学身份", command=self.check)
-        self.check_button.pack(anchor="w", pady=(4, 4))
-        self.accept_button = ttk.Button(right, style="Primary.TButton", text="生成三维并使用", command=self.accept, state="disabled")
-        self.accept_button.pack(anchor="w")
         if not self.hosted:
+            self.check_button = ttk.Button(right, text="核对化学身份", command=self.check, state="disabled")
+            self.check_button.pack(anchor="w", pady=(4, 4))
+            self.accept_button = ttk.Button(right, style="Primary.TButton", text="生成三维并使用", command=self.accept, state="disabled")
+            self.accept_button.pack(anchor="w")
             self.window.protocol("WM_DELETE_WINDOW", self.close)
         self.timer_host = parent
         self.poll_id = None
@@ -268,31 +269,38 @@ class MoleculeEditor:
         self.import_text.set(source)
         sidecar = Path(source).with_suffix(".drawing.json")
         try:
-            self.restore(json.loads(sidecar.read_text(encoding="utf-8"))["drawing"])
+            self.restore(json.loads(sidecar.read_text(encoding="utf-8"))["drawing"], applied=True)
         except (OSError, ValueError, KeyError):
             if source.startswith("smiles:") or Path(source).suffix.lower() in {".mol", ".sdf"}:
-                self.import_graph(source)
+                self.work("load", lambda: _chemistry("drawing_from_source", source))
 
-    def restore(self, drawing):
+    def restore(self, drawing, *, applied=False):
         self.drawing = deepcopy(drawing)
         self.selected = None
         self.selected_atoms.clear()
         self.hover_atom = None
         self._refresh_atom_properties()
-        self.changed()
+        self.changed(applied=applied)
 
     def checkpoint(self):
         self.history.append(deepcopy(self.drawing))
         self.history = self.history[-100:]
         self.future.clear()
 
-    def changed(self):
+    def changed(self, *, applied=False):
         self.revision += 1
+        if applied:
+            self._applied_revision = self.revision
         self.checked_revision = None
         self.checked_valences = []
-        self.accept_button.configure(state="disabled")
-        self.status.set("绘图已修改，核对化学身份后可生成三维。")
+        if not self.drawing["atoms"]:
+            self.status.set("点击添加原子，拖动画键。")
+        elif applied:
+            self.status.set("已载入当前吸附物的绘图。")
+        else:
+            self.status.set("绘图已修改，请核对化学身份。")
         self.redraw()
+        self._update_actions()
 
     def atom_at(self, x, y):
         hits = [(math.hypot(a["x"] - x, a["y"] - y), i) for i, a in enumerate(self.drawing["atoms"])]
@@ -737,6 +745,8 @@ class MoleculeEditor:
         if self.hover_atom is not None and self.hover_atom not in self.active_atoms():
             self.select({self.hover_atom}, self.hover_atom)
         menu = tk.Menu(self.canvas, tearoff=False)
+        if self.hosted and self.drawing["atoms"] and not self.has_draft:
+            menu.add_command(label="重新核对绘图", command=self.check, state="disabled" if self.busy else "normal")
         for label, command in (("复制分子", self.copy_selection), ("复制 SMILES", lambda: self.copy_selection(smiles=True)),
                                ("粘贴分子", self.paste), ("删除选择", self.delete_selected),
                                ("顺时针旋转 30°", self.rotate_selection), ("自动排版", self.layout),
@@ -838,23 +848,33 @@ class MoleculeEditor:
         self.redraw()
 
     @property
+    def has_draft(self):
+        return bool(self.drawing["atoms"]) and self.revision != self._applied_revision
+
+    @property
     def saving(self):
         return self.pending_operation == "save"
+
+    def _update_actions(self, *, saving_changed=False, save_error=None):
+        if not self.hosted:
+            ready = bool(self.drawing["atoms"]) and not self.busy
+            self.check_button.configure(state="normal" if ready else "disabled")
+            checked = ready and self.checked_revision == self.revision
+            self.accept_button.configure(state="normal" if checked else "disabled")
+        if self.on_state is not None:
+            self.on_state(saving_changed=saving_changed, save_error=save_error)
 
     def supersede_save(self):
         if self.saving:
             self.pending_operation = None
             self.status.set("已切换当前吸附物。绘图仍在画布中。")
-            if self.on_save_state is not None:
-                self.on_save_state()
+            self._update_actions(saving_changed=True)
 
     def work(self, operation, callback):
         if self.busy:
             return
         self.busy = True
         self.pending_operation = operation
-        self.check_button.configure(state="disabled")
-        self.accept_button.configure(state="disabled")
         for field in self.property_fields:
             field.configure(state="disabled")
         self.status.set("正在校验分子图…" if operation != "save" else "正在生成三维坐标…")
@@ -865,8 +885,7 @@ class MoleculeEditor:
                 self.events.put((operation, None, str(error)))
         threading.Thread(target=run, name="molecule-drawing", daemon=True).start()
         self.poll_id = self.timer_host.after(50, self.poll)
-        if self.saving and self.on_save_state is not None:
-            self.on_save_state()
+        self._update_actions(saving_changed=self.saving)
 
     def import_graph(self, source):
         self.work("import", lambda: _chemistry("drawing_from_source", source))
@@ -878,6 +897,9 @@ class MoleculeEditor:
             self.import_graph(path)
 
     def check(self):
+        if self.busy:
+            return
+        self._applied_revision = None
         drawing = deepcopy(self.drawing)
         self.work("check", lambda: _chemistry("inspect_drawing", drawing))
 
@@ -906,17 +928,15 @@ class MoleculeEditor:
             pending = self.pending_operation
             self.pending_operation = None
             self.busy = False
-            self.check_button.configure(state="normal")
             self._refresh_atom_properties()
-            if self.checked_revision == self.revision:
-                self.accept_button.configure(state="normal")
             if pending is None:
+                self._update_actions()
                 return
             if error:
                 self.status.set("未完成：" + error)
-            elif operation == "import":
+            elif operation in {"import", "load"}:
                 self.checkpoint()
-                self.restore(value)
+                self.restore(value, applied=operation == "load")
                 self.fit_view()
             elif operation == "insert":
                 self.add_graph(value)
@@ -936,19 +956,17 @@ class MoleculeEditor:
                 self.checked_revision = self.revision
                 self.checked_valences = value["valences"]
                 self.select(self.active_atoms(), self.selected)
-                self.accept_button.configure(state="normal")
                 self.status.set(f"请确认：{value['formula']}；电荷 {value['charge']}；H 数 {value['hydrogens']}；"
                     f"自由基电子 {value['radicals']}；锚点 {value['anchors'] or '尚未指定'}。\n"
                     f"{value['smiles']}  ·  {value['stereochemistry']}")
             else:
+                self._applied_revision = self.revision
                 self.on_accept(value)
                 if not self.hosted:
                     self.close()
                     return
                 self.status.set(f"已生成 {value['formula']} 的三维结构。")
-                self.accept_button.configure(state="normal")
-            if operation == "save" and self.on_save_state is not None:
-                self.on_save_state(error)
+            self._update_actions(saving_changed=operation == "save", save_error=error if operation == "save" else None)
         if self.busy:
             self.poll_id = self.timer_host.after(50, self.poll)
 

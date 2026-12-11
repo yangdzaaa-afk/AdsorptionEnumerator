@@ -272,15 +272,18 @@ def run(evidence, work, *, record=False):
                 editor.property_fields[2].event_generate("<<ComboboxSelected>>")
                 editor.tool_buttons["吸附锚点"].invoke()
                 click_canvas(x, y)
-                editor.check_button.invoke()
+                assert app.next_molecule_button.cget("text") == "核对化学身份"
+                app.next_molecule_button.invoke()
 
             measure("draw_and_verify_hydroxide", draw_hydroxide, lambda: editor.checked_revision == editor.revision)
             assert "电荷 -1" in editor.status.get() and "H 数 1" in editor.status.get() and "锚点 [1]" in editor.status.get()
+            assert app.next_molecule_button.cget("text") == "生成三维并使用"
             capture("03-charged-drawing")
-            measure("charged_drawing_to_3d", editor.accept_button.invoke,
+            measure("charged_drawing_to_3d", app.next_molecule_button.invoke,
                     lambda: app.molecule_preview._image is not None and "锚点 #1" in app.molecule_preview.info_text.get())
             assert app.values["molecular_charge"].get() == "-1"
             assert app.values["anchors"].get() == "1"
+            assert app.next_molecule_button.cget("text") == "生成设置 →"
             capture("04-anchors")
             catalog = app.values["site_catalog"].get()
             measure("change_molecule_without_reenumeration", lambda: app.values["adsorbate"].set("name:CO2"),

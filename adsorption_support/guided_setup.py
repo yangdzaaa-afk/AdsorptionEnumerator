@@ -176,12 +176,14 @@ def build_preparation(app):
         drawing_properties.pack(fill="x", before=electron)
         edit_host.tkraise()
         app._molecule_editor.canvas.focus_set()
+        app._update_molecule_action()
 
     def show_molecule():
         app.molecule_view_visible = True
         drawing_tools.pack_forget()
         drawing_properties.pack_forget()
         preview_host.tkraise()
+        app._update_molecule_action()
 
     app.show_drawing = show_drawing
     app.show_molecule_view = show_molecule
@@ -247,7 +249,8 @@ def build_generation_sidebars(app, left, right):
     _wrap(ttk.Label(inputs, textvariable=app.generation_inputs, wraplength=180, justify="left"), minimum=100).pack(
         fill="x", pady=(0, 6))
     ttk.Button(inputs, text="查看基底与位点", command=app.analyze_substrate_sites).pack(fill="x", pady=2)
-    ttk.Button(inputs, text="查看吸附物", command=lambda: app.notebook.select(app.basic_tab)).pack(fill="x", pady=2)
+    app.generation_molecule_button = ttk.Button(inputs, text="查看吸附物", command=app._show_generation_molecule)
+    app.generation_molecule_button.pack(fill="x", pady=2)
     recent = ttk.LabelFrame(left, text="最近结果", padding=8)
     recent.pack(fill="x")
     app.recent_combo = ttk.Combobox(recent, state="readonly", width=14)

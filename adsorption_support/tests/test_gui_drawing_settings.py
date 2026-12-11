@@ -107,6 +107,55 @@ def test_sketch_draw_edit_anchor_undo_validate_and_accept_3d(ui_root, tmp_path):
         editor.close()
 
 
+def test_workbench_footer_guides_a_drawing_from_review_to_generation(ui_root, tmp_path, monkeypatch):
+    from adsorption_support import task_store
+
+    monkeypatch.setattr(task_store, "default_store_path", lambda: tmp_path / "task-history.json")
+    settings = base_gui.settings.__wrapped__(tmp_path)
+    settings["adsorbate"] = ""
+    app = gui.create_app(ui_root, lambda **_kwargs: None, settings)
+    app.draw_molecule()
+    ui_root.update()
+    editor = app._molecule_editor
+    assert app.next_molecule_button.cget("text") == "输入吸附物"
+    panes = app.workspaces[str(app.basic_tab)]
+    panes.toggle(panes.left)
+    app.next_molecule_button.invoke()
+    assert str(panes.left) in panes.panes()
+
+    drawing = drawing_from_source("smiles:[OH-]")
+    drawing["anchors"] = [0]
+    editor.restore(drawing)
+    assert app.next_molecule_button.cget("text") == "核对化学身份"
+    app.notebook.select(app.enumeration_tab)
+    ui_root.update()
+    assert "绘图草稿待使用" in app.generation_inputs.get()
+    assert "disabled" in app.start_button.state()
+    app.values["adsorbate"].set("name:CO2")
+    assert "name:CO2\n绘图草稿待使用" in app.generation_inputs.get()
+    assert "disabled" not in app.start_button.state()
+    app.generation_molecule_button.invoke()
+    assert app.notebook.select() == str(app.basic_tab)
+    assert app.next_molecule_button.cget("text") == "核对化学身份"
+    app.preview_molecule_input()
+    assert app.next_molecule_button.cget("text") == "生成设置 →"
+    app.show_drawing()
+
+    app.next_molecule_button.invoke()
+    wait(ui_root, lambda: editor.checked_revision == editor.revision)
+    assert "电荷 -1" in editor.status.get() and "锚点 [1]" in editor.status.get()
+    assert app.next_molecule_button.cget("text") == "生成三维并使用"
+    app.next_molecule_button.invoke()
+    wait(ui_root, lambda: app.molecule_view_visible and not editor.busy)
+    assert app.values["molecular_charge"].get() == "-1"
+    assert app.values["anchors"].get() == "1"
+    assert "绘图草稿待使用" not in app.generation_inputs.get()
+    assert app._desktop_snapshot()["drawing_applied"]
+    assert app.next_molecule_button.cget("text") == "生成设置 →"
+    app.next_molecule_button.invoke()
+    assert app.notebook.select() == str(app.enumeration_tab)
+
+
 @pytest.mark.parametrize("change", ["replace_input", "new_task", "reuse_surface"])
 def test_pending_drawing_cannot_replace_the_new_adsorbate(ui_root, tmp_path, monkeypatch, change):
     settings = base_gui.settings.__wrapped__(tmp_path)
@@ -117,7 +166,7 @@ def test_pending_drawing_cannot_replace_the_new_adsorbate(ui_root, tmp_path, mon
     drawing = drawing_from_source("smiles:[OH-]")
     drawing["anchors"] = [0]
     editor.restore(drawing)
-    editor.check_button.invoke()
+    app.next_molecule_button.invoke()
     wait(ui_root, lambda: editor.checked_revision == editor.revision)
 
     release = Event()
@@ -129,7 +178,7 @@ def test_pending_drawing_cannot_replace_the_new_adsorbate(ui_root, tmp_path, mon
         return {"path": str(tmp_path / "old-drawing.mol"), "charge": -1, "anchors": [1], "formula": "HO-"}
 
     monkeypatch.setattr("adsorption_support.drawing_chemistry.save_drawing", finish_drawing)
-    editor.accept_button.invoke()
+    app.next_molecule_button.invoke()
     try:
         wait(ui_root, lambda: bool(workers))
         assert "disabled" in app.start_button.state()
