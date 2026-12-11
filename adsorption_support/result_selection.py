@@ -13,9 +13,14 @@ import hashlib
 import json
 import os
 from pathlib import Path, PurePosixPath, PureWindowsPath
+import re
 import shutil
+import stat
 import tempfile
 import uuid
+
+
+_GENERATED_CANDIDATE_NAME = re.compile(r"[\w-]+_[\w-]+\.vasp")
 
 
 def _root(output):
@@ -103,6 +108,28 @@ def _portable_key(root, value):
     return _candidate_entry(root, value)[0]
 
 
+def _scan_candidate_files(root, names):
+    """Index exact generated-style filenames under an already resolved root."""
+    names = {name for name in names if name and _GENERATED_CANDIDATE_NAME.fullmatch(name)}
+    if not names:
+        return {}
+    files = {}
+    try:
+        with os.scandir(root) as entries:
+            for entry in entries:
+                if entry.name not in names or not entry.is_file(follow_symlinks=False):
+                    continue
+                if os.name == "nt":
+                    attributes = entry.stat(follow_symlinks=False).st_file_attributes
+                    if attributes & stat.FILE_ATTRIBUTE_REPARSE_POINT:
+                        continue
+                files[entry.name] = root / entry.name
+    except OSError:
+        # A directory can allow direct file access even if listing fails.
+        return {}
+    return files
+
+
 def load_run(output) -> tuple[dict, list[dict], dict]:
     """Reopen a result directory, including one copied or moved elsewhere.
 
@@ -122,13 +149,17 @@ def load_run(output) -> tuple[dict, list[dict], dict]:
             raise ValueError(f"manifest.csv 缺少 file 列：{csv_path}")
         rows = [dict(row) for row in reader]
     # Reuse validated original paths while adding records from refinements.
+    scanned = _scan_candidate_files(root, (row.get("file") for row in rows))
     resolved = {}
     for row in rows:
-        if row.get("file"):
-            key, path = _candidate_entry(root, row["file"])
-            row["file"] = key
-            if path is not None:
-                resolved[key] = path
+        name = row.get("file")
+        if not name or name in scanned:
+            continue
+        key, path = _candidate_entry(root, name)
+        row["file"] = key
+        if path is not None:
+            resolved[key] = path
+    resolved.update(scanned)
     from .result_catalog import augment_catalog
     rows, catalog = augment_catalog(root, rows, metadata)
     files, missing = [], []

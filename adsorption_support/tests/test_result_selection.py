@@ -115,6 +115,20 @@ def test_path_traversal_symlinks_and_ambiguous_basenames_do_not_open_outside_run
         safe_candidate_path(output, "/gone/POSCAR")
 
 
+def test_load_run_rejects_a_symlink_even_with_a_generated_candidate_name(tmp_path):
+    output, rows = make_run(tmp_path)
+    outside = tmp_path / "outside.vasp"
+    outside.write_bytes(b"outside user work")
+    candidate = output / rows[0]["file"]
+    candidate.unlink()
+    try:
+        candidate.symlink_to(outside)
+    except (NotImplementedError, OSError) as exc:
+        pytest.skip(f"Cannot create a symlink: {exc}")
+    with pytest.raises(ValueError, match="之外"):
+        load_run(output)
+
+
 def test_browser_state_preserves_checks_current_position_filters_and_missing_files(tmp_path):
     output, rows = make_run(tmp_path)
     scientific = (output / "metadata.json").read_bytes()
