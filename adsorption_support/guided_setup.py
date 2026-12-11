@@ -191,7 +191,7 @@ def build_preparation(app):
     options.pack(fill="x", pady=(0, 4))
     app.anchor_pick_mode = tk.StringVar(app.root, value="允许结合（任选）")
     anchor_mode = ttk.Combobox(options, textvariable=app.anchor_pick_mode, state="readonly",
-                              values=("允许结合（任选）", "必须同时结合"), width=15)
+                              values=("允许结合（任选）", "必须同时结合"), width=20)
     anchor_mode.pack(side="left")
     app._editable.append(anchor_mode)
     app._readonly.append(anchor_mode)
