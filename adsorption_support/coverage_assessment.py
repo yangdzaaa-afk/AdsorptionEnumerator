@@ -2,9 +2,10 @@
 
 
 from collections import Counter, defaultdict
+from .contact_quality import LABELS, fields
 
 
-VERSION = "search-coverage-audit-2"
+VERSION = "search-coverage-audit-3"
 
 
 def direction_key(site):
@@ -63,6 +64,17 @@ class DirectionVisits:
         if proof is not None and len(self.witnesses[key]) < 4:
             self.witnesses[key].append(proof)
 
+    def screen(self, site, variant):
+        """One shared valid-variant partition for production and offline audit."""
+        if variant["reason"] is not None:
+            self.record("screen_rejected", site)
+            return
+        status = fields(variant["metrics"])["contact_status"]
+        self.record("geometry_valid", site)
+        self.record(status, site)
+        if status != "contact_preserved":
+            self.record("geometry_only", site)
+
     def summary(self, *, checked=True, run_status=None):
         rows = []
         for key in sorted(self.planned):
@@ -70,15 +82,16 @@ class DirectionVisits:
             outcome = search_outcome(checked=checked, applicable=key in self.applicable,
                 attempted=bool(counts["generation_exhausted"]), sampled=counts["sampled"], counts=counts)
             if checked and not counts["sampled"]:
-                if counts["strict_reduced"]:
-                    outcome = "strict_equivalence_reduced"
-                elif counts["generation_started"] and not counts["generation_exhausted"]:
+                if counts["generation_started"] > counts["generation_exhausted"]:
                     outcome = run_status if run_status in {"cancelled", "fit_budget_exhausted"} else "generation_incomplete"
+            if counts["geometry_valid"] != sum(counts[status] for status in LABELS):
+                raise ValueError("方向几何有效数与接触质量分项不守恒。")
             rows.append({"site_id": key[0], "reference_direction_index": key[1], "outcome": outcome,
                 "strict_reduced_without_sample": bool(counts["strict_reduced"] and not counts["sampled"]),
                 "counts": {name: int(counts[name]) for name in ("generation_started", "generation_exhausted",
                     "rigid_seed_generated", "flexible_fit_started", "strict_reduced", "sampled",
-                    "screen_rejected", "geometry_valid", "contact_preserved", "geometry_only")},
+                    "screen_rejected", "geometry_valid", "geometry_only", *LABELS)},
+                "strict_seed_reduction_does_not_complete_direction": True,
                 "strict_reduction_witnesses": self.witnesses[key]})
         sampled = {key for key in self.planned if self.events[key]["sampled"]}
         planned_sites, sampled_sites = {k[0] for k in self.planned}, {k[0] for k in sampled}

@@ -6,6 +6,8 @@
 
 预算先分配、惰性位点方向覆盖及现存 DFT 结果资格核查见[预算与 DFT 证据增量](BUDGET_COVERAGE_DFT_READINESS.zh-CN.md)。
 
+接触质量完整计数及守恒、种子省略与未完成方向的分离、数学等价的残差热点修改和四个本地独立 DFT 参考的有限放置验证见[接触审计与独立参考](CONTACT_AUDIT_REFERENCE_REVIEW.zh-CN.md)。
+
 当前增量能力与实测见 [统一规范增量复审落实](SCIENCE4_INCREMENTAL_REVIEW.zh-CN.md)：共享氢键/目标接触审核、任务参数传递、可选严格方向约简、三维探针、ACAT/AutoAdsorbate 适配，以及显式独立颗粒的完整构型生成。稳定全池采样与默认 native+pymatgen 后端保持不变。
 
 最新的[联合位点质量复审落实](SITE_QUALITY_REVIEW.zh-CN.md)进一步规定：同一位点保留各来源与各实际方向的独立证据；路径可达、共同探针接触、实际吸附物匹配分别记录；独立来源不依赖 Native 成功，只有全部适用来源无有效结果时终止。完整位点和未核验探索提案继续保留，实验多齿约简只省略严格重复种子。

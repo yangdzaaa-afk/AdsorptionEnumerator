@@ -109,16 +109,14 @@ def audit_case(case, metadata, molecule, slab, *, budget=12, seed=17, conformers
                     mode_visits[pose["mode"]["kind"]] += 1
                     scale_visits[str(pose.get("distance_scale"))] += 1
                     for variant in screen.final_variants(pose, symbols, molecule=stream["conformer"], export_screen=export):
+                        visits.screen(pose["site"], variant)
                         counts["attempts_including_repairs"] += 1
                         if variant["reason"] is None:
-                            visits.record("geometry_valid", pose["site"])
-                            visits.record(variant["metrics"]["contact_status"], pose["site"])
                             counts["geometry_valid"] += 1
                             counts[variant["metrics"]["contact_status"]] += 1
                             if not unique.is_duplicate(variant["coords"], variant["contacts"], side=site.get("side", "top")):
                                 counts["strict_independent"] += 1
                         else:
-                            visits.record("screen_rejected", pose["site"])
                             counts[variant["reason"]] += 1
             finally:
                 for stream in streams:

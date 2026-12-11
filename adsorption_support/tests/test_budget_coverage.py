@@ -94,11 +94,47 @@ def test_strict_reduction_and_interrupted_generation_are_not_actual_direction_vi
     pool = sites(2)
     audit = DirectionVisits(pool)
     audit.plan([{"physical_directions": tuple(direction_key(s) for s in pool)}])
+    audit.record("generation_started", pool[0])
     audit.record("strict_reduced", pool[0], proof={"representative_direction": ["s1", 0]})
     audit.record("generation_started", pool[1])
     result = audit.summary(run_status="fit_budget_exhausted")
     assert result["sampled_direction_count"] == 0 and result["strict_reduced_seed_count"] == 1
-    assert [r["outcome"] for r in result["directions"]] == ["strict_equivalence_reduced", "fit_budget_exhausted"]
+    assert [r["outcome"] for r in result["directions"]] == ["fit_budget_exhausted", "fit_budget_exhausted"]
+    assert result["directions"][0]["counts"]["strict_reduced"] == 1
+
+
+@pytest.mark.parametrize("stop", ["cancelled", "fit_budget_exhausted", "completed"])
+def test_partial_seed_proof_never_completes_an_unexhausted_direction(stop):
+    audit = DirectionVisits(sites())
+    audit.plan([{"physical_directions": (("s0", 0),)}])
+    audit.record("generation_started", sites()[0])
+    audit.record("strict_reduced", sites()[0], proof={"representative_direction": ["s1", 0]})
+    row = audit.summary(run_status=stop)["directions"][0]
+    assert row["outcome"] == (stop if stop != "completed" else "generation_incomplete")
+    assert row["counts"]["strict_reduced"] == 1 and not row["counts"]["generation_exhausted"]
+
+
+def test_an_exhausted_sibling_does_not_hide_an_interrupted_generator():
+    audit = DirectionVisits(sites())
+    audit.plan([{"physical_directions": (("s0", 0),)}]*2)
+    for _ in range(2):
+        audit.record("generation_started", sites()[0])
+    audit.record("generation_exhausted", sites()[0])
+    audit.record("strict_reduced", sites()[0])
+    assert audit.summary(run_status="fit_budget_exhausted")["directions"][0]["outcome"] == "fit_budget_exhausted"
+
+
+def test_all_contact_states_partition_valid_geometry_and_preserve_unknowns():
+    from adsorption_support.contact_quality import LABELS
+    audit = DirectionVisits(sites())
+    audit.plan([{"physical_directions": (("s0", 0),)}])
+    for status in [*LABELS, "unrecognized"]:
+        audit.screen(sites()[0], {"reason": None, "metrics": {"contact_status": status}})
+    audit.screen(sites()[0], {"reason": "collision", "metrics": {"contact_status": "contact_preserved"}})
+    row = audit.summary()["directions"][0]["counts"]
+    assert row["geometry_valid"] == sum(row[s] for s in LABELS) == 6
+    assert row["geometry_only"] == row["geometry_valid"]-row["contact_preserved"] == 5
+    assert row["unknown"] == 2 and row["screen_rejected"] == 1
 
 
 @pytest.mark.parametrize("policy", ["individual", "regions_v1"])
@@ -122,6 +158,10 @@ def test_production_physical_coverage_agrees_with_raw_ids_in_candidate_ledger(tm
     assert len(coverage["unvisited_directions"])+len(expected) == coverage["planned_direction_count"]
     assert metadata["generation_work"]["stream_preparation"]["constructed_site_generators"] == 0
     assert json.loads((Path(result["output"])/"coverage.json").read_text(encoding="utf-8")) == metadata["coverage_assessment"]
+    from adsorption_support.contact_quality import LABELS, fields
+    for status in LABELS:
+        assert sum(row["counts"][status] for row in coverage["directions"]) == sum(
+            row["geometry_valid"] and fields(row)["contact_status"] == status for row in ledger)
 
 
 @pytest.mark.parametrize("applicable,empty,expected", [(False, False, "no_applicable_mode"),
@@ -145,3 +185,9 @@ def test_audit_checked_without_mode_differs_from_unvisited(applicable, empty, ex
     assert [row["geometry_outcome"] for row in result["sites"]] == [expected, "not_visited"]
     assert result["sites"][0]["checked"] and not result["sites"][1]["checked"]
     assert all(d["outcome"] == "not_visited" for d in result["sites"][1]["direction_audit"]["directions"])
+    from adsorption_support.contact_quality import LABELS
+    for row in result["sites"]:
+        partition = row["direction_audit"]["directions"]
+        assert sum(d["counts"]["geometry_valid"] for d in partition) == row["counts"].get("geometry_valid", 0)
+        for status in LABELS:
+            assert sum(d["counts"][status] for d in partition) == row["counts"].get(status, 0)

@@ -568,9 +568,7 @@ def generate_periodic(poscar, adsorbate, output, *, sampling, site_types, repeat
             raw_accepted_before, raw_duplicate_before = stats["accepted"], stats["duplicate"]
             raw_novelty_credit = 0.
             for variant in screen.final_variants(pose, symbols, molecule=conformer, export_screen=export_screen):
-                direction_visits.record("screen_rejected" if variant["reason"] else "geometry_valid", site)
-                if variant["reason"] is None:
-                    direction_visits.record(variant["metrics"]["contact_status"], site)
+                direction_visits.screen(site, variant)
                 stats["attempted"] += 1
                 stats["repair_attempted"] += bool(variant.get("repair"))
                 stats["repair_failed"] += bool(variant.get("repair") and not variant["repair"].get("success", False))

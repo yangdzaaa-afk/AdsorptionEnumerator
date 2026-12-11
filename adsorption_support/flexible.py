@@ -243,8 +243,8 @@ def fit_contact_torsions(coords, graph, contacts, slab, normal, *, max_evaluatio
     targets = np.asarray([slab[int(edge["surface_index"])].coords + np.array(edge["image"]) @ slab.lattice.matrix
                           for edge in contacts])
     indices = np.asarray([int(edge["molecule_index"]) for edge in contacts])
-    distances = np.asarray([float(edge.get("target_distance", np.mean(edge["interval"])))
-                            if "interval" in edge else float(edge["target_distance"]) for edge in contacts])
+    distances = np.asarray([float(edge["target_distance"] if "target_distance" in edge
+                                  else np.mean(edge["interval"])) for edge in contacts])
     pivot = original[indices].mean(axis=0)
     normal = np.asarray(normal) / np.linalg.norm(normal)
     if allow_rigid and not groups and len(contacts) == 1:
@@ -277,8 +277,8 @@ def fit_contact_torsions(coords, graph, contacts, slab, normal, *, max_evaluatio
     def residuals(parameters):
         count("torsion_residual_evaluations")
         vectors = transform(parameters)[indices] - targets
-        return np.r_[np.linalg.norm(vectors, axis=1) - distances,
-                     np.minimum(0, vectors @ normal), .001 * parameters]
+        return np.concatenate((np.linalg.norm(vectors, axis=1) - distances,
+                               np.minimum(0, vectors @ normal), .001 * parameters))
     initial = np.zeros(6 + len(groups))
     before = float(np.max(np.abs(residuals(initial)[:len(contacts)])))
     fit = least_squares(residuals, initial, max_nfev=int(max_evaluations),
