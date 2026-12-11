@@ -46,7 +46,10 @@ def safe_candidate_path(output, row_file) -> Path:
     unique basename in the current run. Ambiguous names and escaping symlinks
     fail explicitly rather than opening a different candidate.
     """
-    root = _root(output)
+    return _candidate_path(_root(output), row_file)
+
+
+def _candidate_path(root, row_file):
     text, path, absolute = _parts(row_file)
     if not absolute and ".." in path.parts:
         raise ValueError(f"候选路径不能越出结果目录：{row_file}")
@@ -80,18 +83,24 @@ def safe_candidate_path(output, row_file) -> Path:
     raise FileNotFoundError(f"当前结果目录中找不到候选：{row_file}")
 
 
-def _portable_key(root, value):
+def _candidate_entry(root, value):
     if value is None or value == "":
-        return None
+        return None, None
     try:
-        return safe_candidate_path(root, value).relative_to(root).as_posix()
+        path = _candidate_path(root, value)
     except FileNotFoundError:
         _, path, absolute = _parts(value)
         if not absolute and ".." in path.parts:
             raise ValueError(f"候选路径不能越出结果目录：{value}") from None
         # A missing selection remains visible in browser state, allowing a
         # user to restore its file without silently losing the checkbox.
-        return path.name if absolute else path.as_posix()
+        key = path.name if absolute else path.as_posix()
+        return key, None
+    return path.relative_to(root).as_posix(), path
+
+
+def _portable_key(root, value):
+    return _candidate_entry(root, value)[0]
 
 
 def load_run(output) -> tuple[dict, list[dict], dict]:
@@ -112,20 +121,24 @@ def load_run(output) -> tuple[dict, list[dict], dict]:
         if not reader.fieldnames or "file" not in reader.fieldnames:
             raise ValueError(f"manifest.csv 缺少 file 列：{csv_path}")
         rows = [dict(row) for row in reader]
+    # Reuse validated original paths while adding records from refinements.
+    resolved = {}
     for row in rows:
         if row.get("file"):
-            row["file"] = _portable_key(root, row["file"])
+            key, path = _candidate_entry(root, row["file"])
+            row["file"] = key
+            if path is not None:
+                resolved[key] = path
     from .result_catalog import augment_catalog
     rows, catalog = augment_catalog(root, rows, metadata)
     files, missing = [], []
     for row in rows:
         if not row.get("file"):
             continue
-        original = row["file"]
-        row["file"] = _portable_key(root, original)
-        try:
-            path = safe_candidate_path(root, row["file"])
-        except FileNotFoundError:
+        path = resolved.get(row["file"])
+        if path is None:
+            row["file"], path = _candidate_entry(root, row["file"])
+        if path is None:
             missing.append(row["file"])
         else:
             files.append(str(path))
