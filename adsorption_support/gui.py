@@ -101,12 +101,20 @@ def generation_summary(config, *, identity=None, counts=None):
     region = options.get("surface_region_indices") or ()
     region_text = "全表面" if not region else "原始基底原子 " + ",".join(map(str, region))
     rule = "至少一个配位中心在选区内" if options.get("surface_region_rule", "any") == "any" else "全部配位中心在选区内"
+    site_count = len(options.get("selected_site_ids") or ())
+    if options.get("site_selection_mode") == "combination" and options.get("site_combinations"):
+        scope = f"{len(options['site_combinations'])} 组指定多齿组合"
+    elif site_count:
+        selected_kind = "结合中心" if options.get("site_selection_mode") == "pool" else "参考起点"
+        scope = f"{site_count} 个指定{selected_kind}"
+    else:
+        scope = "完整位点库" if options.get("site_catalog") else "按当前表面与选区分析"
     bindings = "、".join(BINDING_LABELS.get(item, item) for item in options.get("binding_kinds", ()))
     scales = options.get("distance_scales", ())
     formula = (identity or {}).get("formula") or config.get("adsorbate", "未解析")
     lines = [
         f"表面：{Path(str(config.get('poscar', ''))).name}；{side}；扩胞 {_display(config.get('repeat'))}",
-        f"分子：{formula}；区域：{region_text}（{rule}）",
+        f"分子：{formula}；区域：{region_text}（{rule}）；搜索范围：{scope}",
         f"结合方式：{bindings or '未记录'}；允许锚点：{options.get('anchors', 'heavy')}；必须同时结合：{_display(options.get('required_anchor_indices')) or '未指定'}",
         f"目标原子对接触距离：{DISTANCE_POLICIES.get(options.get('distance_policy', 'auto'))} × {_display(scales)}，共 {len(scales)} 层；这是原子间距离，非法向高度。",
         f"内部构象请求 {options.get('conformers', '未记录')} 个；每分层起点上限 {options.get('budget_per_stratum', '未记录')}；总起点预算上限 {options.get('max_candidates', '未记录')}。",
@@ -114,9 +122,9 @@ def generation_summary(config, *, identity=None, counts=None):
         f"输出根目录：{config.get('output', '')}（正式运行另建独立子目录）",
     ]
     if counts:
-        lines.insert(4, f"预检：全表面几何位点 {counts.get('sites', '未计算')} 个；内部构象 {counts.get('conformers', '未计算')} 个。选区按实际接触中心在配对阶段筛选。")
+        lines.insert(0, f"预检：全表面几何位点 {counts.get('sites', '未计算')} 个，内部构象 {counts.get('conformers', '未计算')} 个。")
     else:
-        lines.insert(4, "位点数与去重后的内部构象数：正在后台预检。")
+        lines.insert(4, "位点数与去重后的内部构象数待预检。")
     lines.append("实际启用流程：" + workflow_text(config))
     lines.append(screening_plan_text(config))
     return "\n".join(lines)
@@ -533,6 +541,8 @@ class AdsorptionApp:
                                       else "传入/复用配置" if defaults is not None else "当前推荐配置")
         self.effective_settings = tk.StringVar(root, value="")
         self.effective_settings_short = tk.StringVar(root, value="")
+        self.summary_text = tk.StringVar(root, value="")
+        self._summary_config_key = self._summary_worker = self._summary_cancel = None
         self.values = {}
         for field, value in settings.items():
             if field in {"options", "site_types", "backend"}:
@@ -910,7 +920,7 @@ class AdsorptionApp:
             button.configure(image=self.toolbar_images.get(name, ""))
         self.root.option_add("*Text.background", self.palette["panel"])
         self.root.option_add("*Text.foreground", self.palette["ink"])
-        for name in ("log_text", "detail_text"):
+        for name in ("log_text", "detail_text", "generation_review_text"):
             widget = getattr(self, name, None)
             if widget is not None:
                 widget.configure(background=self.palette["panel"], foreground=self.palette["ink"],
@@ -1700,13 +1710,20 @@ class AdsorptionApp:
         """Show a quick review immediately and calculate counts off the UI thread."""
         if self.running or self._selection_busy or self._closing:
             return
+        self._show_generation_settings()
+        self.generation_review.pack(fill="both", expand=True, pady=(8, 0))
+        self.generation_review_text.focus_set()
+        snapshot = self._settings_snapshot()
+        if self._summary_worker is not None and self._summary_worker.is_alive():
+            if self._summary_config_key != snapshot:
+                _set_text(self.summary_text, "上次预检正在结束。请稍后重新核对当前设置。")
+            return
         try:
             config = self.collect_config()
         except InputError as error:
             self.summary_text.set(f"摘要暂不可用：{error}")
             self.return_to_generation_setting(error.field)
             return
-        snapshot = self._settings_snapshot()
         self._summary_config_key = snapshot
         identity = {"formula": getattr(self, "_summary_formula", "")}
         parsed = getattr(self, "_parsed_molecule", None)
@@ -1717,11 +1734,7 @@ class AdsorptionApp:
             identity["formula"] = molecule.composition.formula.replace(" ", "")
         else:
             molecule, source = None, {}
-        self.summary_text.set(generation_summary(config, identity=identity))
-        current_worker = getattr(self, "_summary_worker", None)
-        if current_worker is not None and current_worker.is_alive():
-            self.summary_text.set(self.summary_text.get() + "\n上一次摘要预检尚未结束，请稍后重新查看。")
-            return
+        self.summary_text.set("正在预检位点与构象…\n" + generation_summary(config, identity=identity))
         events = queue.SimpleQueue()
         cancellation = threading.Event()
         self._summary_cancel = cancellation
@@ -1771,13 +1784,12 @@ class AdsorptionApp:
             if self._closing or self._destroyed:
                 cancellation.set()
                 return
+            if cancellation.is_set() or cancellation is not self._summary_cancel:
+                return
             try:
                 counts, error = events.get_nowait()
             except queue.Empty:
                 self.root.after(100, poll)
-                return
-            if snapshot != self._settings_snapshot():
-                self.summary_text.set("设置已变化；请重新点击本次生成摘要。")
                 return
             text = generation_summary(config, identity=identity,
                                       counts=counts or {"sites": "未完成", "conformers": "未完成"})
@@ -1817,8 +1829,8 @@ class AdsorptionApp:
             self.status.set("当前没有可恢复的试跑前完整设置。")
             return
         self._apply_settings(full)
-        self.notebook.select(self.basic_tab)
-        self.status.set("已恢复试跑前的完整设置；当前仍显示试跑结果。核对本次摘要和分子身份后点击开始生成。")
+        self._show_generation_settings()
+        self.status.set("已恢复试跑前的完整设置。试跑结果可在「结果与导出」中查看。")
 
     def _show_recovery_actions(self, stats, message="", *, field=None):
         if stats.get("status") == "no_valid_candidates":
@@ -2082,9 +2094,11 @@ class AdsorptionApp:
         self._sync_input_selection()
         if hasattr(self, "start_button"):
             self._refresh_start_state()
-        if hasattr(self, "summary_text") and getattr(self, "_summary_config_key", None) is not None:
-            if self._summary_config_key != values:
-                self.summary_text.set("设置已修改；请重新查看本次生成摘要。")
+        if self._summary_config_key is not None and self._summary_config_key != values:
+            self._summary_config_key = None
+            if self._summary_cancel is not None:
+                self._summary_cancel.set()
+            _set_text(self.summary_text, "设置已修改，请重新核对位点与预算。")
         self._update_result_settings_notice(values)
 
     def _update_result_settings_notice(self, values):
@@ -3526,66 +3540,66 @@ class AdsorptionApp:
         self._set_table_columns()
 
     def _table_columns_changed(self):
-        self._custom_columns = None
-        self._column_order = self._visible_column_order()
         self._set_table_columns()
         self._queue_browser_save()
 
     def choose_result_columns(self):
-        window = tk.Toplevel(self.root)
-        window.title("选择与排列结果列")
-        window.geometry("420x560")
-        window.columnconfigure(0, weight=1)
-        window.rowconfigure(1, weight=1)
-        ttk.Label(window, text="选择要显示的列（可多选），用上下移调整顺序。", padding=10).grid(row=0, column=0, sticky="ew")
-        order = self._valid_column_order(self._column_order)
+        from .guided_setup import _wrap
+
+        frame = getattr(self, "analysis_frame", None)
+        if frame is not None and hasattr(frame, "column_listing"):
+            self.notebook.select(self.results_tab)
+            frame.column_listing.focus_set()
+            return frame
+        frame = self._result_analysis("选择与排列结果列")
+        order = self._valid_column_order(self._column_order) or list(self.tree.cget("columns"))
         displayed = tuple(self.tree.cget("displaycolumns"))
         if displayed == ("#all",):
             displayed = tuple(order)
-        listing = tk.Listbox(window, selectmode="extended", exportselection=False)
-        listing.grid(row=1, column=0, sticky="nsew", padx=10)
-
-        def refresh(selected):
-            listing.delete(0, "end")
-            for index, name in enumerate(order):
-                listing.insert("end", self.tree.heading(name, "text"))
-                if name in selected:
-                    listing.selection_set(index)
+        if not self.full_columns.get() and not self._custom_columns:
+            order = list(displayed) + [name for name in order if name not in displayed]
+        _wrap(ttk.Label(frame, text="选中要显示的列，可多选并调整顺序。", wraplength=260)).pack(fill="x", pady=(0, 4))
+        tools = ttk.Frame(frame)
+        tools.pack(side="bottom", fill="x", pady=(5, 0))
+        listing = frame.column_listing = ttk.Treeview(frame, show="tree", selectmode="extended", height=6)
+        listing.column("#0", width=150)
+        scroll = ttk.Scrollbar(frame, orient="vertical", command=listing.yview)
+        scroll.pack(side="right", fill="y")
+        listing.configure(yscrollcommand=scroll.set)
+        listing.pack(fill="both", expand=True)
+        for name in order:
+            listing.insert("", "end", iid=name, text=self.tree.heading(name, "text"))
+        listing.selection_set(displayed)
 
         def move(delta):
-            indices = list(listing.curselection())
-            selected = {order[index] for index in indices}
+            selected = set(listing.selection())
+            indices = [index for index, name in enumerate(order) if name in selected]
             for index in indices if delta < 0 else reversed(indices):
                 other = index + delta
                 if 0 <= other < len(order) and order[other] not in selected:
                     order[index], order[other] = order[other], order[index]
-            refresh(selected)
+            listing.set_children("", *order)
+            if indices:
+                listing.see(next(name for name in order if name in selected))
+
+        def save_columns(column_order, custom):
+            self._column_order = column_order
+            self._custom_columns = custom
+            self.full_columns.set(False)
+            self._table_columns_changed()
+            self.hide_result_analysis()
 
         def apply():
-            selected = [order[index] for index in listing.curselection()]
-            if not selected:
-                return
-            self._column_order = list(order)
-            self._custom_columns = selected
-            self.full_columns.set(False)
-            self._set_table_columns()
-            self._queue_browser_save()
-            window.destroy()
+            selected = set(listing.selection())
+            if selected:
+                save_columns(order, [name for name in order if name in selected])
 
-        refresh(set(displayed))
-        tools = ttk.Frame(window, padding=10)
-        tools.grid(row=2, column=0, sticky="ew")
         ttk.Button(tools, text="上移", command=lambda: move(-1)).pack(side="left")
-        ttk.Button(tools, text="下移", command=lambda: move(1)).pack(side="left", padx=5)
+        ttk.Button(tools, text="下移", command=lambda: move(1)).pack(side="left", padx=4)
+        ttk.Button(tools, text="常用列", command=lambda: save_columns(None, None)).pack(side="left")
         ttk.Button(tools, text="应用", command=apply).pack(side="right")
-        return window
-
-    def _visible_column_order(self):
-        displayed = self.tree.cget("displaycolumns")
-        if displayed in ("#all", "", ()):
-            return list(self.tree.cget("columns"))
-        visible = [str(name) for name in displayed if str(name) in self.tree.cget("columns")]
-        return visible + [name for name in self.tree.cget("columns") if name not in visible]
+        listing.focus_set()
+        return frame
 
     def _sort_result_rows(self, column, *, reverse):
         """Sort manifest rows using the same visible semantics as the table."""
@@ -3636,7 +3650,6 @@ class AdsorptionApp:
         self._queue_browser_save()
 
     def _on_column_release(self, _event=None):
-        self._column_order = self._visible_column_order()
         self._queue_browser_save()
 
     def _visible_rows(self):

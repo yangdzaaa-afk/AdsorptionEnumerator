@@ -251,6 +251,28 @@ def build_generation_sidebars(app, left, right):
     _wrap(ttk.Label(summary, textvariable=app.effective_settings_short, wraplength=185, justify="left"), minimum=100).pack(fill="x")
     app.generation_model = tk.StringVar(app.root)
     _wrap(ttk.Label(summary, textvariable=app.generation_model, wraplength=185, justify="left"), minimum=100).pack(fill="x", pady=6)
-    for label, callback in (("核对位点与预算…", app.show_generation_summary),
-                            ("比较设置", app.show_setting_changes), ("复制 CLI", app.copy_cli)):
+    app.generation_review_button = ttk.Button(right, text="核对位点与预算", command=app.show_generation_summary)
+    app.generation_review_button.pack(fill="x", pady=(6, 0))
+    for label, callback in (("比较设置", app.show_setting_changes), ("复制 CLI", app.copy_cli)):
         ttk.Button(right, text=label, command=callback).pack(fill="x", pady=(6, 0))
+
+    review = app.generation_review = ttk.Frame(right)
+    header = ttk.Frame(review)
+    header.pack(fill="x")
+    ttk.Label(header, text="预检明细").pack(side="left")
+    ttk.Button(header, text="收起", command=review.pack_forget).pack(side="right")
+    report = app.generation_review_text = tk.Text(
+        review, width=12, height=4, wrap="word", padx=6, pady=6, state="disabled",
+        font="TkDefaultFont")
+    scrollbar = ttk.Scrollbar(review, orient="vertical", command=report.yview)
+    scrollbar.pack(side="right", fill="y")
+    report.configure(yscrollcommand=scrollbar.set)
+    report.pack(fill="both", expand=True)
+
+    def render_review(*_args):
+        report.configure(state="normal")
+        report.delete("1.0", "end")
+        report.insert("1.0", app.summary_text.get())
+        report.configure(state="disabled")
+
+    app.summary_text.trace_add("write", render_review)

@@ -1,11 +1,13 @@
 """Native result views share identities, exact export bytes and saved choices."""
 
 import json
+from pathlib import Path
 import pytest
 
 from adsorption_support import gui
 from adsorption_support.result_selection import load_browser_state, load_run
 from adsorption_support.tests import test_gui as base_gui
+from adsorption_support.tests.test_gui_real_flow import wait_for
 from adsorption_support.tests.test_result_catalog import add_round, catalog_export_byte_stubs
 from adsorption_support.tests.test_result_selection import make_run
 from adsorption_support.workflow_controls import fields
@@ -107,7 +109,6 @@ def test_model_views_keep_original_and_endpoint_checks_and_actual_preview_path(u
     (tmp_path / "export").mkdir()
     app.export_checked()
     # Poll exactly this operation, keeping the Tk main thread active.
-    from adsorption_support.tests.test_gui_real_flow import wait_for
     wait_for(ui_root, lambda: not app._selection_busy)
     selection = next((tmp_path / "export").glob("*/selection.json"))
     exported = json.loads(selection.read_text(encoding="utf-8"))
@@ -133,3 +134,68 @@ def test_flow_controls_survive_settings_restore_and_copy_cli(ui_root, ui_setting
     assert json.loads(argv[argv.index("--backend-json") + 1])["postprocess"] is False
     app._apply_settings({"backend": None})
     assert "backend" not in app.collect_config()
+
+
+def test_generation_review_and_small_trial_run_from_the_workbench(ui_root, ui_settings, tmp_path):
+    surface = Path(gui.__file__).parent / "examples" / "POSCAR_Cu111"
+    ui_settings.update(poscar=str(surface), max_candidates=321, off_symmetry=0)
+    result = base_gui._result(tmp_path)
+    requests = []
+
+    def generate(**options):
+        requests.append(options)
+        return result
+
+    app = gui.create_app(ui_root, generate, ui_settings)
+    app.generation_review_button.invoke()
+    assert app.notebook.select() == str(app.enumeration_tab)
+    assert app.generation_review.winfo_manager() == "pack"
+    wait_for(ui_root, lambda: app._summary_worker is not None and not app._summary_worker.is_alive())
+    wait_for(ui_root, lambda: "预检：全表面几何位点" in app.summary_text.get())
+    assert "总起点预算上限 321" in app.generation_review_text.get("1.0", "end-1c")
+    assert not app.summary_text.get().startswith("正在预检")
+    assert "预检未完成" not in app.summary_text.get()
+
+    app.values["max_candidates"].set("400")
+    assert "请重新核对" in app.generation_review_text.get("1.0", "end-1c")
+    left = app.settings_panes.left.winfo_children()[0]
+    by_label = {button.cget("text"): button for button in left.winfo_children()
+                if isinstance(button, gui.ttk.Button)}
+    by_label["小规模试跑（≤100）"].invoke()
+    base_gui._drain_until_finished(ui_root, app)
+    assert requests[0]["options"]["max_candidates"] == 100
+    assert app.result["output"] == result["output"]
+    by_label["恢复完整设置"].invoke()
+    assert app.collect_config()["options"]["max_candidates"] == 400
+    assert app.result["output"] == result["output"]
+    assert app.notebook.select() == str(app.enumeration_tab)
+
+
+def test_result_column_editor_reuses_the_panel_and_preserves_choices(ui_root, ui_settings, tmp_path):
+    app = gui.create_app(ui_root, lambda **_kwargs: {}, ui_settings)
+    app.result = base_gui._result(tmp_path)
+    initial_columns = tuple(app.tree.cget("displaycolumns"))
+    action = "选择与排列结果列…"
+    app.result_actions_menu.invoke(action)
+    panel = app.analysis_frame
+    listing = panel.column_listing
+    assert app.notebook.select() == str(app.results_tab)
+    assert set(listing.selection()) == set(initial_columns)
+    assert listing.get_children()[:len(initial_columns)] == initial_columns
+    listing.selection_set(("candidate",))
+    app.result_actions_menu.invoke(action)
+    assert app.analysis_frame is panel and listing.selection() == ("candidate",)
+    tools = next(frame for frame in panel.winfo_children()
+                 if isinstance(frame, gui.ttk.Frame) and len(frame.winfo_children()) == 4)
+    buttons = {button.cget("text"): button for button in tools.winfo_children()}
+    buttons["上移"].invoke()
+    listing.selection_set(("checked", "candidate"))
+    buttons["应用"].invoke()
+    assert app.analysis_frame is None
+    assert tuple(app.tree.cget("displaycolumns")) == ("candidate", "checked")
+    for full in (True, False):
+        app.full_columns.set(full)
+        app._table_columns_changed()
+    assert tuple(app.tree.cget("displaycolumns")) == ("candidate", "checked")
+    app._save_browser_state()
+    assert load_browser_state(app.result["output"])["custom_columns"] == ["candidate", "checked"]

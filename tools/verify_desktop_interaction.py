@@ -260,6 +260,13 @@ def run(evidence, work, *, record=False):
             compact_size = f"{min(820, width)}x{min(690, height)}"
             root.geometry(compact_size)
             capture("05a-generation-compact")
+            measure("review_site_and_candidate_budgets", app.generation_review_button.invoke,
+                    lambda: app.summary_text.get().startswith("预检：全表面几何位点"))
+            assert "预检未完成" not in app.summary_text.get()
+            assert "3 个指定结合中心" in app.summary_text.get()
+            assert app.generation_review_text.winfo_height() >= 60
+            capture("05b-generation-review")
+            app.generation_review.pack_forget()
             root.geometry(f"{width}x{height}")
             wait_for(root, lambda: (root.winfo_width(), root.winfo_height()) == (width, height))
             measure("generate_and_show_first_structure", app.start_button.invoke,
@@ -311,6 +318,13 @@ def run(evidence, work, *, record=False):
             window_sizes["compact"] = [root.winfo_width(), root.winfo_height()]
             capture("07-dark-compact")
             assert app.embedded_preview.canvas.winfo_width() >= 280
+            app.result_actions_menu.invoke("选择与排列结果列…")
+            column_editor = app.analysis_frame
+            app.result_actions_menu.invoke("选择与排列结果列…")
+            assert app.analysis_frame is column_editor
+            assert set(column_editor.column_listing.selection()) == set(app.tree.cget("displaycolumns"))
+            capture("07a-result-columns")
+            app.hide_result_analysis()
             result = app.result["output"]
 
             app.values["max_candidates"].set("65")
