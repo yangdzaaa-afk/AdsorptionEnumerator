@@ -213,6 +213,7 @@ class EmbeddedPreview(ttk.Frame):
         controls.grid(row=2, column=0, sticky="ew", pady=(5, 0))
         views = ttk.Frame(controls)
         views.pack(anchor="w")
+        view_rows = [ttk.Frame(views) for _ in range(5)]
         view_buttons = []
         for label, view in (("俯视", "top"), ("侧视", "side"), ("等轴", "isometric")):
             view_buttons.append(ttk.Button(views, text=label, width=4,
@@ -226,6 +227,7 @@ class EmbeddedPreview(ttk.Frame):
         view_buttons.append(more)
         options = ttk.Frame(controls)
         options.pack(anchor="w", pady=(4, 0))
+        option_rows = [ttk.Frame(options) for _ in range(4)]
         self.display = {}
         option_buttons = []
         for field, label, default in (("show_labels", "编号", False),
@@ -236,15 +238,19 @@ class EmbeddedPreview(ttk.Frame):
             option_buttons.append(ttk.Checkbutton(options, text=label, variable=self.display[field], command=self._display_changed))
 
         def arrange(event):
-            for buttons in (view_buttons, option_buttons):
+            for buttons, rows in ((view_buttons, view_rows), (option_buttons, option_rows)):
                 row, column, used = 0, 0, 0
                 for button in buttons:
                     width = button.winfo_reqwidth() + 3
                     if column and used + width > event.width:
                         row, column, used = row + 1, 0, 0
-                    button.grid(row=row, column=column, padx=(0, 3), sticky="w")
+                    button.grid(in_=rows[row], row=0, column=column, padx=(0, 3), sticky="w")
                     column += 1
                     used += width
+                for index, line in enumerate(rows[:row + 1]):
+                    line.grid(row=index, column=0, sticky="w")
+                for line in rows[row + 1:]:
+                    line.grid_remove()
 
         self.bind("<Configure>", arrange, add="+")
         self.canvas.bind("<Configure>", self._resize)
@@ -503,8 +509,7 @@ class EmbeddedPreview(ttk.Frame):
                            if info.get("selection_count") else "")
                         + "\n左键旋转 · 右键/Shift+拖动平移 · 滚轮缩放 · 双击放大")
                     if info.get("site_count"):
-                        preview_info = (f"基底位点 {info['site_count']} · 已选 {info.get('site_selected_count', 0)}"
-                            f" · 显示 {info.get('site_visible_count', 0)}"
+                        preview_info = (f"三维显示 {info.get('site_visible_count', 0)} / {info['site_count']} 个位点"
                             "\n点击位点切换选择 · 左键拖动旋转 · 右键平移 · 滚轮缩放")
                     if preview_info != self._last_preview_info:
                         self.info_text.set(preview_info)

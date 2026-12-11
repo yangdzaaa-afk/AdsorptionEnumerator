@@ -1936,7 +1936,7 @@ class AdsorptionApp:
                      else "poscar")
         self.values[field].set(str(path))
         self.notebook.select(getattr(self, "site_tab", self.basic_tab) if field == "poscar" else self.basic_tab)
-        self.status.set(f"已拖入{'表面' if field == 'poscar' else '分子'}文件：{path.name}；正在读取并更新预览。")
+        self.status.set(f"已选择{'表面' if field == 'poscar' else '分子'}文件 {path.name}")
         # Input traces perform the same identity reset and debounced checks
         # as choosing a file. Accept COPY so the source file stays in place.
         return "copy"

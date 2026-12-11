@@ -187,7 +187,8 @@ def run(evidence, work, *, record=False):
                 def click():
                     view.canvas.event_generate("<ButtonPress-1>", x=x, y=y, when="now")
                     view.canvas.event_generate("<ButtonRelease-1>", x=x, y=y, when="now")
-                measure(f"pick_site_{index}", click, lambda: site_id in panel.selected_ids)
+                measure(f"pick_site_{index}", click, lambda: site_id in panel.selected_ids
+                        and view._last_frame_info.get("site_selected_count") == index)
             assert len(panel.selected_ids) == 3
             ids = sorted(panel.selected_ids)
             capture("02-substrate")
@@ -273,11 +274,16 @@ def run(evidence, work, *, record=False):
                 output.set(previous_output)
             assert not errors, errors
         except (AssertionError, RuntimeError):
-            diagnostics = [app.log_text.get("1.0", "end-1c"), *errors]
+            diagnostics = [f"Workbench: {app.status.get()}", f"Surface: {app.input_status.get()}",
+                           f"Site analysis: {app._site_panel.status.get()}", app.log_text.get("1.0", "end-1c"), *errors]
             for preview in (app.input_preview, app.molecule_preview, app.embedded_preview, *app._reference_previews):
+                diagnostics.append(f"Viewport: {preview._status_text}; request={preview._request_id}; "
+                                   f"pending={preview._request_pending}; image={preview._image is not None}")
                 worker = getattr(preview, "_worker", None)
                 if worker is not None:
                     path = worker.directory / "worker.stderr.log"
+                    diagnostics.append(f"Worker: exit={worker.process.poll()}; queued={len(worker.outgoing)}; "
+                                       f"received={worker.events.qsize()}; frames={len(list(worker.directory.glob('frame-*.png')))}")
                     try:
                         diagnostics.append(path.read_text(encoding="utf-8", errors="replace"))
                     except OSError:

@@ -63,7 +63,14 @@ def test_worker_renders_and_restores_camera_for_same_surface_key(tmp_path,remote
         process.stdin.write(json.dumps(payload, ensure_ascii=False) + "\n")
         process.stdin.flush()
         while True:
-            event = events.get(timeout=45)
+            try:
+                event = events.get(timeout=45)
+            except queue.Empty:
+                if process.poll() is None:
+                    process.terminate()
+                    process.wait(timeout=5)
+                stderr = process.stderr.read()
+                pytest.fail(f"No {expected} for {payload['op']} (worker exit {process.returncode}): {stderr}")
             if event.get("request_id") == payload["request_id"]:
                 assert event["event"] != "error", event
                 if event["event"] == expected:

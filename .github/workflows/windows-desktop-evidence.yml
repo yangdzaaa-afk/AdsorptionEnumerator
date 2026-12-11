@@ -36,13 +36,21 @@ jobs:
           python -m adsorption_support.viewer --poscar adsorption_support/examples/POSCAR_Cu111 --screenshot evidence/windows/vtk-probe.png
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           python -c "from PIL import Image; image = Image.open('evidence/windows/vtk-probe.png').convert('RGB'); assert any(high - low > 30 for low, high in image.getextrema()), 'VTK rendered a blank frame'"
+      - name: Verify the VTK worker and Tk viewport transport
+        timeout-minutes: 3
+        run: python -m pytest -v -p no:cacheprovider 'adsorption_support/tests/test_preview_worker.py::test_worker_renders_and_restores_camera_for_same_surface_key[False]' adsorption_support/tests/test_preview_worker.py::test_actual_tk_viewport_lifecycle_state_and_latest_scene_are_isolated
       - name: Verify the native workbench
+        if: ${{ !cancelled() }}
         run: python tools/verify.py gui
       - name: Capture the Windows workbench and Qt prototype
         if: ${{ !cancelled() }}
         run: |
           python tools/verify_desktop_interaction.py evidence/windows --work workbench-test-data --record
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          if ($LASTEXITCODE -ne 0) {
+            $captureExitCode = $LASTEXITCODE
+            if (Test-Path evidence/windows/desktop-error.log) { Get-Content evidence/windows/desktop-error.log }
+            exit $captureExitCode
+          }
           $run = Get-Content evidence/windows/desktop.json | ConvertFrom-Json
           python tools/qt_workbench_probe.py $run.result --evidence evidence/windows/qt
       - uses: actions/upload-artifact@v4
