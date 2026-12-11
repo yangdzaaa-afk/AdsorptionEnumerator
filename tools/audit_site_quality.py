@@ -17,6 +17,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from tools.compare_search import load_program, peak_rss_bytes
 from adsorption_support.binding import pose_streams
 from adsorption_support.conformers import build_conformers
+from adsorption_support.coverage_assessment import DirectionVisits, direction_key, search_outcome
 from adsorption_support.equivalence import ContactEquivalence
 from adsorption_support.geometry import SamplingOptions, SubstrateSymmetry
 from adsorption_support.pipeline import _plan, _redistribute_budget, prepare_contact_modes
@@ -73,16 +74,20 @@ def audit_case(case, metadata, molecule, slab, *, budget=12, seed=17, conformers
     for group, candidates in groups.items():
         for rank, site in enumerate(sorted(candidates, key=lambda s: s["site_id"])):
             started = time.perf_counter()
-            counts, directions, mode_visits, scale_visits = Counter(), Counter(), Counter(), Counter()
+            counts, mode_visits, scale_visits = Counter(), Counter(), Counter()
+            visits = DirectionVisits([site])
+            options._direction_visits = visits
             actual, streams, allocations = 0, [], []
             before = dict(options._generation_work)
-            if site_limit is None or rank < site_limit:
+            checked = site_limit is None or rank < site_limit
+            if checked:
                 unique = ContactEquivalence(slab, molecule, options.dedup_tol, substrate_symmetry=symmetry)
                 for ci, conformer in enumerate(conformers or [molecule]):
                     for stream in pose_streams(conformer, [site], modes, options, seed=seed+ci*104729, slab=slab):
                         stream["conformer"] = conformer
                         streams.append(stream)
                 _, allocations = _plan(streams, options, seed=seed) if streams else (0, [])
+            visits.plan(streams)
             coverage = [{"allocation": n, "sampled": 0, "generator_exhausted": False} for n in allocations]
             pending = deque(i for i, n in enumerate(allocations) if n)
             try:
@@ -100,28 +105,33 @@ def audit_case(case, metadata, molecule, slab, *, budget=12, seed=17, conformers
                     if coverage[index]["sampled"] < coverage[index]["allocation"]:
                         pending.append(index)
                     actual += 1
-                    directions[pose["site"].get("reference_direction_index", 0)] += 1
+                    visits.record("sampled", pose["site"], mode=pose["mode"], scale=pose.get("distance_scale"))
                     mode_visits[pose["mode"]["kind"]] += 1
                     scale_visits[str(pose.get("distance_scale"))] += 1
                     for variant in screen.final_variants(pose, symbols, molecule=stream["conformer"], export_screen=export):
                         counts["attempts_including_repairs"] += 1
                         if variant["reason"] is None:
+                            visits.record("geometry_valid", pose["site"])
+                            visits.record(variant["metrics"]["contact_status"], pose["site"])
                             counts["geometry_valid"] += 1
                             counts[variant["metrics"]["contact_status"]] += 1
                             if not unique.is_duplicate(variant["coords"], variant["contacts"], side=site.get("side", "top")):
                                 counts["strict_independent"] += 1
                         else:
+                            visits.record("screen_rejected", pose["site"])
                             counts[variant["reason"]] += 1
             finally:
                 for stream in streams:
                     stream["close"]()
-            outcome = ("target_preserved_found" if counts["contact_preserved"] else
-                "geometry_only_found" if counts["geometry_valid"] else "not_found_within_budget" if actual else
-                "no_geometric_proposal" if any(allocations) else "not_visited")
+            outcome = search_outcome(checked=checked, applicable=bool(streams),
+                attempted=any(r["generator_exhausted"] for r in coverage), sampled=actual, counts=counts)
+            directions = {i: visits.events[(direction_key(site)[0], i)]["sampled"] for i in range(len(site["normals"]))}
             rows.append({"site_id": site["site_id"], "control_group": group, "sources": site["sources"],
                 "type": site["site_type"], "probe_quality": site_quality(site), "actual_raw_poses": actual,
                 "counts": dict(counts), "strata": len(streams), "unallocated_strata": sum(n == 0 for n in allocations),
-                "direction_visits": dict(directions), "unvisited_direction_indices": [i for i in range(len(site["normals"])) if not directions[i]],
+                "direction_visits": {i: n for i,n in directions.items() if n},
+                "unvisited_direction_indices": [i for i,n in directions.items() if not n],
+                "direction_audit": visits.summary(checked=checked), "checked": checked,
                 "mode_visits": dict(mode_visits), "distance_scale_visits": dict(scale_visits), "geometry_outcome": outcome,
                 "physical_inaccessibility": "not_established_for_this_adsorbate",
                 "fit_work": {k: v-before.get(k, 0) for k, v in options._generation_work.items() if isinstance(v, (int, float))},
@@ -172,7 +182,7 @@ def main(argv=None):
             results.append(result)
             print(json.dumps({"case_id": case["case_id"], "adsorbate": name, "summary": result["summary"]}), flush=True)
     args.output.parent.mkdir(parents=True, exist_ok=True)
-    args.output.write_text(json.dumps({"version": "bounded-site-adsorbate-audit-2", "results": results,
+    args.output.write_text(json.dumps({"version": "bounded-site-adsorbate-audit-3", "results": results,
         "budget_per_site": args.budget_per_site, "site_limit_per_group": args.site_limit_per_group,
         "scope": "native_controls_and_exclusive_proposals;shared_production_geometry_and_periodic_export_gate;per_site_strict_counts",
         "unmatched_meaning": "bounded_observation;no_global_site_priority_change;no_physical_exclusion_proof",

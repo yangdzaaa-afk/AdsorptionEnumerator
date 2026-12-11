@@ -225,11 +225,16 @@ class OrientationOrbit:
 
     def redundant(self, relative):
         self.work["proposed"] = self.work.get("proposed", 0) + 1
-        for rotation, permutation in self.actions:
+        self.last_match = None
+        for action_index, (rotation, permutation) in enumerate(self.actions):
             transformed = (relative @ rotation.T)[permutation]
-            if any(np.max(np.linalg.norm(old-transformed, axis=1)) <= self.tolerance for old in self.entries):
-                self.work["omitted"] = self.work.get("omitted", 0) + 1
-                return True
+            for index, old in enumerate(self.entries):
+                maximum = float(np.max(np.linalg.norm(old-transformed, axis=1)))
+                if maximum <= self.tolerance:
+                    self.last_match = {"representative_index": index, "action_index": action_index,
+                                       "max_displacement_A": maximum, "tolerance_A": self.tolerance}
+                    self.work["omitted"] = self.work.get("omitted", 0) + 1
+                    return True
         if len(self.entries) < self.limit:
             self.entries.append(relative.copy())
         else:

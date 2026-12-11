@@ -125,18 +125,39 @@ def test_fit_budget_counts_jacobian_residual_calls_and_is_not_cancellation(tmp_p
         fit_contact_torsions(pose["coords"], None, [], slab, [0, 0, 1], cancel_event=event, diagnostics=diagnostics)
 
 
-def test_generation_reports_fit_exhaustion_without_losing_valid_partial_structures(tmp_path):
+@pytest.mark.parametrize("region", [(), (1,)])
+def test_generation_reports_fit_exhaustion_without_losing_valid_partial_structures(tmp_path, region):
     app = program()
     result = app.generate(ROOT / "adsorption_support/examples/POSCAR_Cu111", "smiles:NCCN", tmp_path,
         site_types=["ontop"], offline=True, make_plot=False,
         options={"conformers": 1, "off_symmetry": 0, "free_orientations": 0, "max_denticity": 2,
                  "binding_kinds": ["single", "cross_center"], "budget_per_stratum": 4,
-                 "fit_evaluation_budget": 0, "joint_torsions": True})
+                 "fit_evaluation_budget": 0, "joint_torsions": True, "surface_region_indices": region})
     assert result["stats"]["status"] == "fit_budget_exhausted"
     meta = json.loads(Path(result["metadata"]).read_text(encoding="utf-8"))
     assert meta["generation_work"]["fit_evaluations"] == 0
     assert meta["generation_work"]["status"] == "fit_budget_exhausted"
+    assert meta["generation_work"]["stream_preparation"]["fit_evaluations"] == 0
+    assert meta["generation_work"]["stream_preparation"]["constructed_site_generators"] == 0
     assert all(Path(path).is_file() for path in result["files"])
+
+
+def test_fit_budget_exhaustion_while_building_lazy_streams_is_recorded(monkeypatch, tmp_path):
+    from adsorption_support.runtime_budget import FitBudgetExceeded
+    from adsorption_support import pipeline
+    def exhausted(*args, **kwargs):
+        raise FitBudgetExceeded("test budget")
+    monkeypatch.setattr(pipeline, "pose_streams", exhausted)
+    app = program()
+    result = app.generate(ROOT / "adsorption_support/examples/POSCAR_Cu111", "smiles:NCCN", tmp_path,
+        site_types=["ontop"], offline=True, make_plot=False,
+        options={"conformers": 1, "off_symmetry": 0, "free_orientations": 0,
+                 "binding_kinds": ["single"], "fit_evaluation_budget": 0})
+    meta = json.loads(Path(result["metadata"]).read_text(encoding="utf-8"))
+    assert result["stats"]["status"] == meta["stats"]["status"] == "fit_budget_exhausted"
+    assert meta["stopped_during"] == "preparation"
+    assert meta["stop_reason"] == "fit_evaluation_budget"
+    assert meta["generation_work"]["stream_preparation"]["fit_evaluations"] == 0
 
 
 @pytest.mark.parametrize("value", [-1, True, 1.5])

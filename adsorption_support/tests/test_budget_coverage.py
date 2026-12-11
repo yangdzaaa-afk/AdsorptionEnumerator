@@ -1,0 +1,147 @@
+"""Scheduled work and physical-direction evidence must remain distinct."""
+from copy import deepcopy
+from collections import deque
+import json
+
+from pymatgen.core import Molecule
+import pytest
+
+from adsorption_support import binding, pipeline
+from adsorption_support.coverage_assessment import DirectionVisits, direction_key
+from adsorption_support.geometry import SamplingOptions
+from adsorption_support.runtime_budget import count_fit_work
+
+
+def sites(count=1, directions=1):
+    return [{"site_id": f"s{i}", "site_type": "ontop", "site_index": i,
+        "environment": f"env{i}", "coordinate": [i*3., 0, 0],
+        "normals": [[j*.001, 0, 1] for j in range(directions)],
+        "surface_atoms": [{"index": i, "image": [0, 0, 0], "element": "Cu", "coordinate": [i*3., 0, 0]}]}
+        for i in range(count)]
+
+
+def test_thousand_region_strata_never_fit_or_archive_before_32_allocated_draws(monkeypatch):
+    work = {"fit_evaluations": 0, "fit_evaluation_budget": 32}
+    archive = []
+    def expensive(conformer, site, mode, options, *args):
+        count_fit_work(work, "test_residual_evaluations")
+        archive.append(site["site_id"])
+        yield {"site": site, "contacts": [{"surface_index": 0}]}
+    monkeypatch.setattr(binding, "_site_poses", expensive)
+    options = SamplingOptions(max_candidates=32, budget_per_stratum=1,
+        distance_scales=tuple(1+i*.001 for i in range(1000)), surface_region_indices=(1,))
+    streams = binding.pose_streams(Molecule(["O"], [[0, 0, 0]]), sites(),
+                                  [{"kind": "single", "anchors": (0,)}], options)
+    assert len(streams) == 1000 and archive == [] and work["fit_evaluations"] == 0
+    _, allocations = pipeline._plan(streams, options)
+    assert archive == []
+    for stream, allocation in zip(streams, allocations, strict=True):
+        if allocation:
+            next(stream["generator"])
+        stream["close"]()
+    assert len(archive) == work["fit_evaluations"] == 32
+
+
+def test_empty_region_stream_reassigns_budget_without_counting_a_raw_pose(monkeypatch):
+    def maybe(conformer, site, *args):
+        if site["site_id"] == "s1":
+            yield {"site": site, "contacts": [{"surface_index": 0}]}
+    monkeypatch.setattr(binding, "_site_poses", maybe)
+    options = SamplingOptions(max_candidates=1, budget_per_stratum=1, surface_region_indices=(1,), distance_scales=(1.,))
+    streams = binding.pose_streams(Molecule(["O"], [[0, 0, 0]]), sites(2),
+                                  [{"kind": "single", "anchors": (0,)}], options)
+    coverage = [{"allocation": 1, "sampled": 0, "generator_exhausted": False},
+                {"allocation": 0, "sampled": 0, "generator_exhausted": False}]
+    queue = deque([0])
+    while queue:
+        i = queue.popleft()
+        pose = next(streams[i]["generator"], None)
+        if pose is None:
+            coverage[i]["generator_exhausted"] = True
+            queue.extend(pipeline._redistribute_budget(streams, coverage, 1))
+        else:
+            coverage[i]["sampled"] += 1
+    assert coverage[0]["sampled"] == coverage[0]["allocation"] == 0
+    assert coverage[1]["sampled"] == coverage[1]["allocation"] == 1
+    for stream in streams:
+        stream["close"]()
+
+
+def test_one_sample_in_a_shared_region_is_one_of_ten_physical_directions():
+    pool = sites(directions=10)
+    audit = DirectionVisits(pool)
+    options = SamplingOptions(direction_budget_policy="regions_v1", distance_scales=(1.,),
+        azimuths=(0.,), tilts=(0.,), rolls=(0.,), chemistry_policy="geometry")
+    options._direction_visits = audit
+    streams = binding.pose_streams(Molecule(["O"], [[0, 0, 0]]), pool,
+                                  [{"kind": "single", "anchors": (0,)}], options)
+    audit.plan(streams)
+    pose = next(streams[0]["generator"])
+    audit.record("sampled", pose["site"], mode=pose["mode"], scale=pose["distance_scale"])
+    for stream in streams:
+        stream["close"]()
+    result = audit.summary()
+    assert result["planned_direction_count"] == 10 and result["sampled_direction_count"] == 1
+    assert result["direction_visit_fraction"] == .1 and len(result["unvisited_directions"]) == 9
+    assert result["site_visit_fraction"] == 1
+    assert result["distance_scales"] == {"planned": [1.], "sampled": [1.]}
+    assert result["binding_modes"]["sampled"] == [["single", (0,), "chemical"]]
+    assert result["contact_patterns"]["sampled"] == [{"pattern": "single_center", "count": 1}]
+    json.dumps(result, allow_nan=False)
+
+
+def test_strict_reduction_and_interrupted_generation_are_not_actual_direction_visits():
+    pool = sites(2)
+    audit = DirectionVisits(pool)
+    audit.plan([{"physical_directions": tuple(direction_key(s) for s in pool)}])
+    audit.record("strict_reduced", pool[0], proof={"representative_direction": ["s1", 0]})
+    audit.record("generation_started", pool[1])
+    result = audit.summary(run_status="fit_budget_exhausted")
+    assert result["sampled_direction_count"] == 0 and result["strict_reduced_seed_count"] == 1
+    assert [r["outcome"] for r in result["directions"]] == ["strict_equivalence_reduced", "fit_budget_exhausted"]
+
+
+@pytest.mark.parametrize("policy", ["individual", "regions_v1"])
+def test_production_physical_coverage_agrees_with_raw_ids_in_candidate_ledger(tmp_path, policy):
+    from pathlib import Path
+    from tools.compare_search import load_program
+    result = load_program().generate(Path(__file__).resolve().parents[1]/"examples/POSCAR_Cu111", "smiles:NO",
+        tmp_path, offline=True, make_plot=False,
+        options={"conformers": 1, "off_symmetry": 0, "max_candidates": 12, "free_orientations": 0,
+            "max_denticity": 1, "binding_kinds": ["single"], "distance_scales": [.85, 1., 1.15],
+            "direction_budget_policy": policy})
+    metadata = json.loads(Path(result["metadata"]).read_text(encoding="utf-8"))
+    ledger = [json.loads(line) for line in Path(metadata["candidate_ledger"]).read_text(encoding="utf-8").splitlines()]
+    raw = {row["sampled_id"]: row for row in ledger}
+    coverage = metadata["coverage_assessment"]["physical_visits"]
+    expected = {(row["reference_site_id"], row["reference_direction_index"]) for row in ledger}
+    actual = {(row["site_id"], row["reference_direction_index"]) for row in coverage["directions"] if row["counts"]["sampled"]}
+    assert actual == expected
+    assert sum(row["counts"]["sampled"] for row in coverage["directions"]) == len(raw) == result["stats"]["sampled"]
+    assert coverage["sampled_direction_count"] == len(expected)
+    assert len(coverage["unvisited_directions"])+len(expected) == coverage["planned_direction_count"]
+    assert metadata["generation_work"]["stream_preparation"]["constructed_site_generators"] == 0
+    assert json.loads((Path(result["output"])/"coverage.json").read_text(encoding="utf-8")) == metadata["coverage_assessment"]
+
+
+@pytest.mark.parametrize("applicable,empty,expected", [(False, False, "no_applicable_mode"),
+    (True, True, "no_geometric_proposal"), (True, False, "target_preserved_found")])
+def test_audit_checked_without_mode_differs_from_unvisited(applicable, empty, expected, monkeypatch):
+    from adsorption_support.tests.test_site_quality_scope import slab_and_records
+    from adsorption_support.site_backends import merge_sites
+    from tools.audit_site_quality import audit_case
+    slab, native, _ = slab_and_records()
+    site = merge_sites(slab, [native])[0]
+    site["site_id"] = "a"
+    other = {**deepcopy(site), "site_id": "b"}
+    metadata = {"sites": [site, other], "exposed_surface_indices": {"top": site["exposed_surface_indices"]}}
+    options = SamplingOptions(max_candidates=2, budget_per_stratum=2, distance_scales=(1.,),
+        chemistry_policy="geometry", binding_kinds=("single",) if applicable else ("cross_center",),
+        free_orientations=0)
+    if empty:
+        monkeypatch.setattr(binding, "_single_poses", lambda *a: iter(()))
+    result = audit_case({"case_id": "scope", "split": "development", "sampling": {"geometry_mode": "slab"}},
+        metadata, Molecule(["O"], [[0, 0, 0]]), slab, site_limit=1, options=options)
+    assert [row["geometry_outcome"] for row in result["sites"]] == [expected, "not_visited"]
+    assert result["sites"][0]["checked"] and not result["sites"][1]["checked"]
+    assert all(d["outcome"] == "not_visited" for d in result["sites"][1]["direction_audit"]["directions"])

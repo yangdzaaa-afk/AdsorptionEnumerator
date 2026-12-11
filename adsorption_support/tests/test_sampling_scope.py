@@ -75,7 +75,7 @@ def test_generated_cross_center_streams_obey_any_and_all_region_rules():
     assert not list(iter_binding_poses(molecule, sites, modes, options))
 
 
-def test_region_empty_strata_do_not_consume_stream_budget():
+def test_region_empty_strata_are_not_opened_to_test_the_stream_limit():
     molecule = Molecule(["O"], [[0, 0, 0]])
     sites = [{"site_type": "ontop", "site_index": index + 1,
               "environment": f"environment_{index}",
@@ -88,9 +88,9 @@ def test_region_empty_strata_do_not_consume_stream_budget():
                               free_orientations=0, max_denticity=1,
                               surface_region_indices=(1,), surface_region_rule="any")
     modes = enumerate_binding_modes(molecule, binding_kinds=("single",))
-    streams = pose_streams(molecule, sites, modes, options, max_streams=1)
-    assert len(streams) == 1
-    assert all(pose_matches_region(pose, {0}) for pose in streams[0]["generator"])
+    streams = pose_streams(molecule, sites, modes, options)
+    assert len(streams) == 2
+    assert all(pose_matches_region(pose, {0}) for stream in streams for pose in stream["generator"])
     options.surface_region_indices = (1, 2)
     with pytest.raises(ValueError, match="分层数超过总起点预算"):
         pose_streams(molecule, sites, modes, options, max_streams=1)

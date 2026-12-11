@@ -64,15 +64,19 @@ def test_adaptive_region_streams_do_not_generate_poses_before_scheduling(stream_
     assert generated[0] == 2
 
 
-@pytest.mark.parametrize("strategy", [None, "stratified"], ids=["historical-default", "explicit"])
-def test_stratified_region_streams_keep_the_existing_first_pose_prefetch(stream_factory, strategy):
+@pytest.mark.parametrize("strategy", [None, "stratified"], ids=["default", "explicit"])
+def test_stratified_region_streams_start_only_after_budget_allocation(stream_factory, strategy):
     build, generated = stream_factory
     streams = build(strategy)
-    assert len(streams) == generated[0] == 12
-    # Reading the cached first poses must not evaluate them a second time.
-    for stream in streams:
-        assert next(stream["generator"])["site"]["site_index"] == 1
-    assert generated[0] == 12
+    assert len(streams) == 12 and generated[0] == 0
+    options = SamplingOptions(max_candidates=2, budget_per_stratum=1)
+    _, allocations = pipeline._plan(streams, options)
+    assert generated[0] == 0
+    for stream, allocation in zip(streams, allocations, strict=True):
+        if allocation:
+            assert next(stream["generator"])["site"]["site_index"] == 1
+        stream["close"]()
+    assert generated[0] == 2
 
 
 def test_adaptive_unmatched_region_streams_exhaust_without_spending_raw_budget(stream_factory):
@@ -109,7 +113,8 @@ def test_cancelled_adaptive_preparation_keeps_zero_counts_and_policy_version(tmp
     assert result["files"] == metadata["output_files"] == []
     assert metadata["scientific_defaults_version"] == "unified-science-4.0"
     assert metadata["sampling"]["search_strategy"] == "adaptive"
-    assert metadata["cancelled_during"] == "preparation"
+    assert metadata["stopped_during"] == "preparation"
+    assert metadata["stop_reason"] == "cancelled"
     assert metadata["stats"]["status"] == "cancelled"
     assert metadata["stats"]["sampled"] == metadata["stats"]["attempted"] == 0
 

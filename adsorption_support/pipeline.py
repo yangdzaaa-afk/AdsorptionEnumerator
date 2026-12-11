@@ -21,7 +21,7 @@ from adsorption_support.contact_distances import policy_metadata
 from adsorption_support.chemistry import annotate_surface_sites, apply_chemistry_policy
 from adsorption_support.matching import add_surface_donor_modes, add_weak_contact_modes, match_contacts, JOINT_RULES_VERSION
 from adsorption_support.conformers import build_conformers
-from adsorption_support.coverage_assessment import assess_search, coverage_text
+from adsorption_support.coverage_assessment import assess_search, coverage_text, DirectionVisits
 from adsorption_support.equivalence import ContactEquivalence, StructuralNovelty, StratifiedStructuralNovelty
 from adsorption_support.geometry import surface_frame, unwrap_slab, boundary_conditions
 from adsorption_support.reporting import write_reports
@@ -156,10 +156,19 @@ def _quaternion_key(orientation):
 
 
 def _cancelled_preparation(output, source, sampling):
-    run = output / f"cancelled_{datetime.now(timezone.utc):%Y%m%d_%H%M%S_%f}"
+    return _stopped_preparation(output, source, sampling, status="cancelled", reason="cancelled")
+
+
+def _fit_budget_stopped_preparation(output, source, sampling):
+    return _stopped_preparation(output, source, sampling, status="fit_budget_exhausted",
+                                reason="fit_evaluation_budget")
+
+
+def _stopped_preparation(output, source, sampling, *, status, reason):
+    run = output / f"stopped_{datetime.now(timezone.utc):%Y%m%d_%H%M%S_%f}"
     run.mkdir(exist_ok=False)
     stats = {"attempted": 0, "sampled": 0, "accepted": 0, "duplicate": 0,
-             "similarity": 0, "estimated_total": 0, "status": "cancelled"}
+             "similarity": 0, "estimated_total": 0, "status": status}
     report = write_reports(run, [], [], {**source, "stats": stats,
                            "schema_version": "adsorption-enumerator-3.2",
                            "scientific_defaults_version": SCIENTIFIC_DEFAULTS_VERSION,
@@ -167,7 +176,9 @@ def _cancelled_preparation(output, source, sampling):
                            "generation_work": getattr(sampling, "_generation_work", None),
                            "sampling": asdict(sampling), "surface_optimized": False,
                            "adsorption_energy_calculated": False,
-                           "cancelled_during": "preparation", "output_files": []})
+                           "stopped_during": "preparation", "stop_reason": reason,
+                           "cancelled_during": "preparation" if status == "cancelled" else None,
+                           "output_files": []})
     return {**report, "files": [], "plot": None, "output": str(run), "stats": stats}
 
 
@@ -362,12 +373,19 @@ def generate_periodic(poscar, adsorbate, output, *, sampling, site_types, repeat
             "scope": "pair_triple_torsion_fits_and_free_clearance_cancellation;not_all_single_contact_solves" +
                      (";includes_constrained_embedding_attempts_and_molecular_energy_gradient_evaluations" if sampling.constrained_internal_samples else "")}
     sampling._generation_work = work
+    direction_visits = DirectionVisits(sites)
+    sampling._direction_visits = direction_visits
     preparation_start, preparation_cpu = time.perf_counter(), time.process_time()
     preparation_peak_before = peak_rss_bytes()
     streams = []
     try:
         for ci, conformer in enumerate(conformers):
             if cancel_event is not None and cancel_event.is_set():
+                work["status"] = "cancelled"
+                work["stream_preparation"] = {"wall_seconds": time.perf_counter() - preparation_start,
+                    "cpu_seconds": time.process_time() - preparation_cpu, "fit_evaluations": work["fit_evaluations"],
+                    "peak_rss_before_bytes": preparation_peak_before, "peak_rss_after_bytes": peak_rss_bytes(),
+                    "rss_scope": "process_lifetime_high_water_not_stage_increment"}
                 return _cancelled_preparation(output, source, sampling)
             for stream in pose_streams(conformer, sites, modes, sampling, seed + ci * 104729,
                                        max_streams=None, slab=slab):
@@ -376,13 +394,26 @@ def generate_periodic(poscar, adsorbate, output, *, sampling, site_types, repeat
     except InterruptedError:
         for stream in streams:
             stream.get("close", lambda: None)()
+        work["status"] = "cancelled"
         work["stream_preparation"] = {"wall_seconds": time.perf_counter() - preparation_start,
-            "cpu_seconds": time.process_time() - preparation_cpu, "cancelled": True,
+            "cpu_seconds": time.process_time() - preparation_cpu, "fit_evaluations": work["fit_evaluations"],
             "peak_rss_before_bytes": preparation_peak_before, "peak_rss_after_bytes": peak_rss_bytes()}
         return _cancelled_preparation(output, source, sampling)
+    except FitBudgetExceeded:
+        for stream in streams:
+            stream.get("close", lambda: None)()
+        work["status"] = "fit_budget_exhausted"
+        work["stream_preparation"] = {"wall_seconds": time.perf_counter() - preparation_start,
+            "cpu_seconds": time.process_time() - preparation_cpu, "fit_evaluations": work["fit_evaluations"],
+            "peak_rss_before_bytes": preparation_peak_before, "peak_rss_after_bytes": peak_rss_bytes(),
+            "rss_scope": "process_lifetime_high_water_not_stage_increment"}
+        return _fit_budget_stopped_preparation(output, source, sampling)
     work["stream_preparation"] = {"wall_seconds": time.perf_counter() - preparation_start,
         "cpu_seconds": time.process_time() - preparation_cpu, "peak_rss_before_bytes": preparation_peak_before,
-        "peak_rss_after_bytes": peak_rss_bytes(), "rss_scope": "process_lifetime_high_water_not_stage_increment"}
+        "peak_rss_after_bytes": peak_rss_bytes(), "rss_scope": "process_lifetime_high_water_not_stage_increment",
+        "fit_evaluations": work["fit_evaluations"],
+        "constructed_site_generators": sum(s.get("preparation", {}).get("constructed", 0) for s in streams)}
+    direction_visits.plan(streams)
     if not streams:
         raise ValueError("未生成可用结合方式分层；请检查表面选区是否可接近、选区 any/all 规则及分子锚点/结合方式。")
     adaptive_sampler = None
@@ -523,6 +554,7 @@ def generate_periodic(poscar, adsorbate, output, *, sampling, site_types, repeat
             sampled_id = stats["sampled"]
             conformer = streams[si]["conformer"]
             site = pose["site"]
+            direction_visits.record("sampled", site, mode=pose["mode"], scale=pose.get("distance_scale"))
             current["observed_sites"].add((site["site_type"], site["site_index"], site.get("side", "top")))
             current["observed_approaches"].add(pose.get("approach_label", repr(pose["normal"])))
             current["observed_scales"].add(pose.get("distance_scale"))
@@ -536,6 +568,9 @@ def generate_periodic(poscar, adsorbate, output, *, sampling, site_types, repeat
             raw_accepted_before, raw_duplicate_before = stats["accepted"], stats["duplicate"]
             raw_novelty_credit = 0.
             for variant in screen.final_variants(pose, symbols, molecule=conformer, export_screen=export_screen):
+                direction_visits.record("screen_rejected" if variant["reason"] else "geometry_valid", site)
+                if variant["reason"] is None:
+                    direction_visits.record(variant["metrics"]["contact_status"], site)
                 stats["attempted"] += 1
                 stats["repair_attempted"] += bool(variant.get("repair"))
                 stats["repair_failed"] += bool(variant.get("repair") and not variant["repair"].get("success", False))
@@ -719,7 +754,11 @@ def generate_periodic(poscar, adsorbate, output, *, sampling, site_types, repeat
             f"未覆盖 {adaptive_summary['unvisited_streams']}；未覆盖与枯竭原因已记录，不代表低能搜索收敛。")
     chemical_budget = adaptive_summary.get("chemical_exploration", {}) if adaptive_summary else {}
     assessment = assess_search(sites, streams, coverage, stats, conformer_info, chemistry,
-        chemical_limit=chemical_budget.get("limit"), chemical_draws=chemical_budget.get("sampled", 0))
+        chemical_limit=chemical_budget.get("limit"), chemical_draws=chemical_budget.get("sampled", 0),
+        direction_visits=direction_visits, strict_reductions={
+            "orientations": getattr(sampling, "_orientation_reduction_work", None),
+            "contact_seeds": getattr(sampling, "_prefit_registry", {}).get("work"),
+            "scope": "proven_seed_equivalence;never_expanded_to_unvisited_physical_directions"})
     (run / "coverage.json").write_text(_json(assessment) + "\n", encoding="utf-8")
     say(coverage_text(assessment))
     for item in coverage:
@@ -743,7 +782,7 @@ def generate_periodic(poscar, adsorbate, output, *, sampling, site_types, repeat
     metadata = {
         **source, "schema_version": "adsorption-enumerator-3.2",
         "scientific_defaults_version": scientific_version,
-        "search_algorithm_version": _adaptive_version(sampling) if adaptive else "stratified-contact-budget-2",
+        "search_algorithm_version": _adaptive_version(sampling) if adaptive else "stratified-contact-budget-3",
         "boundary_conditions": boundary_conditions(slab),
         "molecular_freedoms": conformer_info.get("molecular_freedoms"),
         "force_field_qualification": conformer_info.get("force_field_qualification"),

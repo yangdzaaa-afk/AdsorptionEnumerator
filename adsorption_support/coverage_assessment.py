@@ -1,10 +1,109 @@
 """Account for executed search branches without estimating a potential-energy surface."""
 
 
-VERSION = "search-coverage-audit-1"
+from collections import Counter, defaultdict
 
 
-def assess_search(sites, streams, coverage, stats, conformers, chemistry, *, chemical_limit=None, chemical_draws=0):
+VERSION = "search-coverage-audit-2"
+
+
+def direction_key(site):
+    """A physical direction uses catalog identity, never its display label."""
+    identity = site.get("site_id", f"{site.get('side', 'top')}:{site.get('site_type')}:{site.get('site_index')}")
+    return str(identity), int(site.get("reference_direction_index", 0))
+
+
+def search_outcome(*, checked, applicable, attempted, sampled, counts):
+    if not checked:
+        return "not_visited"
+    if not applicable:
+        return "no_applicable_mode"
+    if counts.get("contact_preserved", 0):
+        return "target_preserved_found"
+    if counts.get("geometry_valid", 0):
+        return "geometry_only_found"
+    if sampled:
+        return "not_found_within_budget"
+    return "no_geometric_proposal" if attempted else "not_visited"
+
+
+class DirectionVisits:
+    """Shared production/audit observations, bounded by the physical catalog.
+
+    Beginning a generator, receiving a scheduled raw pose, and omitting a
+    proven equivalent seed are distinct events. No equivalent-site expansion
+    is inferred from budget groups, approximate classes or a sampled branch.
+    """
+    def __init__(self, sites):
+        self.planned = {direction_key({**site, "reference_direction_index": i})
+                        for site in sites for i, _ in enumerate(site.get("normals", [site.get("normal")]))}
+        self.applicable, self.events = set(), defaultdict(Counter)
+        self.witnesses = defaultdict(list)
+        self.modes, self.scales = Counter(), Counter()
+        self.planned_modes, self.planned_scales = set(), set()
+        self.planned_patterns, self.patterns = set(), Counter()
+
+    def plan(self, streams):
+        for stream in streams:
+            self.applicable.update(stream.get("physical_directions", ()))
+            mode = stream.get("mode", {})
+            self.planned_modes.add((mode.get("kind"), tuple(mode.get("anchors", ())),
+                                    mode.get("interaction_type", "chemical")))
+            self.planned_patterns.add(mode.get("requested_contact_pattern", mode.get("contact_pattern")))
+            self.planned_scales.add(stream.get("distance_scale"))
+
+    def record(self, event, site, *, mode=None, scale=None, proof=None):
+        key = direction_key(site)
+        self.events[key][event] += 1
+        if event == "sampled":
+            if mode is not None:
+                self.modes[(mode["kind"], tuple(mode["anchors"]), mode.get("interaction_type", "chemical"))] += 1
+                self.patterns[mode.get("contact_pattern")] += 1
+            self.scales[scale] += 1
+        if proof is not None and len(self.witnesses[key]) < 4:
+            self.witnesses[key].append(proof)
+
+    def summary(self, *, checked=True, run_status=None):
+        rows = []
+        for key in sorted(self.planned):
+            counts = self.events[key]
+            outcome = search_outcome(checked=checked, applicable=key in self.applicable,
+                attempted=bool(counts["generation_exhausted"]), sampled=counts["sampled"], counts=counts)
+            if checked and not counts["sampled"]:
+                if counts["strict_reduced"]:
+                    outcome = "strict_equivalence_reduced"
+                elif counts["generation_started"] and not counts["generation_exhausted"]:
+                    outcome = run_status if run_status in {"cancelled", "fit_budget_exhausted"} else "generation_incomplete"
+            rows.append({"site_id": key[0], "reference_direction_index": key[1], "outcome": outcome,
+                "strict_reduced_without_sample": bool(counts["strict_reduced"] and not counts["sampled"]),
+                "counts": {name: int(counts[name]) for name in ("generation_started", "generation_exhausted",
+                    "rigid_seed_generated", "flexible_fit_started", "strict_reduced", "sampled",
+                    "screen_rejected", "geometry_valid", "contact_preserved", "geometry_only")},
+                "strict_reduction_witnesses": self.witnesses[key]})
+        sampled = {key for key in self.planned if self.events[key]["sampled"]}
+        planned_sites, sampled_sites = {k[0] for k in self.planned}, {k[0] for k in sampled}
+        return {"planned_site_count": len(planned_sites), "sampled_site_count": len(sampled_sites),
+            "site_visit_fraction": len(sampled_sites)/len(planned_sites) if planned_sites else None,
+            "unsampled_site_ids": sorted(planned_sites-sampled_sites),
+            "planned_direction_count": len(self.planned), "sampled_direction_count": len(sampled),
+            "direction_visit_fraction": len(sampled)/len(self.planned) if self.planned else None,
+            "unvisited_directions": [list(key) for key in sorted(self.planned-sampled)],
+            "generation_started_direction_count": sum(bool(self.events[k]["generation_started"]) for k in self.planned),
+            "strict_reduced_seed_count": sum(self.events[k]["strict_reduced"] for k in self.planned),
+            "strict_reduction_is_actual_sampling": False, "directions": rows,
+            "binding_modes": {"planned": [list(k) for k in sorted(self.planned_modes, key=str)],
+                "sampled": [list(k) for k in sorted(self.modes, key=str)]},
+            "contact_patterns": {"planned": sorted(self.planned_patterns, key=str),
+                "sampled": [{"pattern": k, "count": v} for k,v in sorted(self.patterns.items(), key=str)]},
+            "distance_scales": {"planned": sorted(self.planned_scales, key=str), "sampled": sorted(self.scales, key=str)},
+            "sampled_binding_modes": [{"kind": k[0], "anchors": list(k[1]), "interaction_type": k[2],
+                                       "count": n} for k,n in sorted(self.modes.items(), key=str)],
+            "sampled_distance_scales": [{"scale": k, "count": v} for k,v in sorted(self.scales.items(), key=str)],
+            "interpretation": "physical_reference_site_directions;not_contact_partner_coverage_or_DFT_basins"}
+
+
+def assess_search(sites, streams, coverage, stats, conformers, chemistry, *, chemical_limit=None, chemical_draws=0,
+                  direction_visits=None, strict_reductions=None):
     planned_sites = {(site["site_type"], site["site_index"], site.get("side", "top")) for site in sites}
     observed_sites = set().union(*(row["observed_sites"] for row in coverage)) if coverage else set()
     executed = [row["sampled"] > 0 or row["generator_exhausted"] for row in coverage]
@@ -37,7 +136,7 @@ def assess_search(sites, streams, coverage, stats, conformers, chemistry, *, che
             "definition": "at_least_one_raw_pose_or_confirmed_empty;not_exhaustive_pose_coverage",
             "raw_budget": stats["estimated_total"], "raw_sampled": stats["sampled"]},
         "geometry": {"accepted_variants": stats["accepted"], "strict_duplicates": stats["duplicate"],
-            "rejection_counts_including_strict_duplicates": dict(rejections),
+        "rejection_counts_including_strict_duplicates": dict(rejections),
             "invalid_variants": stats["attempted"]-stats["accepted"]-stats["duplicate"],
             "planned_site_count": len(planned_sites), "sampled_site_count": len(observed_sites),
             "unsampled_sites": [list(key) for key in sorted(planned_sites-observed_sites)],
@@ -53,6 +152,8 @@ def assess_search(sites, streams, coverage, stats, conformers, chemistry, *, che
         "branch_outcomes": [{"key": row["key"], "raw_sampled": row["sampled"],
             "accepted_variants": row.get("accepted_variants", 0), "rejection_counts": row.get("rejection_counts", {}),
             "generator_exhausted": row["generator_exhausted"]} for row in coverage],
+        "physical_visits": direction_visits.summary(run_status=stats["status"]) if direction_visits is not None else None,
+        "strict_reductions": strict_reductions,
         "DFT_basin_recall": None, "potential_energy_surface_coverage": None,
         "scientific_search_converged": False,
         "interpretation": "search_plan_execution_and_observed_geometry_only;no_DFT_or_complete_search_claim"}
@@ -79,6 +180,11 @@ def coverage_details(assessment):
         f"已采样位点：{geometry['sampled_site_count']}/{geometry['planned_site_count']}",
         f"几何保留变体：{geometry['accepted_variants']}；严格重复：{geometry['strict_duplicates']}", "",
         "各维度（计划 / 实际采样）："]
+    physical = assessment.get("physical_visits")
+    if physical:
+        lines[2:2] = [f"物理位点实际访问：{physical['sampled_site_count']}/{physical['planned_site_count']}；"
+                      f"真实方向实际访问：{physical['sampled_direction_count']}/{physical['planned_direction_count']}",
+                      f"严格等价省略种子：{physical['strict_reduced_seed_count']}（不计入实际方向访问）"]
     for key, title in (("mechanisms", "结合方式"), ("conformers", "内部构象")):
         dimension = geometry["dimensions"][key]
         lines.append(f"  {title}：{len(dimension['planned'])} / {len(dimension['sampled'])}；未采样 {len(dimension['not_sampled'])}")

@@ -11,6 +11,7 @@ from __future__ import annotations
 
 from collections import defaultdict, deque, OrderedDict
 from copy import copy, deepcopy
+from .coverage_assessment import direction_key
 from itertools import chain, combinations, islice, product, zip_longest
 from hashlib import sha256
 import json
@@ -495,6 +496,11 @@ def _single_poses(conformer, site, mode, options, normal):
     for relative, angles, orientation_metadata in orientations:
         for (scale, target, residual, kind, contacts), orbit in zip(targets, orbits, strict=True):
             if orbit is not None and orbit.redundant(relative):
+                audit = _option(options, "_direction_visits", None)
+                if audit is not None:
+                    audit.record("strict_reduced", site, proof={"kind": "strict_target_stabilizer",
+                        "representative_direction": list(direction_key(site)),
+                        **orbit.last_match})
                 continue
             pose = _result(relative + target, site, {**mode, "contact_pattern": kind}, deepcopy(contacts),
                            normal, scale, angles,
@@ -1048,15 +1054,29 @@ def _prefit_duplicate(conformer, pose, options, *, fitted=False):
     match = matcher.match_or_add(pose["coords"], pose["contacts"], side=pose["site"].get("side", "top"),
                                  normal=pose["normal"], add=can_add)
     if match is not None:
+        pose["_strict_reduction_proof"] = {"kind": "fitted_contact_contract" if fitted else "rigid_contact_contract",
+            "representative_direction": matcher.entries[match["index"]].get("search_direction"),
+            "operation_index": match["operation_index"], "permutation": match["permutation"],
+            "max_displacement_A": match["max_displacement"]}
         work["omitted"] += 1
         if fitted:
             work["postfit_omitted"] = work.get("postfit_omitted", 0) + 1
         return True
     if can_add:
+        matcher.entries[-1]["search_direction"] = list(direction_key(pose["site"]))
         registry["count"] += 1
     else:
         work["archive_limit_retained"] += 1
     return False
+
+
+def _observed_direction_poses(generator, site, options):
+    audit = _option(options, "_direction_visits", None)
+    if audit is not None:
+        audit.record("generation_started", site)
+    yield from generator
+    if audit is not None:
+        audit.record("generation_exhausted", site)
 
 
 def _site_poses(conformer, site, mode, options, rng, surface_atoms, tree, periodic=None):
@@ -1073,7 +1093,9 @@ def _site_poses(conformer, site, mode, options, rng, surface_atoms, tree, period
             streams.append(_triple_poses(conformer, member, mode, options, normal, periodic))
         else:
             streams.append(_face_poses(conformer, member, mode, options, normal, rng, surface_atoms, periodic))
+        streams[-1] = _observed_direction_poses(streams[-1], member, options)
     for pose in _round_robin(streams):
+        audit = _option(options, "_direction_visits", None)
         if mode["kind"] in {"pair", "triple"}:
             from .site_constraints import pose_allowed
             if not pose_allowed(pose, options):
@@ -1096,8 +1118,13 @@ def _site_poses(conformer, site, mode, options, rng, surface_atoms, tree, period
             fit_context = cache[id(conformer)]
         verify_fit = fitting_enabled and fit_context is not None and bool(fit_context[1]["rotatable_groups"])
         if mode["kind"] in {"pair", "triple"}:
+            if audit is not None:
+                audit.record("rigid_seed_generated", pose["site"])
             duplicate = _prefit_duplicate(conformer, pose, options)
             if duplicate and not verify_fit:
+                audit = _option(options, "_direction_visits", None)
+                if audit is not None:
+                    audit.record("strict_reduced", pose["site"], proof=pose.pop("_strict_reduction_proof"))
                 continue
             if duplicate and verify_fit:
                 work = _option(options, "_prefit_registry", {})["work"]
@@ -1112,6 +1139,8 @@ def _site_poses(conformer, site, mode, options, rng, surface_atoms, tree, period
                                                       sampling=pose.pop("_orientation_sampling", None)
                                                       or {"method": "actual_rigid_contact_transform"})
         if fitting_enabled:
+            if audit is not None:
+                audit.record("flexible_fit_started", pose["site"])
             from .flexible import fit_contact_torsions
             placed, fitting = fit_contact_torsions(pose["coords"], fit_context[0] if fit_context else _graph(conformer), pose["contacts"], periodic.slab,
                 pose["normal"], max_evaluations=_option(options, "torsion_max_evaluations", 80),
@@ -1129,10 +1158,14 @@ def _site_poses(conformer, site, mode, options, rng, surface_atoms, tree, period
                     pose["flags"] = [flag for flag in pose.get("flags", []) if flag != "contact_prior_residual"]
                 pose["flags"] = [*pose.get("flags", []), "joint_torsion_contact_fit"]
             if verify_fit and _prefit_duplicate(conformer, pose, options, fitted=True):
+                audit = _option(options, "_direction_visits", None)
+                if audit is not None:
+                    audit.record("strict_reduced", pose["site"], proof=pose.pop("_strict_reduction_proof"))
                 continue
             if duplicate and verify_fit:
                 work = _option(options, "_prefit_registry", {})["work"]
                 work["fitted_distinct_retained"] = work.get("fitted_distinct_retained", 0) + 1
+        pose.pop("_strict_reduction_proof", None)
         yield pose
 
 
@@ -1720,7 +1753,7 @@ def pose_streams(conformer, sites, modes, options, seed=61453, *, max_streams=No
             if mode["kind"] == "ring" and faces == (None,):
                 faces = (1, -1)
             for scale, pattern, face in product(_option(options, "distance_scales", (0.85, 1, 1.15)), patterns, faces):
-                if not region and max_streams is not None and len(streams) >= max_streams:
+                if max_streams is not None and len(streams) >= max_streams:
                     raise ValueError("分层数超过总起点预算，无法为每层分配一个起点；请提高总预算或减少采样维度。")
                 local_options = copy(options)
                 if isinstance(local_options, dict):
@@ -1752,14 +1785,9 @@ def pose_streams(conformer, sites, modes, options, seed=61453, *, max_streams=No
                     if _option(options, "direction_budget_policy", "individual") == "regions_v1"
                     else factory(*generator_args))
                 close = generator.close
-                if region and _option(options, "search_strategy", "stratified") != "adaptive":
-                    first = next(generator, None)
-                    if first is None:
-                        continue
-                    generator = chain((first,), generator)
-                if max_streams is not None and len(streams) >= max_streams:
-                    raise ValueError("分层数超过总起点预算，无法为每层分配一个起点；请提高总预算或减少采样维度。")
                 streams.append({
+                    "physical_directions": tuple(dict.fromkeys(direction_key(member)
+                        for site in local_sites for member in site.get("_direction_members", [site]))),
                     "budget_weight": mode.get("chemistry_weight", 1.) * joint_factor,
                     "joint_match": joint,
                     "key": stream_key,
