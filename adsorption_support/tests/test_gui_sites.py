@@ -90,6 +90,7 @@ def test_manual_atom_selection_adds_a_preserved_user_candidate(ui_root, tmp_path
         assert panel.result, panel.status.get()
         panel.manual_mode.set(True)
         app._input_atom_picked({"poscar_index": 9, "image": [0, 0, 0]})
+        assert "原子 #9 · 镜像 (0, 0, 0)" in panel.manual_text.get()
         panel.manual_offset.set("0.12,0,0.2")
         panel.add_manual()
         wait(ui_root, lambda: not panel.busy)
@@ -120,6 +121,15 @@ def test_3d_pick_reveals_the_site_and_selection_history_keeps_its_row(ui_root, t
         assert panel.tree.focus() == site_id
         assert str(chosen["site_index"]) in panel.tree.set(site_id, "type")
         assert "实际坐标" in panel.detail.get()
+        assert f"来源 {'、'.join(chosen['sources'])}" in panel.detail.get()
+        for atom in chosen["surface_atoms"]:
+            assert f"#{atom['index'] + 1} {atom['element']} · 镜像 {tuple(atom['image'])}" in panel.detail.get()
+        assert not panel.evidence.winfo_manager()
+        panel.evidence.reveal(True)
+        assert panel.evidence.winfo_manager() == "grid"
+        assert chosen["environment"] in panel.evidence_text.get()
+        panel.collect_atom({"poscar_index": 9, "image": [0, 1, 0]})
+        assert f"来源 {'、'.join(chosen['sources'])}" in panel.detail.get()
         assert panel.selected_ids == {site_id}
         assert preview_update.call_count == 1
         panel.selection_history()

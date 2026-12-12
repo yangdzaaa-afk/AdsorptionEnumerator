@@ -10,7 +10,7 @@ import re
 import tempfile
 import threading
 import tkinter as tk
-from tkinter import filedialog, ttk
+from tkinter import filedialog, font, ttk
 
 
 TYPE_NAMES = {"ontop": "顶位", "bridge": "桥位", "hollow": "空穴位", "off_symmetry": "偏心探索"}
@@ -73,7 +73,10 @@ class SitePanel:
         self.sampling_policy = tk.StringVar(self.window, value="稳定全池轮转")
         self.filter = tk.StringVar(self.window, value="全部")
         self.status = tk.StringVar(self.window, value="先分析基底，再查看位点与接近方向；可保存供不同分子复用。")
-        self.detail = tk.StringVar(self.window, value="选择列表中的位点，查看组成原子、周期镜像和局部方向。")
+        self.analysis_text = tk.StringVar(self.window)
+        self.detail = tk.StringVar(self.window, value="点选位点查看坐标、来源和周期端点。")
+        self.evidence_text = tk.StringVar(self.window)
+        self.manual_text = tk.StringVar(self.window, value="未选端点")
         self.library = tk.StringVar(self.window, value="尚未分析")
         self.backends = {name: app.values[f"site_{name}"]
                          for name in ("native", "pymatgen", "voronoi", "catkit", "spatial", "acat", "autoadsorbate")}
@@ -111,14 +114,26 @@ class SitePanel:
         choice.bind("<<ComboboxSelected>>", lambda _: (self.show_page(0), self.sync_sites()))
         table = ttk.Frame(left)
         table.pack(fill="both", expand=True)
+        table.rowconfigure(0, weight=1)
+        table.columnconfigure(0, weight=1)
         self.tree = ttk.Treeview(table, columns=("type", "atoms", "source"), show="headings", selectmode="browse", height=5)
         for name, label, width in (("type", "位点", 86), ("atoms", "组成", 55), ("source", "来源", 92)):
             self.tree.heading(name, text=label)
-            self.tree.column(name, width=width, minwidth=45)
-        self.tree.pack(side="left", fill="both", expand=True)
+            self.tree.column(name, width=width, minwidth=width, stretch=name == "source")
+        self.tree.grid(row=0, column=0, sticky="nsew")
         scroll = ttk.Scrollbar(table, orient="vertical", command=self.tree.yview)
-        self.tree.configure(yscrollcommand=scroll.set)
-        scroll.pack(side="right", fill="y")
+        scroll.grid(row=0, column=1, sticky="ns")
+        horizontal = ttk.Scrollbar(table, orient="horizontal", command=self.tree.xview)
+        horizontal.grid(row=1, column=0, sticky="ew")
+
+        def scroll_columns(first, last):
+            horizontal.set(first, last)
+            if float(first) > 0 or float(last) < 1:
+                horizontal.grid()
+            else:
+                horizontal.grid_remove()
+
+        self.tree.configure(yscrollcommand=scroll.set, xscrollcommand=scroll_columns)
         self.tree.bind("<<TreeviewSelect>>", self.selected)
         self.tree.bind("<ButtonRelease-1>", self.tree_clicked)
         self.tree.bind("<space>", self.tree_space)
@@ -140,7 +155,16 @@ class SitePanel:
         self.full_button.pack(fill="x", pady=(3, 6))
         _wrap(ttk.Label(summary, textvariable=self.status, wraplength=222), minimum=120).pack(fill="x")
 
-        view = disclosure(right, "显示与批量选择", row=1, column=0, sticky="ew", pady=(5, 0))
+        properties = ttk.LabelFrame(right, text="当前位点", padding=8)
+        properties.grid(row=1, column=0, sticky="ew", pady=(7, 0))
+        properties.columnconfigure(0, weight=1)
+        _wrap(ttk.Label(properties, textvariable=self.detail, wraplength=205, justify="left"), minimum=85).grid(
+            row=0, column=0, sticky="ew")
+        self.evidence = disclosure(properties, "环境与接近证据", row=1, column=0, sticky="ew", pady=(3, 0))
+        _wrap(ttk.Label(self.evidence, textvariable=self.evidence_text, wraplength=185, justify="left"), minimum=65).pack(fill="x")
+        self.evidence.master.grid_remove()
+
+        view = disclosure(right, "显示与批量选择", row=2, column=0, sticky="ew", pady=(5, 0))
         display = ttk.Combobox(view, textvariable=self.view_mode, state="readonly", width=17,
             values=("完整位点", "严格代表", "近似代表", "当前等价组"))
         display.pack(fill="x", pady=3)
@@ -150,14 +174,16 @@ class SitePanel:
                               ("清空选择", self.clear_selection), ("选中当前严格等价组", self.select_current_group),
                               ("选中所有严格组代表", self.select_representatives)):
             ttk.Button(view, text=label, command=action).pack(fill="x", pady=2)
-        manual = disclosure(right, "添加手动位点", row=2, column=0, sticky="ew", pady=(5, 0))
+        manual = disclosure(right, "添加手动位点", row=3, column=0, sticky="ew", pady=(5, 0))
         ttk.Checkbutton(manual, text="点选基底原子", variable=self.manual_mode).grid(row=0, column=0, columnspan=2, sticky="w")
         for row, label, variable in ((1, "位移 / Å", self.manual_offset), (2, "方向", self.manual_normal)):
             ttk.Label(manual, text=label).grid(row=row, column=0, sticky="w")
             ttk.Entry(manual, textvariable=variable, width=12).grid(row=row, column=1, sticky="ew")
         ttk.Button(manual, text="由所选端点新增", command=self.add_manual).grid(row=3, column=0, columnspan=2, sticky="w", pady=3)
+        _wrap(ttk.Label(manual, textvariable=self.manual_text, wraplength=185, justify="left"), minimum=65).grid(
+            row=4, column=0, columnspan=2, sticky="ew")
 
-        engines = disclosure(right, "枚举来源与预算", row=3, column=0, sticky="ew", pady=(5, 0))
+        engines = disclosure(right, "枚举来源与预算", row=4, column=0, sticky="ew", pady=(5, 0))
         self.engine_options = engines
         self.engine_widgets = []
         for name, label in (("native", "自有几何"), ("pymatgen", "pymatgen ASF"),
@@ -172,10 +198,8 @@ class SitePanel:
         self.run_button.pack(fill="x", pady=2)
         self.cancel_button = ttk.Button(engines, text="停止分析", command=self.cancel.set, state="disabled")
         self.cancel_button.pack(fill="x", pady=2)
+        _wrap(ttk.Label(engines, textvariable=self.analysis_text, wraplength=200, justify="left"), minimum=85).pack(fill="x")
         _wrap(ttk.Label(engines, textvariable=self.library, wraplength=200), minimum=120).pack(fill="x", pady=3)
-        properties = ttk.LabelFrame(right, text="当前位点", padding=8)
-        properties.grid(row=4, column=0, sticky="ew", pady=(7, 0))
-        _wrap(ttk.Label(properties, textvariable=self.detail, wraplength=205, justify="left"), minimum=120).pack(fill="x")
         self.poll_id = None
         self.selection_mode.trace_add("write", self.scope_edited)
         self.sampling_policy.trace_add("write", self.scope_edited)
@@ -248,11 +272,13 @@ class SitePanel:
         self.selected_ids.clear()
         self.scope_pending = False
         self.manual_atoms.clear()
+        self.manual_text.set("未选端点")
         self.undo_stack.clear()
         self.redo_stack.clear()
         self.library.set("尚未分析")
+        self.analysis_text.set("")
         self.status.set("基底或位点设置已变化，旧位点已清除。")
-        self.detail.set("选择位点以查看坐标、配位和来源。")
+        self._show_site_details("点选位点查看坐标、来源和周期端点。")
         self.show_page(0)
         self.refresh_actions()
         if clear_applied:
@@ -425,10 +451,14 @@ class SitePanel:
                 self.result = result
                 payload = result["catalog"]
                 self.rows = payload["sites"]
+                table_font = font.nametofont("TkDefaultFont", root=self.window)
+                sources = {"+".join(site["sources"]) for site in self.rows}
+                source_width = max(92, max(map(table_font.measure, sources), default=0) + 14)
+                self.tree.column("source", width=source_width, minwidth=source_width)
                 valid_ids = {site["site_id"] for site in self.rows}
                 if self.active_site not in valid_ids:
                     self.active_site = None
-                    self.detail.set("选择位点以查看坐标、配位和来源。")
+                    self._show_site_details("点选位点查看坐标、来源和周期端点。")
                 else:
                     self._inspect_site(next(site for site in self.rows if site["site_id"] == self.active_site))
                 applied = self.app.values["site_catalog"].get() == result["path"]
@@ -439,14 +469,18 @@ class SitePanel:
                 self.show_page(self.page)
                 self.mount_preview(reload=True)
                 counts = "、".join(f"{TYPE_NAMES.get(k, k)} {v}" for k, v in payload["summary"]["by_type"].items())
-                self.status.set(f"{'复用缓存' if result['cache_hit'] else '分析完成'}：{len(self.rows)} 个完整位点；{counts}。"
-                                f"严格组 {payload['summary']['symmetry_groups']}；近似组 {payload['summary'].get('approximate_groups', len(self.rows))}。"
-                                "完整空间覆盖率未测量；三维最多显示 2000 点，列表保留全部。")
                 failures = [name for name, faces in payload["diagnostics"].get("backends", {}).items()
                             if faces.get("status") in {"failed", "dependency_missing"} or any(
                                 isinstance(entry, dict) and entry.get("status") in {"failed", "dependency_missing"} for entry in faces.values())]
+                note = "复用缓存" if result["cache_hit"] else "分析完成"
+                details = (f"{counts}\n严格组 {payload['summary']['symmetry_groups']} · "
+                           f"近似组 {payload['summary'].get('approximate_groups', len(self.rows))}\n"
+                           "完整空间覆盖率未测量。三维最多显示 2000 点，列表保留全部。")
                 if failures:
-                    self.status.set(self.status.get() + " 未完成来源：" + "、".join(failures))
+                    note += f" · {len(failures)} 个来源未完成"
+                    details += "\n未完成来源 " + "、".join(failures)
+                self.status.set(note)
+                self.analysis_text.set(details)
                 self.library.set("位点库：" + result["path"])
             self.refresh_actions()
         if self.busy:
@@ -480,11 +514,23 @@ class SitePanel:
 
     def _inspect_site(self, site):
         self.active_site = site["site_id"]
-        endpoints = "; ".join(f"{a['index'] + 1}:{a['element']} 镜像 {tuple(a['image'])}" for a in site["surface_atoms"])
+        endpoints = "\n".join(f"#{a['index'] + 1} {a['element']} · 镜像 {tuple(a['image'])}" for a in site["surface_atoms"])
         point = ", ".join(f"{v:.3f}" for v in site["coordinate"])
         from .site_backends import quality_label
-        self.detail.set(f"{site_label(site)} · 实际坐标 ({point}) Å\n端点：{endpoints}\n"
-                        f"局部方向 {len(site['normals'])} 个；{site['environment']}\n{quality_label(site)}")
+        self._show_site_details(
+            f"{site_label(site)}\n实际坐标 / Å\n{point}\n来源 {'、'.join(site['sources'])}\n"
+            f"局部方向 {len(site['normals'])} 个\n端点\n{endpoints}",
+            f"{quality_label(site)}\n\n{site['environment']}",
+        )
+
+    def _show_site_details(self, text, evidence=""):
+        self.detail.set(text)
+        self.evidence_text.set(evidence)
+        if evidence:
+            self.evidence.master.grid()
+        else:
+            self.evidence.reveal(False)
+            self.evidence.master.grid_remove()
 
     def tree_clicked(self, event):
         site_id = self.tree.identify_row(event.y)
@@ -542,8 +588,8 @@ class SitePanel:
             self.manual_atoms.remove(record)
         elif len(self.manual_atoms) < 8:
             self.manual_atoms.append(record)
-        self.detail.set("手动位点端点：" + "；".join(f"原子 {a['index'] + 1} 镜像 {tuple(a['image'])}" for a in self.manual_atoms)
-                        + "。默认取几何中心，可修改位移和接近方向后添加。")
+        endpoints = "\n".join(f"原子 #{a['index'] + 1} · 镜像 {tuple(a['image'])}" for a in self.manual_atoms)
+        self.manual_text.set(f"端点（默认取几何中心）\n{endpoints}" if endpoints else "未选端点")
 
     def add_manual(self):
         if not self.result or self.busy:

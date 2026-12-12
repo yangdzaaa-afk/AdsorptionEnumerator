@@ -213,6 +213,32 @@ def run(evidence, work, *, record=False):
             assert len(panel.selected_ids) == 3
             ids = sorted(panel.selected_ids)
             capture("02-substrate")
+            root.geometry(compact_size)
+            viewport_sizes["compact_substrate"] = canvas_size(view)
+            assert view.focus_button.cget("text") == "聚焦位点" and view.focus_button.winfo_viewable()
+            view.focus_button.invoke()
+            view._projected_sites = None
+            view._send("site_projection")
+            wait_for(root, lambda: view._projected_sites is not None)
+            assert len(view._projected_sites) == len(panel.rows)
+            assert all(0 <= x <= 1 and 0 <= y <= 1 for _, x, y in view._projected_sites)
+            active = next(site for site in panel.rows if site["site_id"] == panel.active_site)
+            assert f"来源 {'、'.join(active['sources'])}" in panel.detail.get()
+            for atom in active["surface_atoms"]:
+                assert f"#{atom['index'] + 1} {atom['element']} · 镜像 {tuple(atom['image'])}" in panel.detail.get()
+            capture("02a-substrate-compact")
+            panes = app.workspaces[str(app.site_tab)]
+            left_width = panes.sashpos(0)
+            panes.sashpos(0, min(left_width, 200))
+            wait_for(root, lambda: panel.tree.xview()[1] < 1)
+            panel.tree.see(active["site_id"])
+            panel.tree.xview_moveto(1)
+            wait_for(root, lambda: panel.tree.xview()[1] == 1)
+            x, _, source_width, _ = panel.tree.bbox(active["site_id"], "source")
+            assert 0 <= x and x + source_width <= panel.tree.winfo_width()
+            assert sorted(panel.selected_ids) == ids
+            panes.sashpos(0, left_width)
+            root.geometry(f"{width}x{height}")
             assert "选中的 3 个位点" in app.next_substrate_button.cget("text")
             measure("apply_sites_from_generation_tab", lambda: app.notebook.select(app.enumeration_tab),
                     lambda: not panel.scope_pending and app.values["selected_site_ids"].get().split(",") == ids)

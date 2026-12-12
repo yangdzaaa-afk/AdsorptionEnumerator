@@ -236,11 +236,14 @@ class EmbeddedPreview(ttk.Frame):
                                            command=lambda value=view: self.choose_view(value)))
             if compact is not None:
                 view_menu.add_command(label=label, command=lambda value=view: self.choose_view(value))
-        view_buttons.append(ttk.Button(views, text="吸附物", width=6, command=lambda: self.choose_focus("adsorbate")))
+        focus_label, focus_target = ("聚焦位点", "sites") if on_site is not None else ("吸附物", "adsorbate")
+        self.focus_button = ttk.Button(views, text=focus_label, width=6,
+                                       command=lambda: self.choose_focus(focus_target))
+        view_buttons.append(self.focus_button)
         more = ttk.Menubutton(views, text="更多")
         menu = tk.Menu(more, tearoff=False)
         if compact is not None:
-            view_menu.add_command(label="吸附物", command=lambda: self.choose_focus("adsorbate"))
+            view_menu.add_command(label=focus_label, command=self.focus_button.invoke)
         for label, command in (("聚焦全结构", lambda: self.choose_focus("whole")), ("导出截图…", self._choose_export)):
             menu.add_command(label=label, command=command)
             if compact is not None:
