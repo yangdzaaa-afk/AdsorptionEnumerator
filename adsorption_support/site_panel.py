@@ -580,6 +580,12 @@ class SitePanel:
             self.pages.pack_forget()
         self.page = max(0, min(page, (len(rows) - 1) // self.page_size))
         self.visible_rows = rows[self.page * self.page_size:(self.page + 1) * self.page_size]
+        if self.visible_rows:
+            # Reserve the check mark before selection so toggling never shifts the columns.
+            table_font = font.nametofont("TkDefaultFont", root=self.tree)
+            width = max(table_font.measure("✓ " + site_label(site)) for site in self.visible_rows) + 14
+            if width > self.tree.column("type", "minwidth"):
+                self.tree.column("type", minwidth=width, width=max(width, self.tree.column("type", "width")))
         self.tree.delete(*self.tree.get_children())
         for site in self.visible_rows:
             composition = Counter(a["element"] for a in site["surface_atoms"])

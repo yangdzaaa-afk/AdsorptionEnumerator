@@ -24,6 +24,27 @@ def wait(root, predicate, timeout=20):
     assert predicate()
 
 
+def test_site_column_reserves_room_for_checked_four_digit_labels(ui_root, tmp_path):
+    from tkinter import font
+
+    table_font = font.nametofont("TkDefaultFont", root=ui_root)
+    table_font.configure(size=round(table_font.cget("size") * 1.3))
+    app = gui.create_app(ui_root, lambda **kwargs: None, dict(gui.DEFAULTS, output=str(tmp_path)))
+    panel = app._site_panel
+    try:
+        panel.rows = [{"site_id": "marker", "site_type": "off_symmetry", "site_index": 2001,
+                       "surface_atoms": [], "sources": ["native"]}]
+        panel.show_page(0)
+        width = panel.tree.column("type", "width")
+        panel.change_selection({"marker"})
+        label = panel.tree.set("marker", "type")
+        assert label == "✓ 偏心探索 2001"
+        assert width >= table_font.measure(label) + 8
+        assert panel.tree.column("type", "width") == width
+    finally:
+        panel.close()
+
+
 def test_independent_site_stage_shares_viewport_and_applies_real_selection(ui_root, tmp_path):
     source = Path(__file__).parents[1] / "examples/POSCAR_Cu111"
     app = gui.create_app(ui_root, lambda **kwargs: None, dict(gui.DEFAULTS,
