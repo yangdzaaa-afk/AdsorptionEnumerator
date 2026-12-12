@@ -138,12 +138,11 @@ class SitePanel:
         self.tree.bind("<<TreeviewSelect>>", self.selected)
         self.tree.bind("<ButtonRelease-1>", self.tree_clicked)
         self.tree.bind("<space>", self.tree_space)
-        pages = ttk.Frame(left)
-        pages.pack(fill="x", pady=(4, 0))
-        ttk.Button(pages, text="‹", width=3, command=lambda: self.show_page(self.page - 1)).pack(side="left")
-        ttk.Button(pages, text="›", width=3, command=lambda: self.show_page(self.page + 1)).pack(side="left", padx=3)
+        self.pages = ttk.Frame(left)
+        ttk.Button(self.pages, text="‹", width=3, command=lambda: self._turn_page(-1)).pack(side="left")
+        ttk.Button(self.pages, text="›", width=3, command=lambda: self._turn_page(1)).pack(side="left", padx=3)
         self.page_text = tk.StringVar(self.window)
-        ttk.Label(pages, textvariable=self.page_text).pack(side="left", padx=4)
+        ttk.Label(self.pages, textvariable=self.page_text).pack(side="left", padx=4)
 
         right.columnconfigure(0, weight=1)
         summary = ttk.Frame(right, padding=(6, 2))
@@ -167,7 +166,7 @@ class SitePanel:
 
         view = disclosure(right, "显示与批量选择", row=2, column=0, sticky="ew", pady=(5, 0))
         display = ttk.Combobox(view, textvariable=self.view_mode, state="readonly", width=17,
-            values=("完整位点", "严格代表", "近似代表", "当前等价组"))
+            values=("完整位点", "当前列表页", "严格代表", "近似代表", "当前等价组"))
         display.pack(fill="x", pady=3)
         display.bind("<<ComboboxSelected>>", lambda _: self.sync_sites())
         ttk.Checkbutton(view, text="拖动框选位点", variable=self.box_mode).pack(anchor="w")
@@ -321,7 +320,9 @@ class SitePanel:
                 highlighted = sorted(site["site_id"] for site in self.rows
                                      if site["exact_equivalence_id"] == active["exact_equivalence_id"])
                 visible = highlighted
-        if self.filter.get() != "全部":
+        if mode == "当前列表页":
+            visible = [site["site_id"] for site in self.visible_rows]
+        elif self.filter.get() != "全部":
             matching = self.filtered_ids()
             visible = sorted(matching if visible is None else matching.intersection(visible))
         self.preview.select_site(self.active_site, selected_ids=sorted(self.selected_ids),
@@ -551,6 +552,8 @@ class SitePanel:
                             if faces.get("status") in {"failed", "dependency_missing"} or any(
                                 isinstance(entry, dict) and entry.get("status") in {"failed", "dependency_missing"} for entry in faces.values())]
                 note = "复用缓存" if result["cache_hit"] else "分析完成"
+                if len(self.rows) > 2000:
+                    note += "。三维最多显示 2000 点，可在「显示与批量选择」切换到「当前列表页」。"
                 details = (f"{counts}\n严格组 {payload['summary']['symmetry_groups']} · "
                            f"近似组 {payload['summary'].get('approximate_groups', len(self.rows))}\n"
                            "完整空间覆盖率未测量。三维最多显示 2000 点，列表保留全部。")
@@ -564,8 +567,17 @@ class SitePanel:
         if self.busy:
             self.poll_id = self.app.root.after(80, self.poll)
 
+    def _turn_page(self, step):
+        self.show_page(self.page + step)
+        if self.view_mode.get() == "当前列表页":
+            self.sync_sites()
+
     def show_page(self, page):
         rows = self._filtered_sites()
+        if len(rows) > self.page_size:
+            self.pages.pack(before=self.tree.master, fill="x", pady=(0, 3))
+        else:
+            self.pages.pack_forget()
         self.page = max(0, min(page, (len(rows) - 1) // self.page_size))
         self.visible_rows = rows[self.page * self.page_size:(self.page + 1) * self.page_size]
         self.tree.delete(*self.tree.get_children())

@@ -22,6 +22,7 @@ import time
 import tkinter as tk
 from tkinter import filedialog, ttk
 
+from .desktop_workbench import button_row_layout
 from .preview_worker import normalize_selection, remote_preview
 
 
@@ -159,7 +160,8 @@ class EmbeddedPreview(ttk.Frame):
     """
 
     def __init__(self, parent, *, on_expand=None, on_key=None, on_error=None,
-                 on_state=None, on_atom=None, on_site=None, on_sites=None, adaptive_controls=False):
+                 on_state=None, on_atom=None, on_site=None, on_sites=None, adaptive_controls=False,
+                 show_compact_info=False):
         super().__init__(parent)
         self.on_expand, self.on_key, self.on_error = on_expand, on_key, on_error
         self.on_state, self.on_atom = on_state, on_atom
@@ -226,10 +228,9 @@ class EmbeddedPreview(ttk.Frame):
                 button.pack(side="left", padx=(0, 4))
                 menus.append(menu)
             view_menu, display_menu = menus
-            self._show_structure_info = tk.BooleanVar(self, value=False)
+            self._show_structure_info = tk.BooleanVar(self, value=show_compact_info)
         views = ttk.Frame(controls)
         views.pack(anchor="w")
-        view_rows = [ttk.Frame(views) for _ in range(5)]
         view_buttons = []
         for label, view in (("俯视", "top"), ("侧视", "side"), ("等轴", "isometric")):
             view_buttons.append(ttk.Button(views, text=label, width=4,
@@ -252,7 +253,6 @@ class EmbeddedPreview(ttk.Frame):
         view_buttons.append(more)
         options = ttk.Frame(controls)
         options.pack(anchor="w", pady=(4, 0))
-        option_rows = [ttk.Frame(options) for _ in range(4)]
         self.display = {}
         option_buttons = []
         for field, label, default in (("show_labels", "编号", False),
@@ -267,6 +267,9 @@ class EmbeddedPreview(ttk.Frame):
             display_menu.add_separator()
             display_menu.add_checkbutton(label="结构与操作说明", variable=self._show_structure_info,
                                          command=self._update_info_visibility)
+
+        arrange_views = button_row_layout(views, view_buttons)
+        arrange_options = button_row_layout(options, option_buttons)
 
         def arrange(event):
             if compact is not None:
@@ -285,19 +288,8 @@ class EmbeddedPreview(ttk.Frame):
                     self._update_info_visibility()
                 if use_compact:
                     return
-            for buttons, rows in ((view_buttons, view_rows), (option_buttons, option_rows)):
-                row, column, used = 0, 0, 0
-                for button in buttons:
-                    width = button.winfo_reqwidth() + 3
-                    if column and used + width > event.width:
-                        row, column, used = row + 1, 0, 0
-                    button.grid(in_=rows[row], row=0, column=column, padx=(0, 3), sticky="w")
-                    column += 1
-                    used += width
-                for index, line in enumerate(rows[:row + 1]):
-                    line.grid(row=index, column=0, sticky="w")
-                for line in rows[row + 1:]:
-                    line.grid_remove()
+            arrange_views(event.width)
+            arrange_options(event.width)
 
         self.bind("<Configure>", arrange, add="+")
         self.canvas.bind("<Configure>", self._resize)
@@ -650,6 +642,7 @@ class EmbeddedPreview(ttk.Frame):
         if wraplength != self._info_wraplength:
             self.info.configure(wraplength=wraplength)
             self._info_wraplength = wraplength
+        self.canvas.itemconfigure(self._canvas_message, width=max(1, self.canvas.winfo_width() - 40))
         self._resize_job = self.after(100, self._resized)
 
     def _resized(self):
@@ -772,7 +765,8 @@ class EmbeddedPreview(ttk.Frame):
 
 
 def create_embedded_preview(parent, on_expand=None, on_key=None, on_error=None,
-                            on_state=None, on_atom=None, on_site=None, on_sites=None, *, adaptive_controls=False):
+                            on_state=None, on_atom=None, on_site=None, on_sites=None, *, adaptive_controls=False,
+                            show_compact_info=False):
     return EmbeddedPreview(parent, on_expand=on_expand, on_key=on_key, on_error=on_error,
                            on_state=on_state, on_atom=on_atom, on_site=on_site, on_sites=on_sites,
-                           adaptive_controls=adaptive_controls)
+                           adaptive_controls=adaptive_controls, show_compact_info=show_compact_info)

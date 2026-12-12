@@ -96,6 +96,31 @@ def toolbar_icons(root, ink, paths=ICONS):
     return icons
 
 
+def button_row_layout(parent, controls, *, gap=3):
+    """Return a layout callback that wraps controls at their requested widths."""
+    controls = tuple(controls)
+    rows = [ttk.Frame(parent) for _ in controls]
+    # The controls are Tk siblings of their geometry containers.
+    for control in controls:
+        control.lift()
+
+    def arrange(width):
+        row, column, used = 0, 0, 0
+        for control in controls:
+            required = control.winfo_reqwidth() + gap
+            if column and used + required > width:
+                row, column, used = row + 1, 0, 0
+            control.grid(in_=rows[row], row=0, column=column, padx=(0, gap), sticky="w")
+            column += 1
+            used += required
+        for index, line in enumerate(rows[:row + 1]):
+            line.grid(row=index, column=0, sticky="w")
+        for line in rows[row + 1:]:
+            line.grid_remove()
+
+    return arrange
+
+
 def hint(widget, text):
     timer = window = None
 

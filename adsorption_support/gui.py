@@ -716,7 +716,7 @@ class AdsorptionApp:
         self.notebook.add(self.basic_tab, text="吸附物")
         self.notebook.add(self.enumeration_tab, text="生成与筛选")
         self.notebook.add(self.results_tab, text="结果与导出")
-        settings_panes = WorkspacePanes(self.enumeration_tab, widths=(215, 235))
+        settings_panes = WorkspacePanes(self.enumeration_tab, widths=(195, 195))
         settings_panes.pack(fill="both", expand=True)
         self.workspaces[str(self.enumeration_tab)] = settings_panes
         self.settings_panes = settings_panes
@@ -837,10 +837,11 @@ class AdsorptionApp:
             self.show_drawing()
 
     def _build_toolbar(self, parent):
-        from .desktop_workbench import hint
+        from .desktop_workbench import button_row_layout, hint
 
         bar = ttk.Frame(parent, padding=(0, 1, 0, 3))
         bar.grid(row=0, column=0, sticky="ew")
+        commands = ttk.Frame(bar)
         self.toolbar_buttons = {}
         aqua = self.root.tk.call("tk", "windowingsystem") == "aqua"
         modifier = "Command" if aqua else "Control"
@@ -851,8 +852,7 @@ class AdsorptionApp:
                    ("queue", "任务队列", "", self.open_queue),
                    ("maximize", "最大化视图", "", self._toggle_workspace_panes))
         for icon, label, key, command in actions:
-            button = ttk.Button(bar, text=label, command=command, compound="left")
-            button.pack(side="left", padx=(0, 4))
+            button = ttk.Button(commands, text=label, style="Tool.TButton", command=command, compound="left")
             self.toolbar_buttons[icon] = button
             hint(button, f"{label}  {key_name + key}" if key else label)
             if key:
@@ -865,8 +865,11 @@ class AdsorptionApp:
                     return "break"
 
                 self.root.bind(f"<{modifier}-{sequence}>", shortcut, add="+")
-        more = ttk.Menubutton(bar, text="工作台")
-        more.pack(side="right")
+        more = ttk.Menubutton(bar, text="工作台", width=0)
+        more.pack(side="right", anchor="n")
+        commands.pack(side="left", fill="x", expand=True)
+        arrange = button_row_layout(commands, self.toolbar_buttons.values(), gap=4)
+        commands.bind("<Configure>", lambda event: arrange(event.width))
         menu = tk.Menu(more, tearoff=False)
         more.configure(menu=menu)
         for label, command in (("载入示例", self.run_example), ("加载设置…", self.load_settings),
@@ -1026,7 +1029,7 @@ class AdsorptionApp:
         else:
             self.undo_input_pick(redo=redo)
 
-    def _scrollable(self, parent):
+    def _scrollable(self, parent, *, compact=False):
         parent.columnconfigure(0, weight=1)
         parent.rowconfigure(0, weight=1)
         background = ttk.Style(parent).lookup("TFrame", "background") or self.root.cget("background")
@@ -1035,8 +1038,15 @@ class AdsorptionApp:
         canvas.grid(row=0, column=0, sticky="nsew")
         scrollbar = ttk.Scrollbar(parent, orient="vertical", command=canvas.yview)
         scrollbar.grid(row=0, column=1, sticky="ns")
-        canvas.configure(yscrollcommand=scrollbar.set)
-        content = ttk.Frame(canvas, padding=(0, 0, 12, 0))
+        def scroll_changed(first, last):
+            scrollbar.set(first, last)
+            if float(first) == 0 and float(last) == 1:
+                scrollbar.grid_remove()
+            else:
+                scrollbar.grid()
+
+        canvas.configure(yscrollcommand=scroll_changed if compact else scrollbar.set)
+        content = ttk.Frame(canvas, padding=0 if compact else (0, 0, 12, 0))
         window = canvas.create_window((0, 0), window=content, anchor="nw")
         content.bind("<Configure>", lambda _event: canvas.configure(scrollregion=canvas.bbox("all")))
         canvas.bind("<Configure>", lambda event: canvas.itemconfigure(window, width=event.width))
@@ -1683,7 +1693,7 @@ class AdsorptionApp:
         self._recent_records = records
         labels = [f"{item.get('name') or Path(item.get('output', '')).name} · {item.get('output', '')}" for item in records]
         self.recent_combo.configure(values=labels)
-        self.recent_combo.set("最近任务（选择后重开）" if not labels else labels[0])
+        self.recent_combo.set("暂无最近任务" if not labels else labels[0])
 
     def _remember_current_settings(self):
         try:
@@ -2109,7 +2119,7 @@ class AdsorptionApp:
             self.file_drop_text.set("文件拖放未启用；请点击“选择文件…”")
             self._append_log(f"原生文件拖放未启用：{error}；请安装 requirements.txt 中的 tkinterdnd2。")
         else:
-            self.file_drop_text.set("把 POSCAR / CONTCAR 拖到这里\n也可点击“选择文件…”")
+            self._drop_hover("poscar", False)
 
     def _can_accept_drop(self):
         return not (self.running or getattr(self, "_queue_running", False) or self._selection_busy or self._closing or self._destroyed)
@@ -2118,8 +2128,7 @@ class AdsorptionApp:
         if field not in {None, "poscar"} or not hasattr(self, "surface_drop_zone"):
             return
         self.surface_drop_zone.configure(style="ActiveFileDrop.TLabel" if active else "FileDrop.TLabel")
-        self.file_drop_text.set("松开即可导入表面结构" if active
-                                else "把 POSCAR / CONTCAR 拖到这里\n也可点击“选择文件…”")
+        self.file_drop_text.set("松开即可导入表面结构" if active else "将基底文件拖到这里")
 
     def _drop_files(self, event, *, field=None):
         if not self._can_accept_drop():
@@ -2320,7 +2329,7 @@ class AdsorptionApp:
                 detail = "本次跳过模型\n" + detail
             _set_text(self.generation_model, detail)
         else:
-            _set_text(self.model_name_text, "几何候选 · 选择模型…")
+            _set_text(self.model_name_text, "选择模型…")
             _set_text(self.generation_model, "模型未启用")
         return models
 

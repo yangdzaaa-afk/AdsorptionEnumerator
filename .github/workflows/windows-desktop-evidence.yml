@@ -54,6 +54,10 @@ jobs:
           }
           $run = Get-Content evidence/windows/desktop.json | ConvertFrom-Json
           python tools/qt_workbench_probe.py $run.result --evidence evidence/windows/qt
+      - name: Replay the compact workbench with enlarged Tk fonts
+        if: ${{ !cancelled() && steps.replay.outcome == 'success' }}
+        timeout-minutes: 4
+        run: python tools/verify_desktop_interaction.py evidence/windows/large-text --large-text
       - name: Measure native browsing with 20,000 catalog rows
         if: ${{ !cancelled() && steps.replay.outcome == 'success' }}
         timeout-minutes: 4

@@ -111,7 +111,9 @@ class WindowRecording:
         images[0].save(path, save_all=True, append_images=images[1:], duration=durations, loop=0)
 
 
-def run(evidence, work, *, record=False):
+def run(evidence, work, *, record=False, large_text=False):
+    from tkinter import font
+
     from adsorption_support import gui, task_store
     from adsorption_support.drawing_chemistry import drawing_from_source, inspect_drawing
     from adsorption_support.tk_lifecycle import MainThreadGC
@@ -132,6 +134,15 @@ def run(evidence, work, *, record=False):
     with MainThreadGC() as guard:
         root = gui.tk.Tk()
         guard.attach(root)
+        default_font = font.nametofont("TkDefaultFont", root)
+        baseline_font_linespace = default_font.metrics("linespace")
+        if large_text:
+            for name in font.names(root):
+                named_font = font.nametofont(name, root)
+                named_font.configure(size=round(named_font.cget("size") * 1.3))
+        display = {"tk_scaling": float(root.tk.call("tk", "scaling")),
+                   "baseline_font_linespace_px": baseline_font_linespace,
+                   "font_linespace_px": default_font.metrics("linespace")}
         root.report_callback_exception = lambda _kind, error, _tb: errors.append(str(error))
         app = gui.create_app(root, program.generate, choices, resolver_callback=program.resolve)
         root.geometry("+12+12" if sys.platform == "win32" else "+35+45")
@@ -215,6 +226,8 @@ def run(evidence, work, *, record=False):
             capture("02-substrate")
             root.geometry(compact_size)
             viewport_sizes["compact_substrate"] = canvas_size(view)
+            for button in (*app.toolbar_buttons.values(), app.preparation_task_menu.master):
+                assert button.winfo_viewable() and button.winfo_width() >= button.winfo_reqwidth(), button.cget("text")
             assert view.focus_button.cget("text") == "聚焦位点" and view.focus_button.winfo_viewable()
             view.focus_button.invoke()
             view._projected_sites = None
@@ -290,6 +303,7 @@ def run(evidence, work, *, record=False):
             wait_for(root, lambda: root.winfo_width() == min(820, width) and root.winfo_height() == min(690, height))
             editor.fit_view()
             capture("03b-drawing-compact")
+            viewport_sizes["compact_drawing"] = [editor.canvas.winfo_width(), editor.canvas.winfo_height()]
             for button in (*editor.tool_buttons.values(), *editor.bond_buttons.values(), *editor.ring_buttons.values()):
                 assert button.winfo_viewable() and button.winfo_width() >= button.winfo_reqwidth(), button.cget("text")
             root.geometry(f"{width}x{height}")
@@ -317,6 +331,15 @@ def run(evidence, work, *, record=False):
                 assert detail in editor.status.get()
             assert app.next_molecule_button.cget("text") == "生成三维并使用"
             capture("03-charged-drawing")
+            root.geometry(compact_size)
+            wait_for(root, lambda: (root.winfo_width(), root.winfo_height()) == (min(820, width), min(690, height)))
+            editor.fit_view()
+            capture("03c-identity-compact")
+            assert editor.status_text.winfo_viewable() and editor.status_text.yview() == (0.0, 1.0)
+            assert editor.status.get() == editor.status_text.get("1.0", "end-1c")
+            assert editor.canvas.winfo_height() >= 100
+            root.geometry(f"{width}x{height}")
+            wait_for(root, lambda: (root.winfo_width(), root.winfo_height()) == (width, height))
             measure("charged_drawing_to_3d", app.next_molecule_button.invoke,
                     lambda: app.molecule_preview._image is not None and "锚点 #1" in app.molecule_preview.info_text.get())
             assert app.values["molecular_charge"].get() == "-1"
@@ -325,6 +348,12 @@ def run(evidence, work, *, record=False):
             assert app.values["anchors"].get() == "1"
             assert app.next_molecule_button.cget("text") == "生成设置 →"
             capture("04-anchors")
+            root.geometry(compact_size)
+            viewport_sizes["compact_anchors"] = canvas_size(app.molecule_preview)
+            assert app.molecule_preview.info.winfo_viewable()
+            capture("04a-anchors-compact")
+            root.geometry(f"{width}x{height}")
+            wait_for(root, lambda: (root.winfo_width(), root.winfo_height()) == (width, height))
             catalog = app.values["site_catalog"].get()
             measure("change_molecule_without_reenumeration", lambda: app.values["adsorbate"].set("name:CO2"),
                     lambda: str(app.start_button.cget("state")) == "normal")
@@ -522,7 +551,8 @@ def run(evidence, work, *, record=False):
     frames[0].save(evidence / "desktop-session.gif", save_all=True, append_images=frames[1:], duration=1100, loop=0)
     if movie is not None:
         movie.save(evidence / "desktop-recording.gif")
-    record = {"platform": platform.platform(), "tk": gui.tk.TkVersion, "actions": {"site_clicks": 3, "element_keypresses": 1},
+    record = {"platform": platform.platform(), "tk": gui.tk.TkVersion, "display": display,
+              "actions": {"site_clicks": 3, "element_keypresses": 1},
               "window_sizes_px": window_sizes, "viewport_sizes_px": viewport_sizes,
               "timing_ms": timing, "callback_errors": errors, "result": result}
     (evidence / "desktop.json").write_text(json.dumps(record, ensure_ascii=False, indent=2), encoding="utf-8")
@@ -534,13 +564,15 @@ def main(argv=None):
     parser.add_argument("evidence", type=Path)
     parser.add_argument("--work", type=Path, help="Keep the generated task in a dedicated output directory")
     parser.add_argument("--record", action="store_true", help="Also record the native window during the workflow")
+    parser.add_argument("--large-text", action="store_true", help="Simulate larger text by increasing Tk named font sizes by 30%%")
     args = parser.parse_args(argv)
+    options = {"record": args.record, "large_text": args.large_text}
     if args.work:
         args.work.mkdir(parents=True, exist_ok=True)
-        run(args.evidence.resolve(), args.work.resolve(), record=args.record)
+        run(args.evidence.resolve(), args.work.resolve(), **options)
     else:
         with tempfile.TemporaryDirectory(prefix="adsorb-desktop-evidence-") as directory:
-            run(args.evidence.resolve(), Path(directory).resolve(), record=args.record)
+            run(args.evidence.resolve(), Path(directory).resolve(), **options)
     return 0
 
 

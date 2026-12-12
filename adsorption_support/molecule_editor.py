@@ -132,7 +132,6 @@ class MoleculeEditor:
                                 scrollregion=(-12000, -12000, 12000, 12000), confine=False)
         self.canvas.xview_moveto(0.5)
         self.canvas.yview_moveto(0.5)
-        self.canvas.pack(fill="both", expand=True)
         self.canvas.bind("<ButtonPress-1>", self.press)
         self.canvas.bind("<B1-Motion>", self.move)
         self.canvas.bind("<ButtonRelease-1>", self.release)
@@ -159,14 +158,14 @@ class MoleculeEditor:
         imported.pack(fill="x")
         ttk.Button(imported, text="到画布", command=lambda: self.import_graph(self.import_text.get())).pack(side="left")
         ttk.Button(imported, text="选文件…", command=self.browse).pack(side="left", padx=(4, 0))
-        from .guided_setup import _wrap
-        _wrap(ttk.Label(box, textvariable=self.status, wraplength=300, justify="left"), minimum=120).pack(fill="x", pady=(6, 0))
+        self._build_status(box)
         if not self.hosted:
             self.check_button = ttk.Button(right, text="核对化学身份", command=self.check, state="disabled")
             self.check_button.pack(anchor="w", pady=(4, 4))
             self.accept_button = ttk.Button(right, style="Primary.TButton", text="生成三维并使用", command=self.accept, state="disabled")
             self.accept_button.pack(anchor="w")
             self.window.protocol("WM_DELETE_WINDOW", self.close)
+        self.canvas.pack(fill="both", expand=True)
         self.timer_host = parent
         self.poll_id = None
         for variable in (self.tool, self.order, self.element):
@@ -179,8 +178,38 @@ class MoleculeEditor:
         if source:
             self.load_source(source)
 
+    def _build_status(self, box):
+        """Keep long SMILES and validation details readable beside a usable canvas."""
+        status = ttk.Frame(box)
+        status.pack(side="bottom", fill="x", pady=(6, 0))
+        text = self.status_text = tk.Text(status, width=1, height=1, font="TkDefaultFont", wrap="char",
+                                          relief="flat", highlightthickness=0, state="disabled")
+        scroll = ttk.Scrollbar(status, orient="vertical", command=text.yview)
+        text.configure(yscrollcommand=scroll.set)
+        text.pack(side="left", fill="x", expand=True)
+
+        def resize(_event=None):
+            lines = (text.count("1.0", "end-1c", "displaylines") or (0,))[0] + 1
+            text.configure(height=min(4, lines))
+            if lines > 4:
+                scroll.pack(side="right", fill="y")
+            else:
+                scroll.pack_forget()
+
+        def refresh(*_args):
+            text.configure(state="normal")
+            text.delete("1.0", "end")
+            text.insert("1.0", self.status.get())
+            text.configure(state="disabled")
+            text.yview_moveto(0)
+            resize()
+
+        self.status.trace_add("write", refresh)
+        text.bind("<Configure>", resize)
+        refresh()
+
     def build_tools(self, box):
-        from .desktop_workbench import hint
+        from .desktop_workbench import button_row_layout, hint
 
         self.tool_buttons, self.bond_buttons, self.element_buttons, self.ring_buttons = {}, {}, {}, {}
         self.icon_buttons = {}
@@ -220,28 +249,26 @@ class MoleculeEditor:
 
         rings = ttk.Frame(box)
         rings.pack(fill="x", pady=(2, 5))
-        common_rings = ttk.Frame(rings)
         for size in range(3, 9):
             label = f"{size} 元环"
             smiles = "C1" + "C" * (size - 1) + "1"
-            button = ttk.Button(common_rings, text=str(size), style="Tool.TButton",
+            button = ttk.Button(rings, text=str(size), style="Tool.TButton",
                                 command=lambda graph=smiles, title=label: self.insert_template(graph, title))
-            button.pack(side="left", padx=(0, 2))
             hint(button, label)
             self.ring_buttons[label] = button
             self.icon_buttons[label] = button
         label, smiles = RINGS[0]
-        benzene = ttk.Button(common_rings, text=label, style="Tool.TButton", command=lambda: self.insert_template(smiles, label))
-        benzene.pack(side="left", padx=(1, 2))
+        benzene = ttk.Button(rings, text=label, style="Tool.TButton", command=lambda: self.insert_template(smiles, label))
         hint(benzene, "苯环 · 点击放置，可沿相容键稠合")
         self.ring_buttons[label] = benzene
         self.icon_buttons[label] = benzene
-        templates = ttk.Menubutton(rings, text="杂环与稠环")
+        templates = ttk.Menubutton(rings, text="杂环与稠环", width=0)
         menu = tk.Menu(templates, tearoff=False)
         for title, graph in RINGS[1:]:
             menu.add_command(label=title, command=lambda value=graph, name=title: self.insert_template(value, name))
         templates.configure(menu=menu)
-        arrange_groups(rings, common_rings, templates)
+        arrange_rings = button_row_layout(rings, (*self.ring_buttons.values(), templates), gap=2)
+        rings.bind("<Configure>", lambda event: arrange_rings(event.width))
 
         view = ttk.Frame(box)
         view.pack(side="bottom", fill="x", pady=(3, 0))
@@ -879,6 +906,7 @@ class MoleculeEditor:
                 button.configure(image=self.tool_images[name], compound="none")
         self.canvas.configure(background=palette["panel"], highlightbackground=palette["border"],
                               highlightcolor=palette["accent"])
+        self.status_text.configure(background=palette["background"], foreground=self.ink)
         self.refresh_tools()
         self.redraw()
 

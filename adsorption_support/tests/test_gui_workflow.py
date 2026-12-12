@@ -176,7 +176,12 @@ def test_generation_review_and_small_trial_run_from_the_workbench(ui_root, ui_se
         return result
 
     app = gui.create_app(ui_root, generate, ui_settings)
+    ui_root.geometry("820x690+12+12")
+    ui_root.deiconify()
+    app.generation_model.set("模型与权重\n" + "模型参数与适用体系\n" * 20)
     app.generation_review_button.invoke()
+    ui_root.update()
+    assert app.generation_review_text.winfo_height() >= 60
     assert app.notebook.select() == str(app.enumeration_tab)
     assert app.generation_review.winfo_manager() == "pack"
     wait_for(ui_root, lambda: app._summary_worker is not None and not app._summary_worker.is_alive())

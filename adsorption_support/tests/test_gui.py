@@ -528,6 +528,49 @@ def test_minimum_window_keeps_form_and_result_controls_within_width(tk_root, set
     tk_root.withdraw()
 
 
+@pytest.mark.parametrize("enlarge_text", [False, True])
+def test_compact_toolbars_keep_workbench_menu_and_ring_templates_visible(tk_root, settings, enlarge_text):
+    from tkinter import font
+
+    if enlarge_text:
+        for name in font.names(tk_root):
+            named_font = font.nametofont(name, tk_root)
+            named_font.configure(size=round(named_font.cget("size") * 1.3))
+    else:
+        tk_root.tk.call("tk", "scaling", float(tk_root.tk.call("tk", "scaling")) * 1.35)
+    app = gui.create_app(tk_root, lambda **_kwargs: {}, settings)
+    menu_button = app.preparation_task_menu.master
+    editor = app._molecule_editor
+    tk_root.deiconify()
+    app.notebook.select(app.basic_tab)
+    app.show_drawing()
+
+    for width in (820, min(1240, tk_root.winfo_screenwidth() - 40), 820):
+        tk_root.geometry(f"{width}x690+12+12")
+        tk_root.update()
+        for button in (*app.toolbar_buttons.values(), menu_button, *editor.ring_buttons.values()):
+            assert button.winfo_viewable(), button.cget("text")
+            assert button.winfo_width() >= button.winfo_reqwidth(), button.cget("text")
+            x = button.winfo_rootx() + button.winfo_width() // 2
+            y = button.winfo_rooty() + button.winfo_height() // 2
+            assert tk_root.winfo_containing(x, y) is button, button.cget("text")
+    editor.status.set("电荷 -1，锚点 [1]\n" + "C" * 300)
+    tk_root.update()
+    assert editor.status_text.yview()[1] < 1
+    assert editor.canvas.winfo_viewable() and editor.canvas.winfo_height() >= 100
+    editor.status_text.yview_moveto(1)
+    assert editor.status_text.yview()[1] == 1
+    editor.status.set("已复制所选分子结构。")
+    tk_root.update()
+    assert editor.status_text.yview() == (0.0, 1.0)
+    app.show_molecule_view()
+    tk_root.update()
+    anchor_mode = next(widget for widget in app._readonly
+                       if str(widget.cget("textvariable")) == str(app.anchor_pick_mode))
+    clear = next(widget for widget in anchor_mode.master.winfo_children() if isinstance(widget, gui.ttk.Button))
+    assert clear.winfo_viewable() and clear.winfo_width() >= clear.winfo_reqwidth()
+
+
 @pytest.mark.parametrize("scale", [1.0, 1.5])
 def test_common_generation_controls_fit_when_resized(tk_root, settings, scale):
     tk_root.tk.call("tk", "scaling", scale)

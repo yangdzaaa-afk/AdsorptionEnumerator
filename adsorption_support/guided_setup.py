@@ -16,7 +16,7 @@ def _set_text(variable, text):
         variable.set(text)
 
 
-def _wrap(label, minimum=140):
+def _wrap(label, minimum=140, *, inset=0):
     last_width = None
 
     def resized(event=None):
@@ -24,7 +24,7 @@ def _wrap(label, minimum=140):
         width = event.width if event is not None else label.winfo_width()
         if width <= 1 or not label.winfo_ismapped():
             return
-        width = max(minimum, width)
+        width = max(minimum, width - inset)
         if width != last_width:
             last_width = width
             label.configure(wraplength=width)
@@ -37,7 +37,8 @@ def _wrap(label, minimum=140):
 def _input_field(app, parent, field, title, button):
     """Stack the label above its field so a narrow input pane stays usable."""
     parent.columnconfigure(0, weight=1)
-    ttk.Label(parent, text=title).grid(row=0, column=0, columnspan=2, sticky="w", pady=(0, 5))
+    _wrap(ttk.Label(parent, text=title), minimum=80).grid(
+        row=0, column=0, columnspan=2, sticky="ew", pady=(0, 5))
     entry = ttk.Entry(parent, textvariable=app.values[field], width=18)
     entry.grid(row=1, column=0, sticky="ew")
     browse = ttk.Button(parent, text=button[0], command=button[1])
@@ -88,7 +89,7 @@ def build_surface_input(app, parent):
     app.surface_input_card = surface
     _input_field(app, surface, "poscar", "POSCAR / CONTCAR", ("选择文件…", app._browse_poscar))
     app.surface_drop_zone = _wrap(ttk.Label(surface, textvariable=app.file_drop_text,
-                                           style="FileDrop.TLabel", wraplength=225, justify="center"))
+                                           style="FileDrop.TLabel", wraplength=225, justify="center"), inset=16)
     app.surface_drop_zone.grid(row=2, column=0, columnspan=2, sticky="ew", pady=(6, 0))
     app.surface_check_label = _wrap(ttk.Label(surface, textvariable=app.surface_check_text,
                                              wraplength=225, justify="left"))
@@ -136,7 +137,7 @@ def build_preparation(app):
     molecule = ttk.LabelFrame(panes.left, text="本次吸附物", padding=8)
     molecule.pack(fill="x", pady=(0, 8))
     app.molecule_input_card = molecule
-    _input_field(app, molecule, "adsorbate", "名称、SMILES、CAS 或结构文件", ("选文件…", app._browse_molecule))
+    _input_field(app, molecule, "adsorbate", "名称、SMILES、CAS 或文件", ("选文件…", app._browse_molecule))
     _wrap(ttk.Label(molecule, textvariable=app.input_identity, wraplength=220, justify="left")).grid(
         row=2, column=0, columnspan=2, sticky="ew", pady=(6, 0))
     app.co_choices = ttk.Frame(molecule)
@@ -192,16 +193,19 @@ def build_preparation(app):
     ttk.Button(switch, text="三维与锚点", command=app.preview_molecule_input).pack(side="left", padx=4)
     options = ttk.Frame(preview_host)
     options.pack(fill="x", pady=(0, 4))
+    options.columnconfigure(0, weight=1)
     app.anchor_pick_mode = tk.StringVar(app.root, value="允许结合（任选）")
     anchor_mode = ttk.Combobox(options, textvariable=app.anchor_pick_mode, state="readonly",
                               values=("允许结合（任选）", "必须同时结合"), width=20)
-    anchor_mode.pack(side="left")
+    anchor_mode.grid(row=0, column=0, sticky="ew")
     app._editable.append(anchor_mode)
     app._readonly.append(anchor_mode)
-    ttk.Button(options, text="清空锚点", command=lambda: app.clear_input_pick("molecule")).pack(side="left", padx=4)
+    ttk.Button(options, text="清空锚点", command=lambda: app.clear_input_pick("molecule")).grid(
+        row=0, column=1, padx=(4, 0))
     app.molecule_status = tk.StringVar(app.root, value="输入分子后可在三维结构上点选锚点。")
     _wrap(ttk.Label(preview_host, textvariable=app.molecule_status, wraplength=280), minimum=125).pack(fill="x")
     app.molecule_preview = make_embedded_preview(preview_host, on_error=app._preview_error,
+        adaptive_controls=True, show_compact_info=True,
         on_atom=lambda atom: app._input_atom_picked(atom, "molecule"))
     if hasattr(app.molecule_preview, "display"):
         app.molecule_preview.display["show_cell"].set(False)
@@ -258,8 +262,13 @@ def build_generation_sidebars(app, left, right):
     app.recent_combo.bind("<<ComboboxSelected>>", app.open_recent)
     ttk.Button(left, text="小规模试跑（≤100）", command=app.start_small_trial).pack(fill="x", pady=(8, 0))
     ttk.Button(left, text="恢复完整设置", command=app.restore_full_settings).pack(fill="x", pady=(4, 0))
-    right = ttk.Frame(right, padding=(8, 0, 0, 0))
-    right.pack(fill="both", expand=True)
+    sidebar = ttk.Frame(right, padding=(8, 0, 0, 0))
+    sidebar.pack(fill="both", expand=True)
+    review = app.generation_review = ttk.Frame(sidebar)
+    overview = ttk.Frame(sidebar)
+    overview.pack(fill="both", expand=True)
+    right, summary_canvas = app._scrollable(overview, compact=True)
+    summary_canvas.configure(height=1)
     summary = ttk.LabelFrame(right, text="本次生成摘要", padding=8)
     summary.pack(fill="x")
     _wrap(ttk.Label(summary, textvariable=app.effective_settings_short, wraplength=185, justify="left"), minimum=100).pack(fill="x")
@@ -270,7 +279,6 @@ def build_generation_sidebars(app, left, right):
     for label, callback in (("比较设置", app.show_setting_changes), ("复制 CLI", app.copy_cli)):
         ttk.Button(right, text=label, command=callback).pack(fill="x", pady=(6, 0))
 
-    review = app.generation_review = ttk.Frame(right)
     header = ttk.Frame(review)
     header.pack(fill="x")
     ttk.Label(header, text="预检明细").pack(side="left")

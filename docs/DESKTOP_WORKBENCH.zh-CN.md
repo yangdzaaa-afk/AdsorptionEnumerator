@@ -18,6 +18,7 @@
 ```bash
 python tools/verify.py all
 python tools/verify_desktop_interaction.py evidence/desktop --work desktop-test-data --record
+python tools/verify_desktop_interaction.py evidence/desktop/large-text --large-text
 python tools/qt_workbench_probe.py <结果目录> --evidence evidence/desktop/qt
 python tools/benchmark_desktop_catalog.py <结果目录> evidence/desktop
 ```
@@ -140,6 +141,16 @@ macOS 上用 ChemDraw 26.0 实测双向剪贴板交换。在工作台复制后�
 自由基电子数与绘图中的键级、电荷、显式氢不相容时，身份核对会选中对应原子，并提示核对填写值。修正后可在原画布继续转三维。
 
 本地以 Cu(111) 和中性 OH 自由基从二维草稿实际生成候选。任务记录保留净电荷 0、自旋多重度 2 和氧锚点 1，三维身份保留一个氢。
+
+## 2026-12-12 小窗口、大字与位点翻页
+
+在「显示与批量选择」中选择「当前列表页」，三维区只画出左侧当前页的位点。每页最多 200 条，按类型筛选后也可翻页。翻页和筛选都保留其他页的勾选，生成范围沿用已选集合。默认三维显示上限仍为 2,000 点。
+
+在 macOS 原生窗口中，用 Cu(111) 的 24 个位置扩展出 2,024 条界面测试记录。切到第 11 页后，三维区显示最后 24 个标记。点选第 2,001 个标记后，列表定位到对应行，向前翻页再返回仍保持勾选。该测试只验证分页和拾取。
+
+`--large-text` 将 Tk 命名字体的字号放大 30%，把缩放值和默认字体行高写入 `desktop.json`。Windows 托管桌面验收包将这组截图和计时单独保存在 `large-text/`。系统级高 DPI 和真机拖放仍需单独试用。
+
+macOS Retina、Tk 9.0 下，模拟大字使默认行高从 16 增至 20 像素。窗口缩至 820 × 690 时，全局工具栏和环模板可换行，OH⁻ 的电荷、多重度和锚点可完整核对。三维锚点视口由 278 × 126 增至 278 × 248 像素。另用长分子文本和模拟模型说明检查溢出，长文本可滚动，预检明细区从 4 增至 261 像素高。该项未运行模型预测。
 
 ## 2026-12-12 大型结果目录复测
 
