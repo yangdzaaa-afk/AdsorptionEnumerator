@@ -647,8 +647,11 @@ class MoleculeEditor:
             else:
                 bond.update(bond_stereo="STEREONONE", stereo_atoms=[])
             bonds.append(bond)
-        return {"atoms": atoms, "bonds": bonds,
-                "anchors": [mapping[index] for index in self.drawing["anchors"] if index in mapping]}
+        subset = {"atoms": atoms, "bonds": bonds,
+                  "anchors": [mapping[index] for index in self.drawing["anchors"] if index in mapping]}
+        if len(atoms) == len(self.drawing["atoms"]) and "spin_multiplicity" in self.drawing:
+            subset["spin_multiplicity"] = self.drawing["spin_multiplicity"]
+        return subset
 
     def copy_selection(self, *, smiles=False):
         if self.active_atoms():
@@ -703,10 +706,16 @@ class MoleculeEditor:
         if count:
             center = (max(a["x"] for a in self.drawing["atoms"]) + 135, center[1])
         _chemistry("place_drawing", graph, *center)
-        self.drawing = _chemistry("merge_drawings", self.drawing, graph)
-        self.select(range(count, len(self.drawing["atoms"])))
-        self.changed()
+        if count:
+            graph = _chemistry("merge_drawings", self.drawing, graph)
+            graph.pop("spin_multiplicity", None)
+        self.restore(graph)
+        self.select(range(count, len(graph["atoms"])))
         self.fit_view()
+        if count:
+            self.status.set("已粘贴片段，请核对合并后的自旋多重度。")
+        elif "spin_multiplicity" not in graph:
+            self.status.set("剪贴板未声明多重度，请核对自旋多重度。")
 
     def view_center(self):
         return self.graph_point(self.canvas.winfo_width() / 2, self.canvas.winfo_height() / 2)
@@ -786,7 +795,7 @@ class MoleculeEditor:
 
     def layout(self):
         drawing = deepcopy(self.drawing)
-        self.work("import", lambda: _chemistry("layout_drawing", drawing))
+        self.work("layout", lambda: _chemistry("layout_drawing", drawing))
 
     def undo(self):
         if self.history and not self.busy:
@@ -964,10 +973,12 @@ class MoleculeEditor:
                 if operation in {"check", "save"} and isinstance(value, int):
                     self.select({value}, value)
                 self.status.set("未完成：" + error)
-            elif operation in {"import", "load"}:
+            elif operation in {"import", "load", "layout"}:
                 self.checkpoint()
                 self.restore(value, applied=operation == "load")
                 self.fit_view()
+                if operation != "layout" and "spin_multiplicity" not in value:
+                    self.status.set("导入来源未声明多重度，请核对自旋多重度。")
             elif operation == "insert":
                 self.add_graph(value)
             elif operation == "template":

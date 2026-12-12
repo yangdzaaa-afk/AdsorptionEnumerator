@@ -76,6 +76,27 @@ def test_standard_clipboard_preserves_chemical_identity(source):
     assert unmap_smiles(graph_from_drawing(drawing_from_clipboard(smiles))) == unmap_smiles(Chem.MolFromSmiles(source))
 
 
+@pytest.mark.parametrize(("source", "multiplicity", "anchors"), [("[O]", 1, []), ("[OH]", 2, [0])])
+def test_sdf_round_trip_keeps_declared_spin_without_inference(source, multiplicity, anchors, tmp_path):
+    drawing = drawing_from_source(source)
+    drawing.update(spin_multiplicity=str(multiplicity), anchors=anchors)
+    text = drawing_to_clipboard(drawing)
+    assert f">  <AdsorptionSpinMultiplicity>\n{multiplicity}\n" in text
+    restored = drawing_from_clipboard(text.replace("\n", "\r\n"))
+    path = tmp_path / "intermediate.sdf"
+    path.write_text(text, encoding="utf-8")
+    for candidate in (restored, drawing_from_source(str(path))):
+        assert inspect_drawing(candidate)["spin_multiplicity"] == multiplicity
+        assert candidate["anchors"] == anchors
+        assert candidate["atoms"][0]["radicals"] == drawing["atoms"][0]["radicals"]
+    plain_mol = text.split(">  <", 1)[0]
+    assert inspect_drawing(drawing_from_clipboard(plain_mol))["spin_multiplicity"] is None
+    mismatched_spin = text.replace(f"<AdsorptionSpinMultiplicity>\n{multiplicity}\n",
+                                  f"<AdsorptionSpinMultiplicity>\n{multiplicity + 1}\n")
+    with pytest.raises(ValueError, match="分子电荷与多重度不相容"):
+        drawing_from_clipboard(mismatched_spin)
+
+
 def test_ring_fusion_reuses_edge_and_preserves_surface_anchor_mapping():
     benzene = drawing_from_source("c1ccccc1")
     benzene["anchors"] = [0]

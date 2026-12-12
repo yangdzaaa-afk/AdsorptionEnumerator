@@ -16,6 +16,9 @@ from rdkit import Chem
 from rdkit.Chem import AllChem, rdMolDescriptors
 
 
+SPIN_MULTIPLICITY_PROPERTY = "AdsorptionSpinMultiplicity"
+
+
 class DrawingAtomError(ValueError):
     def __init__(self, atom_index, message):
         self.atom_index = atom_index
@@ -120,6 +123,10 @@ def drawing_from_molecule(molecule, *, keep_layout=False):
         AllChem.Compute2DCoords(molecule)
     Chem.WedgeMolBonds(molecule, molecule.GetConformer())
     result = {"atoms": [], "bonds": [], "anchors": [int(token) - 1 for token in anchors.split()]}
+    if molecule.HasProp(SPIN_MULTIPLICITY_PROPERTY):
+        multiplicity = _declared_multiplicity(molecule.GetProp(SPIN_MULTIPLICITY_PROPERTY), Chem.AddHs(molecule))
+        if multiplicity is not None:
+            result["spin_multiplicity"] = multiplicity
     conf = molecule.GetConformer()
     for atom in molecule.GetAtoms():
         position = conf.GetAtomPosition(atom.GetIdx())
@@ -144,9 +151,16 @@ def drawing_to_clipboard(drawing, *, smiles=False):
             atom.SetAtomMapNum(0)
         return Chem.MolToSmiles(molecule, isomericSmiles=True)
     block = Chem.MolToMolBlock(molecule)
+    fields = []
     if drawing["anchors"]:
         anchors = " ".join(str(index + 1) for index in drawing["anchors"])
-        return block + f">  <AdsorptionAnchors>\n{anchors}\n\n$$$$\n"
+        fields.append(f">  <AdsorptionAnchors>\n{anchors}\n\n")
+    if "spin_multiplicity" in drawing:
+        multiplicity = _declared_multiplicity(drawing["spin_multiplicity"], Chem.AddHs(molecule))
+        if multiplicity is not None:
+            fields.append(f">  <{SPIN_MULTIPLICITY_PROPERTY}>\n{multiplicity}\n\n")
+    if fields:
+        return block + "".join(fields) + "$$$$\n"
     return block
 
 

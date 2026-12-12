@@ -205,6 +205,57 @@ def test_drawing_spin_is_validated_and_applied_with_the_drawing(ui_root, tmp_pat
     assert app.values["molecular_multiplicity"].get() == ""
 
 
+def test_drawing_clipboard_restores_whole_spin_and_prompts_when_metadata_is_missing(ui_root, tmp_path, monkeypatch):
+    app = gui.create_app(ui_root, lambda **_kwargs: None, base_gui.settings.__wrapped__(tmp_path))
+    app.draw_molecule()
+    editor = app._molecule_editor
+    clipboard = []
+    monkeypatch.setattr(editor.canvas, "clipboard_clear", clipboard.clear)
+    monkeypatch.setattr(editor.canvas, "clipboard_append", clipboard.append)
+    monkeypatch.setattr(editor.canvas, "clipboard_get", lambda: clipboard[0])
+    drawing = drawing_from_source("[NH]O")
+    drawing.update(spin_multiplicity="2", anchors=[1])
+    editor.restore(drawing)
+    editor.select({1})
+    editor.copy_selection()
+    wait(ui_root, lambda: not editor.busy)
+    assert "AdsorptionAnchors" in clipboard[0]
+    assert "AdsorptionSpinMultiplicity" not in clipboard[0]
+
+    editor.select({0, 1})
+    editor.copy_selection()
+    wait(ui_root, lambda: not editor.busy)
+    full = clipboard[0]
+    assert "AdsorptionSpinMultiplicity" in full
+    editor.clear()
+    editor.paste()
+    wait(ui_root, lambda: not editor.busy)
+    assert editor.multiplicity.get() == "2" and editor.drawing["anchors"] == [1]
+
+    editor.paste()
+    wait(ui_root, lambda: not editor.busy)
+    assert editor.multiplicity.get() == ""
+    assert "合并" in editor.status.get() and "自旋多重度" in editor.status.get()
+    editor.undo()
+    assert editor.multiplicity.get() == "2"
+    app.next_molecule_button.invoke()
+    wait(ui_root, lambda: editor.checked_revision == editor.revision)
+    assert "多重度 2" in editor.status.get()
+    app.next_molecule_button.invoke()
+    wait(ui_root, lambda: app.molecule_view_visible and not editor.busy)
+    options = app.collect_config()["options"]
+    assert (options["molecular_multiplicity"], options["anchors"]) == (2, "2")
+
+    clipboard[:] = [full.split(">  <", 1)[0]]
+    app.draw_molecule()
+    editor.clear()
+    editor.paste()
+    wait(ui_root, lambda: not editor.busy)
+    assert editor.multiplicity.get() == ""
+    assert "核对自旋多重度" in editor.status.get()
+    assert app.values["molecular_multiplicity"].get() == "2"
+
+
 @pytest.mark.parametrize("change", ["replace_input", "new_task", "reuse_surface"])
 def test_pending_drawing_cannot_replace_the_new_adsorbate(ui_root, tmp_path, monkeypatch, change):
     settings = base_gui.settings.__wrapped__(tmp_path)
