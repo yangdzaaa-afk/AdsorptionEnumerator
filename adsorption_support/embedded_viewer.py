@@ -165,7 +165,8 @@ class EmbeddedPreview(ttk.Frame):
         self.on_state, self.on_atom = on_state, on_atom
         self.on_site = on_site
         self.on_sites = on_sites
-        self.site_box_mode = False
+        self.site_pick_mode = "site"
+        self._ignore_picks_through = 0
         self._camera_key = None
         self._cameras = {}
         self._restore_next = {}
@@ -209,7 +210,7 @@ class EmbeddedPreview(ttk.Frame):
         self._canvas_message = self.canvas.create_text(
             20, 20, anchor="nw", fill="#334155", text=self._status_text,
             width=450, font="TkDefaultFont")
-        self.info_text = tk.StringVar(value="左键旋转 · 右键/Shift+拖动平移 · 滚轮缩放 · 双击放大")
+        self.info_text = tk.StringVar(value="左键旋转 · 右键/Shift+拖动平移 · 滚轮缩放")
         self.info = ttk.Label(self, textvariable=self.info_text, wraplength=640)
         self.info.grid(row=1, column=0, sticky="ew", pady=(5, 0))
         controls = ttk.Frame(self)
@@ -309,7 +310,8 @@ class EmbeddedPreview(ttk.Frame):
         self.canvas.bind("<MouseWheel>", self._wheel)
         self.canvas.bind("<Button-4>", lambda event: self._wheel(event, 1))
         self.canvas.bind("<Button-5>", lambda event: self._wheel(event, -1))
-        self.canvas.bind("<Double-Button-1>", self._expand)
+        if self.on_expand is not None:
+            self.canvas.bind("<Double-Button-1>", self._expand)
         for key in ("Up", "Down", "space", "Escape"):
             self.canvas.bind(f"<{key}>", self._key)
         self.bind("<Destroy>", self._destroyed, add="+")
@@ -387,9 +389,15 @@ class EmbeddedPreview(ttk.Frame):
         return self._send("select_site", site_id=site_id, selected_ids=selected_ids,
                           visible_ids=visible_ids, highlighted_ids=list(highlighted_ids))
 
-    def set_site_box_mode(self, enabled):
-        self.site_box_mode = bool(enabled)
-        self.canvas.configure(cursor="crosshair" if enabled else "")
+    def set_site_pick_mode(self, mode):
+        self.site_pick_mode = mode
+        # Surface regions and manual endpoints both pick atoms but use different callbacks.
+        self._ignore_picks_through = self._request_id
+        self._start_position = self._last_position = None
+        self.canvas.delete("site_box")
+        self.canvas.configure(cursor="crosshair" if mode != "site" else "")
+        if self._last_frame_info.get("site_count"):
+            self._update_preview_info(self._last_frame_info)
 
     def highlight_atom(self, poscar_index, image=(0, 0, 0)):
         """Highlight one 1-based POSCAR atom and its periodic image, or clear."""
@@ -528,6 +536,9 @@ class EmbeddedPreview(ttk.Frame):
                 if event.get("revision") != self._revision:
                     client._discard_frame(event)
                     continue
+                if (event.get("event") in {"atom", "site", "sites"}
+                        and event.get("request_id", 0) <= self._ignore_picks_through):
+                    continue
                 if event.get("event") == "frame":
                     if latest_frame is not None:
                         client._discard_frame(latest_frame)
@@ -570,22 +581,7 @@ class EmbeddedPreview(ttk.Frame):
                     self._position_image()
                     info = latest_frame.get("info", {})
                     self._last_frame_info = deepcopy(info)
-                    selected_anchors = sorted({index for group in info.get("selection", [])
-                                               if group["kind"] in {"allowed_anchor", "required_anchor"}
-                                               for index in group["indices"]})
-                    anchors = ", ".join(f"#{index}" for index in (info.get("anchors") or selected_anchors)) or "未指定"
-                    preview_info = (
-                        f"{info.get('bond_source', '分子键来源未知')} · 锚点 {anchors}"
-                        + f" · 周期镜像球 {info.get('periodic_images', 0)}"
-                        + (f"\n已选 {info['selection_count']} 个，当前可见 {info.get('selection_visible_count', 0)} 个"
-                           if info.get("selection_count") else "")
-                        + "\n左键旋转 · 右键/Shift+拖动平移 · 滚轮缩放 · 双击放大")
-                    if info.get("site_count"):
-                        preview_info = (f"三维显示 {info.get('site_visible_count', 0)} / {info['site_count']} 个位点"
-                            "\n点击位点切换选择 · 左键拖动旋转 · 右键平移 · 滚轮缩放")
-                    if preview_info != self._last_preview_info:
-                        self.info_text.set(preview_info)
-                        self._last_preview_info = preview_info
+                    self._update_preview_info(info)
                     camera_key = latest_frame.get("camera_key")
                     if camera_key is not None and isinstance(latest_frame.get("camera"), dict):
                         self._cameras[camera_key] = latest_frame["camera"]
@@ -612,6 +608,31 @@ class EmbeddedPreview(ttk.Frame):
                     client.close()
                     self._error("三维渲染长时间没有响应，已停止本预览进程；重新选择构型可重试。")
         self._schedule_poll()
+
+    def _update_preview_info(self, info):
+        if info.get("site_count"):
+            action = {
+                "site": "点击位点切换选择 · 左键拖动旋转",
+                "atom": "点击基底原子选择 · 左键拖动旋转",
+                "box": "左键拖动框选位点",
+            }[self.site_pick_mode]
+            text = (f"三维显示 {info.get('site_visible_count', 0)} / {info['site_count']} 个位点\n"
+                    f"{action} · 右键/Shift+拖动平移 · 滚轮缩放")
+        else:
+            selected_anchors = sorted({index for group in info.get("selection", [])
+                                       if group["kind"] in {"allowed_anchor", "required_anchor"}
+                                       for index in group["indices"]})
+            anchors = ", ".join(f"#{index}" for index in (info.get("anchors") or selected_anchors)) or "未指定"
+            text = (f"{info.get('bond_source', '分子键来源未知')} · 锚点 {anchors}"
+                    f" · 周期镜像球 {info.get('periodic_images', 0)}")
+            if info.get("selection_count"):
+                text += f"\n已选 {info['selection_count']} 个，当前可见 {info.get('selection_visible_count', 0)} 个"
+            text += "\n左键旋转 · 右键/Shift+拖动平移 · 滚轮缩放"
+            if self.on_expand is not None:
+                text += " · 双击放大"
+        if text != self._last_preview_info:
+            self.info_text.set(text)
+            self._last_preview_info = text
 
     def _error(self, message):
         self._request_pending = False
@@ -641,12 +662,14 @@ class EmbeddedPreview(ttk.Frame):
         self._last_position = (event.x, event.y)
         self._start_position = (event.x, event.y)
         self._drag_op = "pan" if event.num in (2, 3) or event.state & 0x0001 else "rotate"
+        if self._drag_op == "rotate" and self.site_pick_mode == "box":
+            self._drag_op = "box_sites"
         if self._quality_job is not None:
             self.after_cancel(self._quality_job)
             self._quality_job = None
 
     def _drag(self, event):
-        if getattr(self, "site_box_mode", False) and self._start_position is not None:
+        if self._drag_op == "box_sites" and self._start_position is not None:
             self.canvas.delete("site_box")
             self.canvas.create_rectangle(*self._start_position, event.x, event.y,
                 outline="#2563EB", width=2, dash=(4, 3), tags="site_box")
@@ -671,29 +694,27 @@ class EmbeddedPreview(ttk.Frame):
             self._send(self._drag_op, dx=dx, dy=dy, interacting=True)
 
     def _release(self, event):
-        if getattr(self, "site_box_mode", False) and self._start_position is not None and self._image is not None:
-            width, height = self._image.width(), self._image.height()
-            left = max(0, (self.canvas.winfo_width() - width) / 2)
-            top = max(0, (self.canvas.winfo_height() - height) / 2)
-            self._send("box_sites", x0=(self._start_position[0] - left) / width,
-                y0=(self._start_position[1] - top) / height,
-                x1=(event.x - left) / width, y1=(event.y - top) / height)
-            self._start_position = self._last_position = None
+        box_drag = self._drag_op == "box_sites"
+        if box_drag:
             self.canvas.delete("site_box")
-            return
-        if (self._start_position is not None and event.num == 1 and self._image is not None
-                and abs(event.x - self._start_position[0]) + abs(event.y - self._start_position[1]) < 4):
+        if (self._start_position is not None and self._drag_op != "pan" and event.num == 1
+                and self._image is not None and not self._message_visible):
+            start_x, start_y = self._start_position
+            dragged = abs(event.x - start_x) + abs(event.y - start_y) >= 4
             width, height = self._image.width(), self._image.height()
-            left = max(0, (self.canvas.winfo_width() - width) / 2)
-            top = max(0, (self.canvas.winfo_height() - height) / 2)
-            self._send("pick", x=(event.x - left) / max(1, width),
-                       y=(event.y - top) / max(1, height))
+            left, top = self._image_position
+            x, y = (event.x - left) / width, (event.y - top) / height
+            if dragged and box_drag:
+                self._send("box_sites", x0=(start_x - left) / width, y0=(start_y - top) / height, x1=x, y1=y)
+            elif not dragged and not box_drag:
+                self._send("pick", x=x, y=y, target="atom" if self.site_pick_mode == "atom" else "site")
         self._start_position = None
         self._last_position = None
         if self._motion_job is not None:
             self.after_cancel(self._motion_job)
         self._flush_motion()
-        self._send("quality", interacting=False)
+        if not box_drag:
+            self._send("quality", interacting=False)
 
     def _wheel(self, event, direction=None):
         self.canvas.focus_set()

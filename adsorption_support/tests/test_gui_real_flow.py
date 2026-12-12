@@ -279,10 +279,70 @@ def test_real_site_workspace_reuses_viewport_and_generates_exact_clicked_site(tm
             assert app.values["site_catalog"].get() == panel.result["path"]
             assert app.values["selected_site_ids"].get() == ""
             app.notebook.select(panel.window)
-            app.input_preview._image.write(str(tmp_path / "site-preview.png"), format="png")
+            view = app.input_preview
+            view._image.write(str(tmp_path / "site-preview.png"), format="png")
             top = next(s for s in panel.rows if s["site_type"] == "ontop")
+            atom_index = top["surface_atoms"][0]["index"]
+            view.choose_view("top")
+            wait_for(root, lambda: not view._request_pending)
+            def project_top():
+                view._projected_sites = None
+                view._send("site_projection")
+                wait_for(root, lambda: view._projected_sites is not None)
+                _, nx, ny = next(point for point in view._projected_sites if point[0] == top["site_id"])
+                left, origin_y = view._image_position
+                return round(left + nx * view._image.width()), round(origin_y + ny * view._image.height())
+
+            def click_top(x, y):
+                view.canvas.event_generate("<ButtonPress-1>", x=x, y=y, when="now")
+                view.canvas.event_generate("<ButtonRelease-1>", x=x, y=y, when="now")
+
+            app.region_toggle.invoke()
+            x, y = project_top()
+            click_top(x, y)
+            wait_for(root, lambda: not view._request_pending)
+            assert app.values["surface_region_indices"].get() == str(atom_index + 1)
+            assert not panel.selected_ids
+            # The queued region click must not become a manual endpoint.
+            click_top(x, y)
+            panel.manual_mode.set(True)
+            wait_for(root, lambda: not view._request_pending)
+            assert not panel.manual_atoms
+            assert not app.region_options_open.get()
+            assert app.values["surface_region_indices"].get() == str(atom_index + 1)
+            assert not app.region_options.winfo_manager()
+            click_top(*project_top())
+            wait_for(root, lambda: not view._request_pending)
+            endpoint = [{"index": atom_index, "image": [0, 0, 0]}]
+            assert panel.manual_atoms == endpoint
+            assert not panel.selected_ids
+
+            panel.box_mode.set(True)
+            assert not panel.manual_mode.get()
+            assert "框选位点" in view.info_text.get()
+            x, y = project_top()
+            view.canvas.event_generate("<ButtonPress-1>", x=x - 5, y=y - 5)
+            view.canvas.event_generate("<B1-Motion>", x=x + 5, y=y + 5)
+            assert view.canvas.find_withtag("site_box")
+            view.canvas.event_generate("<ButtonRelease-1>", x=x + 5, y=y + 5)
+            wait_for(root, lambda: not view._request_pending)
+            assert panel.selected_ids == {top["site_id"]}
+            assert not view.canvas.find_withtag("site_box")
+            before = view._cameras[view._camera_key]
+            view.canvas.event_generate("<ButtonPress-3>", x=x, y=y)
+            view.canvas.event_generate("<B3-Motion>", x=x + 20, y=y + 20)
+            view.canvas.event_generate("<ButtonRelease-3>", x=x + 20, y=y + 20)
+            wait_for(root, lambda: not view._request_pending)
+            assert view._cameras[view._camera_key]["focal_point"] != before["focal_point"]
+            assert panel.selected_ids == {top["site_id"]}
+            assert panel.manual_atoms == endpoint
+            assert app.values["surface_region_indices"].get() == str(atom_index + 1)
+
+            panel.box_mode.set(False)
             panel.clear_selection()
-            app.input_preview.on_site(top["site_id"])
+            app.clear_input_pick("surface")
+            click_top(*project_top())
+            wait_for(root, lambda: bool(panel.selected_ids))
             assert panel.selected_ids == {top["site_id"]}
             assert "选中的 1 个位点" in app.next_substrate_button.cget("text")
             app.next_substrate_button.invoke()

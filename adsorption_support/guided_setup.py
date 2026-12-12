@@ -48,9 +48,8 @@ def _input_field(app, parent, field, title, button):
 
 
 def open_region_options(app):
-    """Reveal existing region/anchor choices without changing their values."""
+    """Open the surface region controls and enable atom picking."""
     app.region_options_open.set(True)
-    show_region_options(app)
     app.notebook.select(app.site_tab)
 
 
@@ -101,8 +100,7 @@ def build_surface_input(app, parent):
     side.columnconfigure(1, weight=1)
     app._choice(side, 0, "surface_side", "吸附侧", SURFACE_SIDES)
     app.region_options_open = tk.BooleanVar(app.root, value=False)
-    app.region_toggle = ttk.Checkbutton(surface, text="点选表面原子限定区域", variable=app.region_options_open,
-                                       command=lambda: show_region_options(app))
+    app.region_toggle = ttk.Checkbutton(surface, text="点选表面原子限定区域", variable=app.region_options_open)
     app.region_toggle.grid(row=7, column=0, columnspan=2, sticky="w", pady=(5, 0))
     app._editable.append(app.region_toggle)
     app.region_options = ttk.Frame(surface)
@@ -116,6 +114,7 @@ def build_surface_input(app, parent):
     _wrap(ttk.Label(app.region_options, textvariable=app.selection_mode_text, wraplength=200)).grid(
         row=4, column=0, columnspan=2, sticky="ew")
     app.region_options.grid_remove()
+    app.region_options_open.trace_add("write", lambda *_: show_region_options(app))
     return surface
 
 

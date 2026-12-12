@@ -164,14 +164,17 @@ def tk_root(monkeypatch):
             super().__init__(parent)
             self.callbacks = callbacks
             self.loads = []
+            self._path = None
             self.expanded = False
             self.message = None
             self.state = {}
 
         def load(self, path, metadata_path=None, camera_key=None, candidate=None):
+            self._path = str(Path(path).resolve())
             self.loads.append((Path(path), metadata_path, camera_key, candidate))
 
         def clear(self, message=""):
+            self._path = None
             self.message = message
 
         def set_expanded(self, value):
@@ -194,8 +197,8 @@ def tk_root(monkeypatch):
             self.site_ids = selected_ids
             self.site_display = kwargs
 
-        def set_site_box_mode(self, enabled):
-            self.site_box_mode = enabled
+        def set_site_pick_mode(self, mode):
+            self.site_pick_mode = mode
 
         def close(self):
             pass

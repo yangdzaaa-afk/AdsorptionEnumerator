@@ -63,11 +63,11 @@ def test_independent_site_stage_shares_viewport_and_applies_real_selection(ui_ro
         panel.select_representatives()
         panel.box_mode.set(True)
         panel.mount_preview()
-        assert panel.preview.site_box_mode
+        assert panel.preview.site_pick_mode == "box"
         panel.apply()
         ui_root.update()
         assert app.notebook.select() == str(app.basic_tab)
-        assert panel.preview.site_box_mode
+        assert panel.preview.site_pick_mode == "box"
         assert app.values["site_catalog"].get() == panel.result["path"]
         app.values["adsorbate"].set("name:NH3")
         assert len(app.collect_config()["options"]["selected_site_ids"]) == 4

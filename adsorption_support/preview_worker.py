@@ -536,12 +536,13 @@ def _run(output_dir):
             elif operation == "pick":
                 if drawing is not None and revision == active_revision:
                     width, height = drawing.window.GetSize()
-                    site_id = drawing.pick_site(float(request["x"]) * width, (1 - float(request["y"])) * height)
+                    x = float(request["x"]) * width
+                    y = (1 - float(request["y"])) * height
+                    site_id = None if request.get("target") == "atom" else drawing.pick_site(x, y)
                     if site_id is not None:
                         send({"event": "site", "revision": revision, "request_id": request_id, "site_id": site_id})
                         continue
-                    index = drawing.pick(float(request["x"]) * width,
-                                         (1 - float(request["y"])) * height)
+                    index = drawing.pick(x, y)
                     atom = None
                     if index is not None:
                         glyph = drawing.last_pick_atom

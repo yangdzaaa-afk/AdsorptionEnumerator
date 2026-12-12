@@ -514,7 +514,7 @@ def main(argv=None):
         run(args.evidence.resolve(), args.work.resolve(), record=args.record)
     else:
         with tempfile.TemporaryDirectory(prefix="adsorb-desktop-evidence-") as directory:
-            run(args.evidence.resolve(), Path(directory), record=args.record)
+            run(args.evidence.resolve(), Path(directory).resolve(), record=args.record)
     return 0
 
 

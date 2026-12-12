@@ -145,8 +145,7 @@ class SitePanel:
             values=("完整位点", "严格代表", "近似代表", "当前等价组"))
         display.pack(fill="x", pady=3)
         display.bind("<<ComboboxSelected>>", lambda _: self.sync_sites())
-        ttk.Checkbutton(view, text="拖动框选位点", variable=self.box_mode,
-            command=lambda: self.preview.set_site_box_mode(self.box_mode.get())).pack(anchor="w")
+        ttk.Checkbutton(view, text="拖动框选位点", variable=self.box_mode).pack(anchor="w")
         for label, action in (("选中当前类型", self.select_filtered), ("反选当前类型", self.invert_filtered),
                               ("清空选择", self.clear_selection), ("选中当前严格等价组", self.select_current_group),
                               ("选中所有严格组代表", self.select_representatives)):
@@ -180,6 +179,20 @@ class SitePanel:
         self.poll_id = None
         self.selection_mode.trace_add("write", self.scope_edited)
         self.sampling_policy.trace_add("write", self.scope_edited)
+        self._pick_tools = (self.box_mode, self.manual_mode, app.region_options_open)
+        for tool in self._pick_tools:
+            tool.trace_add("write", lambda *_, control=tool: self._pick_tool_changed(control))
+
+    def _pick_tool_changed(self, control):
+        if self.closed:
+            return
+        if control.get():
+            for tool in self._pick_tools:
+                if tool is not control and tool.get():
+                    tool.set(False)
+            self.preview.set_site_pick_mode("box" if control is self.box_mode else "atom")
+        elif not any(tool.get() for tool in self._pick_tools):
+            self.preview.set_site_pick_mode("site")
 
     def restore_camera_state(self, state):
         cameras = state.get("cameras")
@@ -190,7 +203,6 @@ class SitePanel:
     def mount_preview(self, *, reload=False):
         if self.closed:
             return
-        self.preview.set_site_box_mode(self.box_mode.get())
         if not self.result:
             return
         path, metadata = self.result["preview"]

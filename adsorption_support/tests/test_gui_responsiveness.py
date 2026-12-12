@@ -106,6 +106,7 @@ def test_dispatch_yields_before_an_expensive_event_burst_is_exhausted():
 
 def test_drag_uses_the_displayed_image_when_the_remote_preview_is_centered():
     preview = SimpleNamespace(
+        _drag_op="rotate",
         _last_position=(100, 100),
         _size=lambda: (600, 400),
         _image=SimpleNamespace(width=lambda: 600, height=lambda: 400),
