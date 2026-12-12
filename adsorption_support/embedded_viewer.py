@@ -28,6 +28,7 @@ from .preview_worker import normalize_selection, remote_preview
 
 _THREAD_ENV = {"OMP_NUM_THREADS": "1", "OPENBLAS_NUM_THREADS": "1",
                "MKL_NUM_THREADS": "1", "VTK_SMP_MAX_THREADS": "2"}
+_NAVIGATION_HINT = "左键旋转 · 右键/Shift+拖动平移 · 滚轮缩放"
 
 
 class _WorkerClient:
@@ -212,7 +213,7 @@ class EmbeddedPreview(ttk.Frame):
         self._canvas_message = self.canvas.create_text(
             20, 20, anchor="nw", fill="#334155", text=self._status_text,
             width=450, font="TkDefaultFont")
-        self.info_text = tk.StringVar(value="左键旋转 · 右键/Shift+拖动平移 · 滚轮缩放")
+        self.info_text = tk.StringVar(value=_NAVIGATION_HINT)
         self.info = ttk.Label(self, textvariable=self.info_text, wraplength=640)
         self.info.grid(row=1, column=0, sticky="ew", pady=(5, 0))
         controls = ttk.Frame(self)
@@ -470,6 +471,8 @@ class EmbeddedPreview(ttk.Frame):
         self._path = None
         self._selection = []
         self._last_frame_info = {}
+        self._last_preview_info = None
+        self.info_text.set(_NAVIGATION_HINT)
         if self._image is not None:
             self.canvas.itemconfigure(self._canvas_image, image="")
         self._image = None
@@ -622,7 +625,7 @@ class EmbeddedPreview(ttk.Frame):
                     f" · 周期镜像球 {info.get('periodic_images', 0)}")
             if info.get("selection_count"):
                 text += f"\n已选 {info['selection_count']} 个，当前可见 {info.get('selection_visible_count', 0)} 个"
-            text += "\n左键旋转 · 右键/Shift+拖动平移 · 滚轮缩放"
+            text += "\n" + _NAVIGATION_HINT
             if self.on_expand is not None:
                 text += " · 双击放大"
         if text != self._last_preview_info:

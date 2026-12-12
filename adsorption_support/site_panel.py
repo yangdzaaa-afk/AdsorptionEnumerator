@@ -359,13 +359,18 @@ class SitePanel:
         available = self.result is not None and not self.busy
         self.selection_text.set(f"已选 {len(self.selected_ids)} / {len(self.rows)} 个位点")
         self.full_button.configure(state="normal" if available and self.selected_ids else "disabled")
-        label = "吸附物 →"
-        if available:
+        if not self.app.values["poscar"].get().strip():
+            label = "选择基底文件…"
+        elif available:
             label = f"使用选中的 {len(self.selected_ids)} 个位点 →" if self.selected_ids else "使用完整位点池 →"
+        else:
+            label = "吸附物 →"
         self.app.next_substrate_button.configure(text=label)
 
     def continue_to_molecule(self):
-        if self.result is None or self.busy:
+        if not self.app.values["poscar"].get().strip():
+            self.app._browse_poscar()
+        elif self.result is None or self.busy:
             self.app.notebook.select(self.app.basic_tab)
         elif not self.apply(full_pool=not self.selected_ids):
             self.app.status.set(self.status.get())

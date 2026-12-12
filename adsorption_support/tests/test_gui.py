@@ -358,6 +358,31 @@ def test_ambiguous_co_requires_explicit_species_choice_before_generation(tk_root
     assert str(app.start_button.cget("state")) == "normal"
 
 
+def test_clean_launch_starts_with_file_choice_and_no_assumed_molecule(tk_root, settings, tmp_path, monkeypatch):
+    empty = tmp_path / "empty"
+    empty.mkdir()
+    monkeypatch.chdir(empty)
+    app = gui.create_app(tk_root, lambda **_kwargs: {}, resolver_callback=Mock())
+    assert app.values["poscar"].get() == app.values["adsorbate"].get() == ""
+    assert app.next_substrate_button.cget("text") == "选择基底文件…"
+    monkeypatch.setattr(gui.filedialog, "askopenfilename", lambda **kwargs: settings["poscar"])
+    app.next_substrate_button.invoke()
+    assert app.values["poscar"].get() == settings["poscar"]
+    assert app.notebook.select() == str(app.site_tab)
+    assert app.next_substrate_button.cget("text") == "吸附物 →"
+    app.new_task()
+    assert app.next_substrate_button.cget("text") == "选择基底文件…"
+    assert "导入基底" in app.input_preview.message
+    assert "正在" not in app.identity_text.get()
+
+
+def test_clean_launch_keeps_an_existing_local_poscar(tk_root, settings, tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    app = gui.create_app(tk_root, lambda **_kwargs: {})
+    assert Path(app.values["poscar"].get()).resolve() == Path(settings["poscar"])
+    assert app.values["adsorbate"].get() == ""
+
+
 def test_footer_main_action_tracks_preparation_running_and_results(tk_root, settings):
     app = gui.create_app(tk_root, lambda **_kwargs: {}, settings)
     tk_root.deiconify()

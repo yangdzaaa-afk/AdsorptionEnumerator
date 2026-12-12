@@ -197,6 +197,7 @@ def run(evidence, work, *, record=False, large_text=False):
             movie.worker.start()
         try:
             capture("01-start")
+            assert app.next_substrate_button.cget("text") == "选择基底文件…"
             panel, view = app._site_panel, app.input_preview
             drop_data = root.tk.call("string", "range", (str(surface),), 0, "end")
 
@@ -358,10 +359,22 @@ def run(evidence, work, *, record=False, large_text=False):
             root.geometry(f"{width}x{height}")
             wait_for(root, lambda: (root.winfo_width(), root.winfo_height()) == (width, height))
             catalog = app.values["site_catalog"].get()
-            measure("change_molecule_without_reenumeration", lambda: app.values["adsorbate"].set("name:CO2"),
-                    lambda: str(app.start_button.cget("state")) == "normal")
+            site_result, surface_revision = panel.result, app._surface_preview_revision
+
+            def change_molecule():
+                app.preparation_task_menu.invoke("沿用基底换分子")
+                entry = app._entries["adsorbate"]
+                assert not entry.get() and "锚点 #1" not in app.molecule_preview.info_text.get()
+                assert not app.values["molecular_charge"].get() and not app.values["molecular_multiplicity"].get()
+                entry.insert(0, "CO₂")
+
+            measure("change_molecule_without_reenumeration", change_molecule,
+                    lambda: str(app.start_button.cget("state")) == "normal" and app.molecule_preview._image is not None)
+            assert app._parsed_molecule[1]["identity"]["canonical_smiles"] == "O=C=O"
+            assert app._surface_preview_revision == surface_revision and panel.result is site_result
             assert app.values["site_catalog"].get() == catalog and not panel.busy
             assert tuple(ids) == app.collect_config()["options"]["selected_site_ids"]
+            capture("04b-reused-co2")
             measure("open_generation_settings", app.next_molecule_button.invoke,
                     lambda: app.notebook.select() == str(app.enumeration_tab))
             root.update_idletasks()
@@ -483,6 +496,8 @@ def run(evidence, work, *, record=False, large_text=False):
             exported, = selection["candidates"]
             assert sha256((selection_path.parent / exported["file"]).read_bytes()).hexdigest() == exported["sha256"]
             assert sha256((Path(result) / exported["source_file"]).read_bytes()).hexdigest() == exported["source_sha256"]
+            composition = program.Structure.from_file(selection_path.parent / exported["file"]).composition
+            assert composition["C"] == 1 and composition["O"] == 2 and composition["H"] == 0
             capture("08-export")
             assert app.result_settings_button.winfo_manager() == "grid"
             app.values["max_candidates"].set("64")

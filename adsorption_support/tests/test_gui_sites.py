@@ -368,7 +368,9 @@ def test_reusing_the_substrate_keeps_a_site_draft_until_starting_a_new_task(ui_r
         wait(ui_root, lambda: not panel.busy)
         site_id = panel.rows[0]["site_id"]
         panel.toggle_site(site_id)
+        surface_revision = app._surface_preview_revision
         app.reuse_task("molecule")
+        assert app._surface_preview_revision == surface_revision
         assert panel.scope_pending and panel.selected_ids == {site_id}
 
         app.new_task(recommended=False)

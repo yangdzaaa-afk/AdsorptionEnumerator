@@ -523,6 +523,10 @@ class AdsorptionApp:
         settings = dict(DEFAULTS)
         if defaults is None:
             settings.update(history.get("defaults", {}))
+            if not history.get("defaults"):
+                settings["adsorbate"] = ""
+                if not Path(settings["poscar"]).is_file():
+                    settings["poscar"] = ""
         supplied = dict(defaults or {})
         settings.update(supplied)
         settings.update(supplied.get("options") or {})
@@ -755,6 +759,7 @@ class AdsorptionApp:
         self.back_to_setup_button = ttk.Button(actions, text="返回生成设置", command=self._open_generation_settings)
         self.next_substrate_button = ttk.Button(actions, text="吸附物 →", style="Primary.TButton",
                                                 command=self._site_panel.continue_to_molecule)
+        self._site_panel.refresh_actions()
         self.next_molecule_button = ttk.Button(actions, style="Primary.TButton", command=self._advance_molecule)
         self._update_molecule_action()
         self.notebook.bind("<<NotebookTabChanged>>", self._workflow_page_changed, add="+")
@@ -2161,7 +2166,9 @@ class AdsorptionApp:
                 and context.get("source_key") != self._surface_validation["key"]):
             self._input_preview_request = None
             self._clear_input_preview("表面文件或设置已变化，正在重新检查…", "surface")
-        if show:
+        if not self.values["poscar"].get().strip():
+            self._clear_input_preview("导入基底后自动分析并在此显示位点。", "surface")
+        elif show:
             self._input_requested_kind = "surface"
             self._clear_input_preview("正在更新表面结构…", "surface")
         if self._surface_after_id is not None:
@@ -2497,7 +2504,9 @@ class AdsorptionApp:
         values = _displayed_settings(values, self.values, self.site_values, self.binding_values)
         for key, value in values.items():
             if key in self.values:
-                self.values[key].set(value)
+                # Tk fires write traces even for equal values. Reusing a
+                # substrate must not clear its scene or restart preflight.
+                _set_text(self.values[key], value)
         for key, variable in self.site_values.items():
             variable.set(key in values["site_types"])
         for key, variable in self.binding_values.items():
@@ -2551,6 +2560,8 @@ class AdsorptionApp:
         self._apply_settings(reuse_settings(self._settings_snapshot(), change=change),
                              preserve_site_draft=change == "molecule")
         self.notebook.select(self.basic_tab if change == "molecule" else self.site_tab)
+        if change == "molecule":
+            self._focus_molecule_input()
         self.status.set("已沿用基底；请填写新分子并重新选择分子锚点。" if change == "molecule" else "已沿用分子；请选择新基底并重新指定表面区域。")
 
     def run_example(self):
@@ -2663,6 +2674,8 @@ class AdsorptionApp:
         self._surface_watch_worker.start()
 
     def _surface_generation_state(self):
+        if not self.values["poscar"].get().strip():
+            return "missing", "选择或拖入基底文件，导入后自动检查。"
         try:
             exists = Path(self.values["poscar"].get()).expanduser().is_file()
         except (OSError, ValueError):
@@ -2868,13 +2881,13 @@ class AdsorptionApp:
         if self._molecule_after_id is not None:
             self.root.after_cancel(self._molecule_after_id)
             self._molecule_after_id = None
-        self._clear_input_preview("分子输入已改变；等待重新解析。")
-        _set_text(self.identity_text, "输入已变化，正在核对分子身份…")
-        _set_text(self.input_identity, "正在识别当前分子…")
+        has_input = bool(self.values["adsorbate"].get().strip())
+        self._clear_input_preview("正在核对分子身份…" if has_input else "输入或绘制分子后，在这里核对三维结构和锚点。")
+        _set_text(self.identity_text, "输入已变化，正在核对分子身份…" if has_input else "等待输入或绘制分子。")
+        _set_text(self.input_identity, "正在识别当前分子…" if has_input else "输入名称、SMILES、CAS 或选择分子文件。")
         from .guided_setup import refresh_input_context
         refresh_input_context(self)
-        if not self.values["adsorbate"].get().strip():
-            self.input_identity.set("输入名称、SMILES、CAS 或选择分子文件。")
+        if not has_input:
             if self._identity_after_id is not None:
                 self.root.after_cancel(self._identity_after_id)
                 self._identity_after_id = None

@@ -46,6 +46,8 @@ def test_parent_load_keeps_selection_but_clear_drops_it_without_camera_persisten
     preview._view = "isometric"
     preview._focus = "whole"
     preview._message = Mock()
+    preview.info_text = Mock()
+    preview._last_preview_info = "锚点 #1"
     preview._send = Mock()
     preview._size = lambda: (320, 240)
     preview.display = {}
@@ -60,6 +62,9 @@ def test_parent_load_keeps_selection_but_clear_drops_it_without_camera_persisten
     assert "selection" not in preview.get_state()
     preview.clear()
     assert preview._selection == []
+    assert preview._last_preview_info is None
+    preview.info_text.set.assert_called_once()
+    assert "锚点" not in preview.info_text.set.call_args.args[0]
     preview.load(tmp_path / "another-POSCAR")
     assert preview._send.call_args.kwargs["selection"] == []
 
