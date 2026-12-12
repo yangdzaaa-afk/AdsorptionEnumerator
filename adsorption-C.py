@@ -9,10 +9,12 @@
 from __future__ import annotations
 
 import argparse
+from hashlib import sha256
 import json
 import os
 import re
 import sys
+import tempfile
 from dataclasses import asdict
 from pathlib import Path
 from typing import Any, Callable, Iterable
@@ -26,7 +28,8 @@ from matplotlib import pyplot as plt
 from pymatgen.core import Molecule, Structure
 
 from adsorption_support.geometry import SamplingOptions, surface_frame
-from adsorption_support.identity import FORMULA_SMILES, normalize_known_formula, parse_smiles, with_identity
+from adsorption_support.identity import (AMBIGUOUS_INPUTS, DIATOMIC_SMILES, FORMULA_SMILES,
+                                         normalize_known_formula, parse_smiles, sdf_declarations, with_identity)
 
 
 SITE_TYPES = ("ontop", "bridge", "hollow")
@@ -36,7 +39,8 @@ DEFAULT_SEED = 0xF00D
 ALIASES = {
     **FORMULA_SMILES,
     "二氧化碳": "O=C=O", "carbon dioxide": "O=C=O",
-    "124-38-9": "O=C=O", "co": "[C-]#[O+]", "一氧化碳": "[C-]#[O+]",
+    "124-38-9": "O=C=O", **DIATOMIC_SMILES, "一氧化碳": "[C-]#[O+]",
+    "一氧化氮": "[N]=O", "nitric oxide": "[N]=O",
     "carbon monoxide": "[C-]#[O+]", "630-08-0": "[C-]#[O+]",
     "水": "O", "water": "O", "7732-18-5": "O",
     "氨": "N", "氨气": "N", "ammonia": "N", "7664-41-7": "N",
@@ -46,7 +50,8 @@ ALIASES = {
     "氢气": "[H][H]", "hydrogen": "[H][H]", "1333-74-0": "[H][H]",
     "c": "[C]", "碳原子": "[C]", "carbon atom": "[C]",
     "o": "[O]", "氧原子": "[O]", "oxygen atom": "[O]",
-    "oh": "[OH]", "羟基": "[OH]", "hydroxyl": "[OH]",
+    "羟基": "[OH]", "hydroxyl": "[OH]",
+    "氢氧根": "[OH-]", "hydroxide": "[OH-]",
     "甲基": "[CH3]", "methyl": "[CH3]",
     "cho": "[CH]=O", "甲酰基": "[CH]=O", "formyl": "[CH]=O",
     "cooh": "[C](=O)O", "羧基": "[C](=O)O", "carboxyl": "[C](=O)O",
@@ -125,6 +130,10 @@ def molecule_from_xyz(path: Path) -> Molecule:
         count = int(lines[0].strip())
     except ValueError as exc:
         raise InputError(f"XYZ 第一行不是原子数：{path}") from exc
+    if count < 1:
+        raise InputError(f"XYZ 原子数必须为正整数：{path}")
+    if any(row.strip() for row in lines[2 + count:]):
+        raise InputError(f"XYZ 含多帧或多余原子行，请单独保存所选构型：{path}")
     atoms = lines[2:2 + count]
     if len(atoms) != count:
         raise InputError(f"XYZ 原子行数不足：{path}")
@@ -135,6 +144,8 @@ def molecule_from_xyz(path: Path) -> Molecule:
             raise InputError(f"XYZ 原子行格式错误：{line}")
         species.append(fields[0])
         coords.append([float(fields[1]), float(fields[2]), float(fields[3])])
+    if not np.isfinite(coords).all():
+        raise InputError(f"XYZ 包含非有限坐标：{path}")
     return Molecule(species, coords)
 
 
@@ -154,11 +165,17 @@ def molecule_from_file(path: Path, *, component=None) -> Molecule:
                 raise InputError("一个吸附物文件请只包含一个分子；多个构象由程序采样。")
             graph = records[0]
         elif suffix == ".pdb":
+            if sum(line[:6].strip() == b"MODEL" for line in path.read_bytes().splitlines()) > 1:
+                raise InputError("PDB 包含多个 MODEL，请单独保存所选构型。")
             graph = Chem.MolFromPDBFile(str(path), removeHs=False)
         else:
             graph = Chem.MolFromMolFile(str(path), removeHs=False)
         if graph is None:
             raise InputError(f"RDKit 无法读取分子文件：{path}")
+        if graph.GetNumConformers() > 1:
+            raise InputError(f"分子文件含多帧，请单独保存所选构型：{path}")
+        anchors, spin = sdf_declarations(graph)
+        input_count = graph.GetNumAtoms()
         graph = Chem.AddHs(graph, addCoords=True)
         if not graph.GetNumConformers() or not graph.GetConformer().Is3D():
             if AllChem.EmbedMolecule(graph, randomSeed=DEFAULT_SEED) != 0:
@@ -166,7 +183,9 @@ def molecule_from_file(path: Path, *, component=None) -> Molecule:
         return Molecule(
             [atom.GetSymbol() for atom in graph.GetAtoms()], graph.GetConformer().GetPositions(),
             charge=Chem.GetFormalCharge(graph),
-            properties={"source_molblock": Chem.MolToMolBlock(graph)},
+            properties={"source_molblock": Chem.MolToMolBlock(graph),
+                        "hydrogens_added": graph.GetNumAtoms() - input_count,
+                        "sdf_anchors": anchors, "sdf_spin_multiplicity": spin},
         )
     if suffix == ".cif":
         from adsorption_support.molecule_io import read_molecular_cif
@@ -222,11 +241,28 @@ def resolve(value: str, cache_path: Path, offline: bool = False,
     except OSError:
         is_file = False
     if is_file:
-        return with_identity(molecule_from_file(path, component=component),
-                             {"input": raw, "resolved_as": "local_file",
-                              "source": str(path.resolve()), "smiles": None})
+        # Bind all readers (including path-only RDKit and CIF readers) to the
+        # exact bytes hashed for preview, generation and provenance.
+        absolute = path.resolve()
+        data = absolute.read_bytes()
+        fingerprint = {"path": str(absolute), "sha256": sha256(data).hexdigest(), "size_bytes": len(data)}
+        with tempfile.TemporaryDirectory(prefix="adsorption-molecule-") as directory:
+            snapshot = Path(directory) / path.name
+            snapshot.write_bytes(data)
+            try:
+                molecule = molecule_from_file(snapshot, component=component)
+            except ValueError as error:
+                raise InputError(str(error).replace(str(snapshot), str(absolute))) from error
+        if "molecular_cif" in molecule.properties:
+            molecule.properties["molecular_cif"]["path"] = str(absolute)
+        from adsorption_support.screening import check_molecule_distances
+        check_molecule_distances(molecule)
+        return with_identity(molecule, {"input": raw, "resolved_as": "local_file",
+                             "source": str(absolute), "source_file_identity": fingerprint, "smiles": None})
     if component is not None:
         raise InputError(f"找不到待选择组分的 CIF：{path}")
+    if not kind and raw.casefold() in AMBIGUOUS_INPUTS:
+        raise InputError(AMBIGUOUS_INPUTS[raw.casefold()])
     if kind in ("", "name"):
         lookup = normalize_known_formula(lookup)
     if re.search(r"[₀-₉⁺⁻₊₋−\r\n\x00]", lookup):
@@ -319,7 +355,8 @@ def generate(poscar: Path, adsorbate: str, output: Path,
              site_types: Iterable[str] = SITE_TYPES, repeat: Iterable[int] = DEFAULT_REPEAT,
              offline: bool = True, seed: int = DEFAULT_SEED, optimize: bool = True,
              make_plot: bool = True, log: Callable[[str], None] | None = None, *,
-             options=None, cancel_event=None, progress=None, resolver_callback=None, backend=None) -> dict[str, Any]:
+             options=None, cancel_event=None, progress=None, resolver_callback=None, backend=None,
+             confirmed_molecule_file=None, confirmed_surface_file=None) -> dict[str, Any]:
     sampling = SamplingOptions.from_dict(options)
     if backend is not None:
         from adsorption_support.backend_config import BackendOptions
@@ -331,6 +368,7 @@ def generate(poscar: Path, adsorbate: str, output: Path,
         repeat=repeat, offline=offline, seed=seed, optimize=optimize,
         make_plot=make_plot, log=log, cancel_event=cancel_event, progress=progress,
         resolver=resolver_callback or resolve, formula=formula, plotter=plot_sites, backend=backend,
+        confirmed_molecule_file=confirmed_molecule_file, confirmed_surface_file=confirmed_surface_file,
     )
 
 
@@ -347,7 +385,7 @@ def parser() -> argparse.ArgumentParser:
     backend_config.add_argument("--backend-json", help="联合科学后端的 JSON 配置（离线位点、SOAP与本地模型）")
     backend_config.add_argument("--backend-config", type=Path, help="联合科学后端的 JSON 配置文件")
     p.add_argument("--research-goal", choices=("structure_search", "training_data"),
-                   help="科研用途：较优构型搜索或训练数据准备；未提供后端时启用原生位点与 SOAP 选样")
+                   help="科研用途：较优构型搜索或训练数据准备；未指定后端或策略时使用纯几何选样")
     p.add_argument("--poscar", default="POSCAR")
     p.add_argument("--adsorbate", dest="adsorbate_option")
     p.add_argument("--output-dir", default="adsorption_output")
@@ -405,8 +443,11 @@ def parser() -> argparse.ArgumentParser:
     p.add_argument("--torsion-max-evaluations", type=int)
     p.add_argument("--conformer-policy", choices=("auto_ensemble", "reference_only", "reference_ensemble", "resample"))
     p.add_argument("--site-catalog", help="复用独立基底位点库；核对结构、周期拓扑、参数和算法版本")
-    p.add_argument("--site-ids", dest="selected_site_ids", nargs="+",  help="仅使用位点库中选定的位点身份")
-    p.add_argument("--site-selection-mode", choices=("reference", "pool", "combination"))
+    p.add_argument("--site-ids", dest="selected_site_ids", nargs="+", help="从位点库限定结合中心，桥位不会拆成两个顶位")
+    p.add_argument("--site-selection-mode", choices=("reference", "pool", "combination"),
+                   help="选定位点时默认 pool 限定结合中心。reference 仅限定参考起点，combination 要求多齿组合。")
+    p.add_argument("--site-image-policy", choices=("catalog", "nearest"),
+                   help="限定池或组合的相对镜像。catalog 沿用位点库，nearest 将 2–3 个位点按 ID 排序，取相对首点的面内最近像")
     p.add_argument("--site-sampling-policy", choices=("all", "representative_first_v1", "depth_v1"))
     p.add_argument("--direction-budget-policy", choices=("individual", "regions_v1"))
     p.add_argument("--site-combinations", type=json.loads,  help="明确的多齿位点组合 JSON 数组")
@@ -524,7 +565,7 @@ def cli_settings(args):
                             "energy_prune", "molecular_charge", "molecular_multiplicity", "surface_region_indices",
                             "surface_region_rule", "binding_kinds", "required_anchor_indices", "joint_torsions",
                             "experimental_multidentate", "torsion_max_evaluations", "workflow_preset",
-                            "training_perturbations", "fit_evaluation_budget", "conformer_policy", "terminal_hydrogen_rotations", "chemical_exploration_fraction", "constrained_internal_samples", "site_catalog", "selected_site_ids", "site_selection_mode", "site_combinations", "site_sampling_policy", "direction_budget_policy")}}}
+                            "training_perturbations", "fit_evaluation_budget", "conformer_policy", "terminal_hydrogen_rotations", "chemical_exploration_fraction", "constrained_internal_samples", "site_catalog", "selected_site_ids", "site_selection_mode", "site_image_policy", "site_combinations", "site_sampling_policy", "direction_budget_policy")}}}
     if args.perturbation_scales is not None:
         settings["options"]["perturbation_scales"] = args.perturbation_scales
     surface = terminal_surface_argument(args)
@@ -541,7 +582,7 @@ def cli_settings(args):
         settings["backend"] = load_backend_config(os.environ["ADSORPTION_BACKEND_CONFIG"]).as_dict()
     if args.research_goal:
         from adsorption_support.backend_config import BackendOptions
-        backend = settings.get("backend") or {}
+        backend = settings.get("backend", {"screening_strategy": "geometry"})
         settings["backend"] = BackendOptions.from_dict({**backend, "research_goal": args.research_goal}).as_dict()
     overrides = {key: getattr(args, key) for key in ("screening_strategy", "model_evaluation_budget", "training_output") if getattr(args, key) is not None}
     if overrides:

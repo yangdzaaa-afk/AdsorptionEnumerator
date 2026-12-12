@@ -11,8 +11,9 @@ from pathlib import Path
 
 import numpy as np
 from ase.data import atomic_numbers, covalent_radii
+from monty.io import zopen
 from pymatgen.core import Structure
-from pymatgen.io.vasp.inputs import Poscar
+from pymatgen.io.vasp.inputs import BadPoscarWarning, Poscar
 
 from adsorption_support.geometry import surface_frame, boundary_conditions
 
@@ -39,13 +40,31 @@ def read_surface_structure(path, *, mode=None):
     try:
         # The file picker represents a POSCAR choice. Let its contents, not
         # names such as POSCAR/CONTCAR/表面结构, determine whether it is valid.
-        return apply_geometry_mode(Poscar.from_file(path, check_for_potcar=False).structure, mode)
-    except (ValueError, IndexError, KeyError, TypeError) as poscar_error:
+        with zopen(path, "rt", encoding="utf-8") as stream:
+            text = stream.read()
+        poscar = Poscar.from_str(text)
+    except (ValueError, IndexError, KeyError, TypeError, BadPoscarWarning) as poscar_error:
+        if path.name.upper().startswith(("POSCAR", "CONTCAR")) and path.suffix.lower() not in {".cif", ".json"}:
+            raise ValueError(f"无法读取基底结构；请提供有效 POSCAR 内容：{path}；{poscar_error}") from poscar_error
         try:
             # Retain the existing ability to load another recognized format.
             return apply_geometry_mode(Structure.from_file(path), mode)
         except (ValueError, IndexError, KeyError, TypeError) as error:
             raise ValueError(f"无法读取基底结构；请提供有效 POSCAR 内容：{path}；{poscar_error}") from error
+    if not poscar.true_names:
+        raise ValueError("无法确认 POSCAR 元素。请在原子数前补充元素行，或在每行坐标末尾标明元素。")
+    # pymatgen discards all-true flags (even truncated rows) and turns an
+    # unrecognized symbol into False. Inspect the original tokens before use.
+    lines = text.splitlines()
+    for i in range(6, len(lines)):
+        tokens = lines[i-1].split("#", 1)[0].split()
+        if tokens and all(t.isdigit() for t in tokens) and lines[i].strip().lower().startswith("s"):
+            for n in range(i + 2, i + 2 + len(poscar.structure)):
+                flags = lines[n].split()[3:6] if n < len(lines) else []
+                if len(flags) != 3 or not set(flags) <= {"T", "F"}:
+                    raise ValueError(f"POSCAR 第 {n+1} 行的 Selective dynamics 约束需要三个大写 T 或 F。")
+            break
+    return apply_geometry_mode(poscar.structure, mode)
 
 
 def _largest_free_gap(heights, radii, period):
@@ -102,6 +121,8 @@ def inspect_surface(slab, *, mode="slab"):
     if (not len(slab) or not slab.is_ordered or not np.isfinite(matrix).all()
             or abs(np.linalg.det(matrix)) < 1e-10 or not np.isfinite(slab.cart_coords).all()):
         raise ValueError("基底预检需要非空、有序、有限坐标与有效晶胞。")
+    from .screening import check_substrate_distances
+    check_substrate_distances(slab)
     if mode == "particle":
         return {"version": "finite-particle-preflight-1", "mode": mode, "status": "nonperiodic_particle",
                 "effective_pbc": [False, False, False], "input_pbc": list(slab.lattice.pbc),

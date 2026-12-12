@@ -131,7 +131,7 @@ def test_single_point_progress_keeps_all_scores_in_log_without_screen_flood(tmp_
     assert len(output) == 2 and saved.count('ML 单点进度') == 10
 
 
-@pytest.mark.parametrize("prefix", ["分数核对", "相似分组"])
+@pytest.mark.parametrize("prefix", ["几何核对", "分数核对", "相似分组"])
 def test_reselection_progress_uses_the_same_rate_limited_line(tmp_path, monkeypatch, prefix):
     now=[0.]
     monkeypatch.setattr("adsorption_support.terminal_ui.time.monotonic", lambda:now[0])

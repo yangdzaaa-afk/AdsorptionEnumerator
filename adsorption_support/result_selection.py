@@ -19,6 +19,8 @@ import stat
 import tempfile
 import uuid
 
+from .result_catalog import generation_goal, structure_id, task_for_goal, view_rows
+
 
 _GENERATED_CANDIDATE_NAME = re.compile(r"[\w-]+_[\w-]+\.vasp")
 
@@ -218,7 +220,6 @@ def save_browser_state(output, checked_files, current_file=None, **extra) -> dic
     state = {**extra, "schema_version": "adsorption-browser-state-2",
              "saved_utc": datetime.now(timezone.utc).isoformat(),
              "checked_files": checked, "current_file": _portable_key(root, current_file)}
-    from .result_catalog import structure_id
     state["checked_structure_ids"] = [structure_id(file) for file in checked]
     state["current_structure_id"] = structure_id(state["current_file"]) if state["current_file"] else None
     try:
@@ -277,6 +278,10 @@ def load_browser_state(output) -> dict:
             if not isinstance(state["notes"], dict):
                 raise ValueError("备注必须为字典。")
             state["notes"] = {_portable_key(root, key): value for key, value in state["notes"].items()}
+        if "checked_sources" in state:
+            sources = state["checked_sources"]
+            if not isinstance(sources, dict) or any(not isinstance(item, dict) for item in sources.values()):
+                raise ValueError("勾选来源记录无效。")
         return {**default, **state, "checked_files": checked,
                 "current_file": _portable_key(root, state.get("current_file"))}
     except (OSError, TypeError, ValueError) as error:
@@ -289,32 +294,124 @@ def _table_value(value):
     return value
 
 
+def _expected_digest(row):
+    # sha256 describes the file in this directory. Source digests can refer
+    # to pre-centring coordinates, or to the parent of a model endpoint.
+    return (row.get("sha256") or row.get("content_sha256")
+            or (row.get("source_file_sha256") if row.get("structure_state") != "pre_relaxed" else None))
+
+
+def selection_source(row, result, refinement):
+    """Capture the version and purpose at check time, independent of later filters."""
+    state = row.get("structure_state") or "original"
+    rid = row.get("refinement_id") if state == "pre_relaxed" else refinement
+    rounds = result.get("refinement_runs", [])
+    if not rounds:
+        rid = row.get("selection_refinement_id") or rid
+    source = next((item for item in rounds if item["id"] == rid), None)
+    if rid and rounds and not source:
+        raise ValueError(f"未找到已勾选的轮次 {rid}，请核对并重新勾选。")
+    if not source and not rounds:
+        source = row
+    source = source or {}
+    goal = source.get("research_goal") or result.get("generation_goal") or generation_goal({})
+    return {"structure_id": row.get("structure_id") or structure_id(row["file"]),
+            "structure_state": state, "candidate_id": str(row.get("candidate_id", "")),
+            "selection_refinement_id": rid or None, "research_goal": goal,
+            "vasp_task": source.get("vasp_task") or task_for_goal(goal),
+            "content_sha256": _expected_digest(row)}
+
+
+def checked_rows(rows, result, checked, sources, notes):
+    """Reconstruct only the checked rows from the round bound to each checkbox."""
+    resolved = []
+    remaining = set(checked)
+    for row in rows:
+        name = row["file"]
+        if name not in remaining:
+            continue
+        remaining.remove(name)
+        saved = sources.get(name)
+        if not saved:
+            if len(result.get("refinement_runs", [])) > 1 and not row.get("refinement_id"):
+                raise ValueError(f"缺少 {name} 的勾选轮次，请取消后在目标轮次重新勾选。")
+            saved = selection_source(row, result, result.get("active_refinement"))
+        rid = saved["selection_refinement_id"]
+        if selection_source(row, result, rid) != saved:
+            raise ValueError(f"{name} 的结构版本或勾选用途已变化，请核对并重新勾选。")
+        if row.get("structure_state") == "original" and result.get("refinement_runs"):
+            # A pre-refinement check remains a geometry selection even when
+            # additional scores were recorded between saving and reopening.
+            row = view_rows([row], "original", refinement=rid or "")[0]
+        resolved.append({**row, **saved, "candidate_id": row.get("candidate_id"),
+                         "user_note": notes.get(name, row.get("user_note", ""))})
+    if remaining:
+        raise ValueError(f"结果缺少 {len(remaining)} 条已勾选记录，请核对结果目录后再导出。")
+    return resolved
+
+
+def selection_conflict(rows):
+    goals = {row["research_goal"] for row in rows if row.get("research_goal")}
+    if len(goals) > 1:
+        return "已勾选训练单点和结构优化两种用途，请按用途分开导出。"
+    return ""
+
+
+def selection_counts(total, visible):
+    """Selections outside the current filters still count toward the export."""
+    return f"勾选可见 {visible:,} · 隐藏 {total-visible:,} · 拟导出 {total:,}"
+
+
+def _metadata(root):
+    path = root / "metadata.json"
+    return json.loads(path.read_text(encoding="utf-8")) if path.is_file() else {}
+
+
 def export_preview(output, selected_rows):
     """Read-only source audit and size/category preview; creates no directories."""
-    from .result_catalog import in_category
+    from .result_catalog import in_category, decoded
     from .contact_quality import fields as contact_quality
-    root, rows, seen = _root(output), [], set()
+    root, rows, seen = _root(output), [], {}
+    metadata = _metadata(root)
+    identity = metadata.get("identity") or {}
+    electronic_state = {
+        "molecular_charge": identity.get("molecular_charge", metadata.get("molecular_charge")),
+        "molecular_spin_multiplicity": identity.get("spin_multiplicity", metadata.get("molecular_spin_multiplicity")),
+        "combined_system_magnetic_state": identity.get("combined_system_magnetic_state"),
+    }
     for row in selected_rows:
         path = safe_candidate_path(root, row.get("file", ""))
+        rid = row.get("selection_refinement_id") or row.get("refinement_id") or None
+        goal = row.get("research_goal") or generation_goal(metadata)
+        task = task_for_goal(goal)
+        if row.get("vasp_task") and row["vasp_task"] != task:
+            raise ValueError(f"{path.name} 的科研用途与标注任务冲突，请核对轮次。")
+        version = (rid, goal, row.get("structure_state", "original"), row.get("user_note") or "")
         if path in seen:
+            if seen[path] != version:
+                raise ValueError(f"{path.name} 有多份轮次、状态或备注记录，请分开导出。")
             continue
-        seen.add(path)
+        seen[path] = version
         data = path.read_bytes()
         digest = hashlib.sha256(data).hexdigest()
-        expected = row.get("content_sha256") or row.get("sha256")
-        if not expected and row.get("structure_state") != "pre_relaxed":
-            expected = row.get("source_file_sha256")
+        expected = _expected_digest(row)
         if expected and digest != expected:
             raise ValueError(f"候选源结构散列已改变：{path.name}；请重新核对构型。")
         rows.append({**contact_quality(row), "candidate_id": row.get("candidate_id"), "source_file": path.relative_to(root).as_posix(),
                      "source_sha256": digest, "previous_digest_verified": bool(expected), "bytes": len(data),
                      "structure_state": row.get("structure_state", "original"),
-                     "research_goal": row.get("research_goal", "structure_search"),
+                     "structure_id": row.get("structure_id") or structure_id(path.relative_to(root).as_posix()),
+                     "research_goal": goal, "vasp_task": task, "selection_refinement_id": rid,
+                     "user_note": row.get("user_note") or "", **electronic_state,
+                     "closest_self_image": decoded(row.get("closest_self_image")),
+                     "flags": decoded(row.get("flags"), []),
                      "non_equilibrium": in_category(row, "non_equilibrium")})
     return {"count": len(rows), "source_bytes": sum(row["bytes"] for row in rows),
             "unregistered_digest_count": sum(not row["previous_digest_verified"] for row in rows),
             "non_equilibrium_count": sum(row["non_equilibrium"] for row in rows),
-            "candidates": rows, "read_only": True}
+            "self_image_warning_count": sum("periodic_image_close_contact" in (item["flags"] or []) for item in rows),
+            "candidates": rows, "read_only": True, "conflict": selection_conflict(rows),
+            "molecular_identity": identity}
 
 
 def export_selected(output, selected_rows, destination, *, layout="flat") -> dict:
@@ -328,10 +425,12 @@ def export_selected(output, selected_rows, destination, *, layout="flat") -> dic
         raise ValueError("导出布局必须为 flat 或 directories。")
     selected_rows = list(selected_rows)
     preview = export_preview(output, selected_rows)
-    checked_hashes = {row["source_file"]: row["source_sha256"] for row in preview["candidates"]}
+    if preview["conflict"]:
+        raise ValueError(preview["conflict"])
+    checked = {row["source_file"]: row for row in preview["candidates"]}
     root = _root(output)
     source_metadata = root / "metadata.json"
-    metadata = json.loads(source_metadata.read_text(encoding="utf-8")) if source_metadata.is_file() else {}
+    metadata = _metadata(root)
     center = bool(metadata.get("adsorbate_poscar_indices"))
     prepared, seen = [], set()
     for row in selected_rows:
@@ -365,7 +464,9 @@ def export_selected(output, selected_rows, destination, *, layout="flat") -> dic
                 name = (directory.relative_to(exported) / "POSCAR").as_posix()
             target = exported / name
             source_digest = hashlib.sha256(source.read_bytes()).hexdigest()
-            if source_digest != checked_hashes[source.relative_to(root).as_posix()]:
+            source_key = source.relative_to(root).as_posix()
+            item = checked[source_key]
+            if source_digest != item["source_sha256"]:
                 raise OSError(f"候选文件在导出预检后发生变化：{source.name}")
             representation = None
             if center:
@@ -378,19 +479,13 @@ def export_selected(output, selected_rows, destination, *, layout="flat") -> dic
             target_digest = hashlib.sha256(target.read_bytes()).hexdigest()
             if not center and source_digest != target_digest:
                 raise OSError(f"导出后文件校验不一致：{source.name}")
-            source_key = source.relative_to(root).as_posix()
             records.append({**record, "file": name, "source_file": source_key,
-                            "source_structure_id": record.get("structure_id"),
-                            "source_sha256": source_digest,
-                            "sha256": target_digest})
-            from .contact_quality import fields as contact_quality
-            selections.append({**contact_quality(record), "candidate_id": record.get("candidate_id"),
-                               "research_goal": record.get("research_goal", "structure_search"),
-                               "vasp_task": record.get("vasp_task", "geometry_optimization"),
-                               "structure_id": record.get("structure_id"),
-                               "structure_state": record.get("structure_state", "original"), "file": name,
-                               "source_file": source_key, "sha256": target_digest,
-                               "source_sha256": source_digest,
+                            "source_structure_id": item["structure_id"], "structure_id": structure_id(name),
+                            "source_sha256": source_digest, "sha256": target_digest,
+                            "content_sha256": target_digest, "source_file_sha256": target_digest,
+                            "research_goal": item["research_goal"], "vasp_task": item["vasp_task"],
+                            "selection_refinement_id": item["selection_refinement_id"]})
+            selections.append({**item, "file": name, "sha256": target_digest,
                                "cell_representation": representation,
                                "manifest_row": record})
             files.append(str(target))
@@ -403,6 +498,8 @@ def export_selected(output, selected_rows, destination, *, layout="flat") -> dic
         selection_path = exported / "selection.json"
         _atomic_json(selection_path, {"schema_version": "adsorption-selection-1",
                                      "source_output": str(root), "count": len(files),
+                                     "molecular_identity": preview["molecular_identity"],
+                                     "research_goal": selections[0]["research_goal"], "vasp_task": selections[0]["vasp_task"],
                                      "layout": layout,
                                      "created_utc": datetime.now(timezone.utc).isoformat(),
                                      "candidates": selections})
@@ -413,7 +510,9 @@ def export_selected(output, selected_rows, destination, *, layout="flat") -> dic
                 metadata["source_search_coverage"] = metadata.pop("coverage_assessment")
             for key in ("backend_refinement", "candidate_ledger", "membership", "report_error"):
                 metadata.pop(key, None)
-            metadata.update(exported_selection={"source_output": str(root), "count": len(files)},
+            metadata.update(exported_selection={"source_output": str(root), "count": len(files),
+                                                 "research_goal": selections[0]["research_goal"],
+                                                 "vasp_task": selections[0]["vasp_task"]},
                             stats={"accepted": len(files), "status": "exported_subset"},
                             output_files=[row["file"] for row in records],
                             reports={"csv": "manifest.csv", "metadata": "metadata.json", "xlsx": None})

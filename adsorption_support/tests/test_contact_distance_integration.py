@@ -204,7 +204,7 @@ def test_small_pipeline_persists_policy_contact_plans_and_replay_tokens(tmp_path
     assert result["files"]
     assert metadata["contact_distance_policy"]["policy"] == "auto"
     assert metadata["contact_distance_policy"]["version"] == "contact-distance-3.0"
-    assert metadata["scientific_defaults_version"] == "unified-science-4.1"
+    assert metadata["scientific_defaults_version"] == "unified-science-4.2"
     ledger = [json.loads(line) for line in Path(metadata["candidate_ledger"]).read_text(encoding="utf-8").splitlines()]
     contacts = [edge for row in ledger for edge in row["expected_contacts"]]
     assert contacts and all(edge["distance_prior"]["policy"] == "auto" for edge in contacts)

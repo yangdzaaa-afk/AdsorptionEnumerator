@@ -31,19 +31,21 @@ from typing import Callable
 
 from .result_selection import (
     export_selected, load_browser_state, load_run, safe_candidate_path,
-    save_browser_state, export_preview,
+    save_browser_state, export_preview, checked_rows, selection_conflict, selection_counts, selection_source,
 )
 from .task_store import (TaskStore, atomic_json, cli_command, compare_settings,
                          SETTINGS_VERSION, TASK_SETTINGS_VERSION)
 from .tasks import make_task_item, task_result_status, valid_task_item
-from .result_catalog import VIEWS, CATEGORIES, in_category, decoded, screening_summary, view_rows
+from .result_catalog import VIEWS, CATEGORIES, in_category, decoded, screening_summary, view_rows, matches_hypothesis
 from .workflow import screening_plan_text, workflow_text
 from .contact_distances import POLICIES as DISTANCE_POLICIES, prior_text, resolve_distance_policy
 from .geometry import (SEARCH_STRATEGIES, NOVELTY_POLICIES, NOVELTY_ARCHIVES, LOCAL_SEARCH_POLICIES,
                        SamplingOptions, resolve_search_strategy, CONFORMER_POLICIES, DIRECTION_BUDGET_POLICIES)
 from .backend_config import SCREENING_STRATEGIES, TRAINING_OUTPUTS
-from .result_labels import label as status_label, endpoint_evidence_lines
+from .result_labels import label as status_label, endpoint_evidence_lines, geometry_evidence_lines, flags_text
 from .guided_setup import _set_text
+from .identity import AMBIGUOUS_INPUTS, MoleculeFileChanged
+from .input_preflight import SurfaceFileChanged
 
 
 def make_embedded_preview(parent, **callbacks):
@@ -60,6 +62,8 @@ DEFAULTS = {
 }
 
 PIPELINES = {"periodic_contact_v3": "周期接触与分层采样 v3"}
+ADAPTIVE_ANGLE_NOTICE = ("自适应采样的普通单齿与自由取向使用参考姿态和 Sobol 取向，"
+                         "不受角度网格限制。若要指定单齿倾角，请切换到稳定分层采样。")
 SURFACE_SIDES = {"top": "上表面", "bottom": "下表面", "both": "双面"}
 GEOMETRY_MODES = {"slab": "自动检查真空表面", "manual": "手动指定表面模式（记录判断依据）",
                   "particle": "独立颗粒（三维非周期）"}
@@ -106,10 +110,12 @@ def generation_summary(config, *, identity=None, counts=None):
     if options.get("site_selection_mode") == "combination" and options.get("site_combinations"):
         scope = f"{len(options['site_combinations'])} 组指定多齿组合"
     elif site_count:
-        selected_kind = "结合中心" if options.get("site_selection_mode") == "pool" else "参考起点"
+        selected_kind = "参考起点" if options.get("site_selection_mode") == "reference" else "结合中心"
         scope = f"{site_count} 个指定{selected_kind}"
     else:
         scope = "完整位点库" if options.get("site_catalog") else "按当前表面与选区分析"
+    if site_count >= 2 and options.get("site_selection_mode") != "reference":
+        scope += " · 相对 A 最近像" if options.get("site_image_policy") == "nearest" else " · 位点库原像"
     bindings = "、".join(BINDING_LABELS.get(item, item) for item in options.get("binding_kinds", ()))
     scales = options.get("distance_scales", ())
     formula = (identity or {}).get("formula") or config.get("adsorbate", "未解析")
@@ -119,7 +125,8 @@ def generation_summary(config, *, identity=None, counts=None):
         f"结合方式：{bindings or '未记录'}；允许锚点：{options.get('anchors', 'heavy')}；必须同时结合：{_display(options.get('required_anchor_indices')) or '未指定'}",
         f"目标原子对接触距离：{DISTANCE_POLICIES.get(options.get('distance_policy', 'auto'))} × {_display(scales)}，共 {len(scales)} 层；这是原子间距离，非法向高度。",
         f"内部构象请求 {options.get('conformers', '未记录')} 个；每分层起点上限 {options.get('budget_per_stratum', '未记录')}；总起点预算上限 {options.get('max_candidates', '未记录')}。",
-        "起点预算限制尝试数量；碰撞筛选和去重后保留的文件数会更少，不能预先保证。",
+        "起点预算限制尝试数量，所有位点共用。修复变体另计，写出数不能预先保证，可多于或少于起点数。",
+        f"拟合评价上限 {options.get('fit_evaluation_budget') if options.get('fit_evaluation_budget') is not None else '未设'}，停止后保留已完成的结构。",
         f"输出根目录：{config.get('output', '')}（正式运行另建独立子目录）",
     ]
     if counts:
@@ -127,6 +134,8 @@ def generation_summary(config, *, identity=None, counts=None):
     else:
         lines.insert(4, "位点数与去重后的内部构象数待预检。")
     lines.append("实际启用流程：" + workflow_text(config))
+    if resolve_search_strategy(config) == "adaptive":
+        lines.append(ADAPTIVE_ANGLE_NOTICE)
     lines.append(screening_plan_text(config))
     return "\n".join(lines)
 
@@ -138,7 +147,8 @@ def small_trial_config(config):
     options["conformers"] = min(2, int(options.get("conformers", 1)))
     options["budget_per_stratum"] = min(2, int(options.get("budget_per_stratum", 1)))
     options["max_candidates"] = min(100, int(options.get("max_candidates", 100)))
-    options["off_symmetry"] = min(1, int(options.get("off_symmetry", 0)))
+    if not options.get("site_catalog"):
+        options["off_symmetry"] = min(1, int(options.get("off_symmetry", 0)))
     options["free_orientations"] = min(1, int(options.get("free_orientations", 0)))
     return result
 
@@ -157,9 +167,6 @@ def zero_result_recovery(stats, message=""):
     if any(word in message.lower() for word in ("选区", "region", "分层", "stream", "strata")) or not any(counts.values()):
         return "surface_region_indices", "未得到可用起点；先检查表面选区、必需锚点和结合方式，再扩大搜索范围。"
     return "distance_scales", f"主要记录为{dict(STAT_LABELS).get(dominant, dominant)} {counts[dominant]:,} 次；先检查目标接触距离与结合原子。"
-
-
-CO_CHOICE = "请明确 CO 的含义。一氧化碳用 name:CO，甲醇用 smiles:CO。"
 
 
 class InputError(ValueError):
@@ -205,8 +212,8 @@ def parse_settings(values: dict) -> dict:
         if not text:
             raise InputError(field, f"请填写{label}。")
         config[field] = str(Path(text).expanduser()) if field != "adsorbate" else text
-    if config["adsorbate"].casefold() == "co":
-        raise InputError("adsorbate", CO_CHOICE)
+    if issue := AMBIGUOUS_INPUTS.get(config["adsorbate"].casefold()):
+        raise InputError("adsorbate", issue)
     if not Path(config["poscar"]).is_file():
         raise InputError("poscar", f"POSCAR 文件不存在：{config['poscar']}")
     if Path(config["output"]).exists() and not Path(config["output"]).is_dir():
@@ -332,7 +339,8 @@ def parse_settings(values: dict) -> dict:
     options["site_catalog"] = str(values.get("site_catalog") or "").strip() or None
     raw_sites = values.get("selected_site_ids") or ()
     options["selected_site_ids"] = tuple(v for v in re.split(r"[,，\s]+", raw_sites.strip()) if v) if isinstance(raw_sites, str) else tuple(raw_sites)
-    options["site_selection_mode"] = values.get("site_selection_mode", "reference")
+    options["site_selection_mode"] = values.get("site_selection_mode", DEFAULTS["site_selection_mode"])
+    options["site_image_policy"] = values.get("site_image_policy", DEFAULTS["site_image_policy"])
     options["site_sampling_policy"] = values.get("site_sampling_policy", "all")
     raw_direction_budget = values.get("direction_budget_policy", "individual")
     options["direction_budget_policy"] = {label: key for key, label in DIRECTION_BUDGET_POLICIES.items()}.get(
@@ -363,6 +371,8 @@ def parse_settings(values: dict) -> dict:
     except ValueError as error:
         checked = (*EXPERIMENT_KEYS, "conformer_policy", "terminal_hydrogen_rotations", "chemical_exploration_fraction", "constrained_internal_samples")
         field = next((name for name in checked if name in str(error)), "search_strategy")
+        if any(word in str(error) for word in ("site_image_policy", "最近像", "位点库")):
+            field = "site_catalog"
         raise InputError(field, str(error)) from error
     try:
         from .workflow_controls import from_values
@@ -594,6 +604,7 @@ class AdsorptionApp:
         self._result_rows = []
         self._page = 0
         self._checked_files = set()
+        self._checked_sources = {}
         self._current_index = None
         self._browser_save_id = None
         self._preview_after_id = None
@@ -637,10 +648,11 @@ class AdsorptionApp:
         self.refinement_filter = tk.StringVar(root, value="所有轮次")
         self.backend_status_text = tk.StringVar(root, value="")
         self.element_filter = tk.StringVar(root, value="")
+        self.hypothesis_filter = tk.StringVar(root, value="")
         self.flag_filter = tk.StringVar(root, value="全部")
         self.category_filter = tk.StringVar(root, value="全部类别")
         self.export_layout = tk.StringVar(root, value="独立目录 / POSCAR")
-        self.selection_text = tk.StringVar(root, value="已勾选 0 个")
+        self.selection_text = tk.StringVar(root, value=selection_counts(0, 0))
         self._entries = {}
         self._editable = []
         self._readonly = []
@@ -1144,6 +1156,7 @@ class AdsorptionApp:
 
     def _build_enumeration(self):
         from .desktop_workbench import disclosure, hint
+        from .guided_setup import _wrap
         from .workflow_controls import build
 
         frame = self.enumeration_form
@@ -1193,15 +1206,17 @@ class AdsorptionApp:
         conformers = disclosure(frame, "分子构象与角度", row=3, column=0, sticky="ew", pady=3)
         self._entry(conformers, 0, "conformers", "构象上限", width=10)
         self._entry(conformers, 1, "conformer_rmsd", "构象 RMSD / Å", width=10)
-        for row, key, name in ((2, "azimuths", "方位角 / °"), (3, "tilts", "倾斜角 / °"),
-                               (4, "rolls", "自转角 / °"), (5, "free_orientations", "自由取向数"),
-                               (6, "terminal_hydrogen_rotations", "末端氢朝向份数"),
-                               (7, "anchors", "允许锚点"), (8, "required_anchor_indices", "必须同时结合")):
+        self.angle_notice = _wrap(ttk.Label(conformers, text=ADAPTIVE_ANGLE_NOTICE, wraplength=250))
+        self.angle_notice.grid(row=2, column=0, columnspan=2, sticky="ew", pady=4)
+        for row, key, name in ((3, "azimuths", "方位角 / °"), (4, "tilts", "倾斜角 / °"),
+                               (5, "rolls", "自转角 / °"), (6, "free_orientations", "自由取向数"),
+                               (7, "terminal_hydrogen_rotations", "末端氢朝向份数"),
+                               (8, "anchors", "允许锚点"), (9, "required_anchor_indices", "必须同时结合")):
             self._entry(conformers, row, key, name, width=12)
         energy = ttk.Checkbutton(conformers, text="按孤立分子能量窗筛选", variable=self.values["energy_prune"])
-        energy.grid(row=9, column=0, columnspan=2, sticky="w", pady=5)
+        energy.grid(row=10, column=0, columnspan=2, sticky="w", pady=5)
         self._editable.append(energy)
-        self._energy_widgets.append(self._entry(conformers, 10, "energy_window", "分子能量窗 / kcal/mol", width=10))
+        self._energy_widgets.append(self._entry(conformers, 11, "energy_window", "分子能量窗 / kcal/mol", width=10))
 
         pruning = disclosure(frame, "碰撞与对称去重", row=4, column=0, sticky="ew", pady=3)
         self._entry(pruning, 0, "collision_scale", "碰撞半径系数", width=10)
@@ -1250,6 +1265,10 @@ class AdsorptionApp:
             widget.configure(state=state)
         if hasattr(self, "_experiment_widgets"):
             adaptive = self.values["search_strategy"].get() in {"adaptive", SEARCH_STRATEGIES["adaptive"]}
+            if adaptive:
+                self.angle_notice.grid()
+            else:
+                self.angle_notice.grid_remove()
             structural = self.values["novelty_policy"].get() in {"structural", NOVELTY_POLICIES["structural"]}
             local = self.values["local_refinement"].get()
             for field, widget in self._experiment_widgets.items():
@@ -1468,13 +1487,14 @@ class AdsorptionApp:
         side_combo = ttk.Combobox(filters, textvariable=self.side_filter, values=("全部", "top", "bottom"), state="readonly", width=10)
         side_combo.grid(row=2, column=1, sticky="ew", pady=(4, 0))
         side_combo.bind("<<ComboboxSelected>>", lambda _event: self._filter_changed())
-        ttk.Label(filters, text="同时接触元素").grid(row=3, column=0, sticky="w")
+        ttk.Label(filters, text="目标表面元素").grid(row=3, column=0, sticky="w")
         elements = ttk.Entry(filters, textvariable=self.element_filter)
         elements.grid(row=3, column=1, sticky="ew", pady=(4, 0))
         elements.bind("<Return>", lambda _event: self._filter_changed())
         elements.bind("<FocusOut>", lambda _event: self._filter_changed())
         ttk.Label(filters, text="几何标记").grid(row=4, column=0, sticky="w")
-        flag_combo = ttk.Combobox(filters, textvariable=self.flag_filter, values=("全部", "有标记", "无标记", "additional_close_contact"), state="readonly")
+        flag_combo = ttk.Combobox(filters, textvariable=self.flag_filter,
+                                  values=("全部", "有标记", "无标记", "周期副本短接触", "额外短接触", "经刚体修复"), state="readonly")
         flag_combo.grid(row=4, column=1, sticky="ew", pady=(4, 0))
         flag_combo.bind("<<ComboboxSelected>>", lambda _event: self._filter_changed())
         ttk.Button(filters, text="清除筛选", command=self.clear_filters).grid(row=5, column=0, columnspan=2, sticky="w", pady=(4, 0))
@@ -1482,6 +1502,13 @@ class AdsorptionApp:
         self.category_combo = ttk.Combobox(filters, textvariable=self.category_filter, values=list(CATEGORIES.values()), state="readonly")
         self.category_combo.grid(row=6, column=1, sticky="ew", pady=(4, 0))
         self.category_combo.bind("<<ComboboxSelected>>", lambda _event: self._filter_changed())
+        ttk.Label(filters, text="结合假设").grid(row=7, column=0, sticky="w")
+        query = ttk.Entry(filters, textvariable=self.hypothesis_filter)
+        query.grid(row=7, column=1, sticky="ew", pady=(4, 0))
+        query.bind("<Return>", self._filter_changed)
+        query.bind("<FocusOut>", self._filter_changed)
+        ttk.Label(filters, text="空格取交集，如 偏心 N1 修复。也可查 #11、桥位5、近C-Cu、自像、实测角 45°（取整）。",
+                  wraplength=245).grid(row=8, column=0, columnspan=2, sticky="w")
         def scroll_filters(event):
             steps = -1 if getattr(event, "num", None) == 4 or getattr(event, "delta", 0) > 0 else 1
             filter_canvas.yview_scroll(steps, "units")
@@ -1497,9 +1524,9 @@ class AdsorptionApp:
             ("file", "构型文件", 230), ("mode", "结合方式", 115),
             ("side", "吸附面", 70), ("anchors", "锚点组", 85), ("contacts", "预期接触关系", 260), ("flags", "标记数", 65),
             ("site", "位点类型", 85), ("site_index", "位点编号", 75), ("anchor", "结合原子", 90),
-            ("environment", "局部环境", 170), ("score", "接触拟合残差 / Å", 130), ("repair", "修复来源", 105),
+            ("environment", "局部环境", 170), ("score", "提案拟合残差 / Å", 145), ("repair", "修复来源", 105),
             ("conformer", "构象", 65), ("azimuth", "方位角 / °", 90),
-            ("tilt", "倾斜角 / °", 90), ("roll", "自转角 / °", 90),
+            ("tilt", "提案倾角 / °", 110), ("axis", "实测 1→2 轴角 / °", 145), ("roll", "自转角 / °", 90),
             ("height", "高度 / Å", 85), ("distance", "最近表面距离 / Å", 135),
             ("candidate", "编号", 65), ("surface", "表面元素", 85),
             ("checked", "选", 35),
@@ -1577,6 +1604,7 @@ class AdsorptionApp:
                         self.open_output_button, self.open_manifest_button, self.retry_excel_button)
         for button in menu_actions:
             result_menu.add_command(label=button.cget("text"), command=button.invoke)
+        result_menu.add_command(label="保留勾选，按几何覆盖补选初态…", command=self.supplement_checked)
         result_menu.add_command(label="选择与排列结果列…", command=self.choose_result_columns)
         result_menu.add_command(label="搜索覆盖与未访问区域…", command=self.show_search_coverage)
         result_menu.add_command(label="按相似性另存代表副本…", command=self.start_curation)
@@ -1687,7 +1715,13 @@ class AdsorptionApp:
     def collect_config(self) -> dict:
         if not self._apply_pending_site_scope():
             raise InputError("site_catalog", self._site_panel.status.get())
-        return parse_settings(self._settings_snapshot())
+        config = parse_settings(self._settings_snapshot())
+        if getattr(self, "_confirmed_molecule_file", None) and self._identity_ready_key == self._identity_key():
+            config["confirmed_molecule_file"] = self._confirmed_molecule_file
+        check = getattr(self, "_surface_validation", {})
+        if check.get("status") == "ready" and check.get("source_file_identity"):
+            config["confirmed_surface_file"] = check["source_file_identity"]
+        return config
 
     def _settings_with_site_draft(self, values):
         if self._site_panel.scope_pending:
@@ -1934,6 +1968,11 @@ class AdsorptionApp:
     def start_small_trial(self):
         if not self._can_start_generation():
             return
+        if hasattr(self, "_surface_validation") and self._surface_generation_state()[0] != "ready":
+            self.status.set(self._surface_generation_state()[1])
+            self.return_to_generation_setting("poscar")
+            self._queue_surface_preview()
+            return
         try:
             full_config = self.collect_config()
         except InputError as error:
@@ -1964,12 +2003,17 @@ class AdsorptionApp:
     def _show_recovery_actions(self, stats, message="", *, field=None, action=None):
         if stats.get("status") == "no_valid_candidates":
             field, explanation = zero_result_recovery(stats, message)
+            assessment = (getattr(self, "result", None) or {}).get("coverage_assessment") or {}
+            guidance = assessment.get("site_constraints", {}).get("guidance")
+            if guidance:
+                field, explanation = "site_catalog", guidance
         elif message:
             explanation = message
         else:
             self.recovery_bar.grid_remove()
             return
-        actions = {"repeat": "检查面内扩胞", "surface_region_indices": "检查表面选区",
+        actions = {"poscar": "重新核对基底", "repeat": "检查面内扩胞", "adsorbate": "重新核对吸附物", "surface_region_indices": "检查表面选区",
+                   "site_catalog": "核对位点与镜像",
                    "distance_scales": "检查接触距离", "output": "更改输出目录", "model_enabled": "检查模型设置"}
         if action is not None:
             text, command = action
@@ -2310,6 +2354,8 @@ class AdsorptionApp:
             scope_text = f"待确认 · {len(self._site_panel.selected_ids)} 个位点"
         elif ids:
             scope_text = f"{scope.get(values['site_selection_mode'], '指定位置')} · {len(ids)} 个"
+            if values.get("site_image_policy") == "nearest":
+                scope_text += " · 最近像"
         elif values["surface_region_indices"]:
             scope_text = "表面原子选区"
         else:
@@ -2317,6 +2363,12 @@ class AdsorptionApp:
         _set_text(self.search_scope, scope_text)
         kinds = values["binding_kinds"]
         label = "自动识别" if set(kinds) == set(DEFAULTS["binding_kinds"]) else f"已选 {len(kinds)} 种方式"
+        required = values.get("required_anchor_indices")
+        allowed = values.get("anchors")
+        if required:
+            label += f" · 必需 {required}"
+        elif allowed not in ("heavy", "all", "", None):
+            label += f" · 允许 {allowed}，未设必需"
         _set_text(self.binding_summary, label)
         _, model_active = screening_flags(values)
         if not model_active:
@@ -2384,6 +2436,9 @@ class AdsorptionApp:
             for name in ("site_catalog", "selected_site_ids", "site_combinations"):
                 if name in self.values:
                     self.values[name].set("[]" if name == "site_combinations" else "")
+            for name in ("site_selection_mode", "site_image_policy"):
+                if name in self.values:
+                    self.values[name].set(DEFAULTS[name])
             output_variable = self.values.get("output")
             output = output_variable.get() if output_variable is not None else None
             if output_variable is not None and output in {"adsorption_results", "adsorption_output", getattr(self, "_auto_output_path", None)} and Path(value).expanduser().is_file():
@@ -2405,10 +2460,10 @@ class AdsorptionApp:
 
     def use_recommended_settings(self):
         from .desktop_settings import DESKTOP_PRESET, recommended_values
-        self._apply_settings(recommended_values(self._settings_snapshot()))
+        self._apply_settings(recommended_values(self._settings_snapshot()), preserve_site_draft=True)
         self._configuration_origin = f"显式选择推荐配置 {DESKTOP_PRESET}"
         self._settings_changed()
-        self.status.set("已应用当前推荐设置；保留输入和本地模型配置。生成前请核对实际流程与预算。")
+        self.status.set("已恢复推荐采样算法。保留物种、位点草稿、结合条件、预算和模型配置。")
 
     def draw_molecule(self):
         if not self._can_accept_drop():
@@ -2468,12 +2523,15 @@ class AdsorptionApp:
         self._run_settings_snapshot = None
         self._result_rows = []
         self._checked_files.clear()
+        self._checked_sources.clear()
         self._current_index = None
         self._notes.clear()
         self._reference_index = None
         self._run_metadata = {}
         self._apply_settings({**self._settings_snapshot(), "poscar": "", "adsorbate": "", "task_name": "",
                               "site_catalog": None, "selected_site_ids": (), "site_combinations": (),
+                              "site_selection_mode": DEFAULTS["site_selection_mode"],
+                              "site_image_policy": DEFAULTS["site_image_policy"],
                               "site_sampling_policy": "all",
                               "anchors": "heavy", "required_anchor_indices": (), "surface_region_indices": (),
                               "molecular_charge": None, "molecular_multiplicity": None})
@@ -2853,9 +2911,11 @@ class AdsorptionApp:
                                         for edge in reference.properties.get("molecular_bonds", [])],
                     "adsorbate_bond_source": info.get("graph_status")}, ensure_ascii=False), encoding="utf-8")
                 context = {"kind": "molecule", "input_indices": tuple(range(1, len(reference) + 1))}
+                guidance = ("无法从坐标核实分子连接。请检查断连、键长和电荷，必要时提供带键的 SDF。"
+                            if info.get("graph_status") == "inference_failed" else "点击原子以设置锚点。")
                 events.put(("input_preview", (
                     "molecule", revision, str(path), str(metadata_path),
-                    "点击原子以设置锚点。", 0, 1, context)))
+                    guidance, 0, 1, context)))
             except Exception as error:
                 events.put(("input_preview_error", ("molecule", revision, str(error))))
         self._molecule_worker = threading.Thread(target=work, daemon=True, name="adsorption-molecule-preview")
@@ -2879,9 +2939,7 @@ class AdsorptionApp:
                      ("adsorbate", "offline", "seed", "molecular_charge", "molecular_multiplicity"))
 
     def _molecule_issue(self):
-        if self.values["adsorbate"].get().strip().casefold() == "co":
-            return CO_CHOICE
-        return self._identity_error
+        return AMBIGUOUS_INPUTS.get(self.values["adsorbate"].get().strip().casefold(), self._identity_error)
 
     def _refresh_start_state(self):
         ready = self.resolver_callback is None or self._identity_ready_key == self._identity_key()
@@ -2899,6 +2957,7 @@ class AdsorptionApp:
             return
         self._identity_revision += 1
         self._identity_ready_key = None
+        self._confirmed_molecule_file = None
         self._identity_error = None
         self._parsed_molecule = None
         self._input_requested_kind = "molecule"
@@ -2916,7 +2975,8 @@ class AdsorptionApp:
         if issue or not self.values["adsorbate"].get().strip():
             self._show_missing_molecule()
             _set_text(self.identity_text, issue or "等待输入或绘制分子。")
-            _set_text(self.input_identity, "CO 有两种解释，请在下方选择本次物种。" if issue
+            label = self.values["adsorbate"].get().strip().upper()
+            _set_text(self.input_identity, f"{label} 有两种解释，请在下方选择本次物种。" if issue
                       else "输入名称、SMILES、CAS 或选择分子文件。")
         else:
             self._clear_input_preview("正在核对分子身份…", "molecule")
@@ -2959,7 +3019,8 @@ class AdsorptionApp:
                 order = ([element for element in ("C", "H") if element in counts]
                          + sorted(set(counts) - {"C", "H"})) if "C" in counts else sorted(counts)
                 formula = "".join(element + (str(counts[element]) if counts[element] != 1 else "") for element in order)
-                identity = {**source["identity"], "formula": formula}
+                identity = {**source["identity"], "formula": formula,
+                            "source_file_identity": source.get("source_file_identity")}
                 events.put(("parsed_molecule", (revision, key, molecule, source)))
                 events.put(("identity_preview", (revision, key, identity, None)))
             except Exception as error:
@@ -2973,11 +3034,14 @@ class AdsorptionApp:
             return
         self._identity_ready_key = key if error is None else None
         self._identity_error = error
+        self._confirmed_molecule_file = identity.get("source_file_identity") if identity else None
         if error:
             self.identity_text.set(f"分子身份解析失败：{error}")
             self.input_identity.set(f"未能识别：{error}")
             self._show_missing_molecule()
         else:
+            if identity.get("sdf_anchors") and self.values["anchors"].get() == "heavy":
+                self.values["anchors"].set(",".join(map(str, identity["sdf_anchors"])))
             self._update_identity(identity)
             if getattr(self, "molecule_view_visible", False):
                 self.preview_molecule_input()
@@ -3078,6 +3142,7 @@ class AdsorptionApp:
         output = self.result["output"] if kind == "backend" else None
         self.status.set({"open": "正在读取已有结果…", "restore": "正在恢复上次浏览的结果…",
                          "export": "正在导出勾选的 POSCAR…", "excel": "正在重试 Excel 导出；核心结果可继续浏览。",
+                         "supplement": "正在从当前筛选补选几何初态…",
                          "backend": "正在后处理。已有几何候选可继续浏览与勾选。"}[kind])
 
         def run():
@@ -3117,6 +3182,8 @@ class AdsorptionApp:
         elif kind == "export":
             self.status.set(f"已导出 {value['count']:,} 个 POSCAR：{value['output']}")
             self._append_log(f"勾选导出：{value['output']}；文件及哈希见 selection.json。")
+        elif kind == "supplement":
+            self._finish_supplement(*value)
         elif kind == "excel":
             if self.result:
                 self.result.update(value)
@@ -3141,34 +3208,115 @@ class AdsorptionApp:
         if self._closing:
             self._maybe_finish_close()
 
+    def _export_rows(self):
+        return checked_rows(self._result_rows, self.result, self._checked_files, self._checked_sources, self._notes)
+
+    def _supplement_scope(self):
+        visible = self._visible_rows()
+        return (self.result["output"], self._result_visibility_cache[0], frozenset(self._checked_files),
+                self._checked_sources.copy(), tuple(self._result_rows[i]["file"] for i in visible))
+
+    def supplement_checked(self, limit=None):
+        if not self.result or self.running or self._selection_busy or self._closing:
+            return
+        if limit is None:
+            from tkinter.simpledialog import askinteger
+            n = len(self._checked_files)
+            limit = askinteger("按几何覆盖补选初态", f"总名额（含已勾选的 {n} 个，含隐藏项）\n"
+                               "只从当前筛选的初态中补选，不足留空。可撤销，未使用模型能量。",
+                               parent=self.root, minvalue=max(1, n), initialvalue=max(3, n))
+            if limit is None:
+                return
+        try:
+            locked = self._export_rows()
+        except ValueError as error:
+            self.status.set(str(error))
+            return
+        scope = self._supplement_scope()
+        visible = [self._visible_result_records[name] for name in scope[-1]]
+        missing = tuple(self.result.get("missing_files", ()))
+
+        def work():
+            from .selection_groups import supplement_initial
+            return scope, limit, supplement_initial(visible, locked, limit, missing=missing)
+
+        self._run_selection_task("supplement", work)
+
+    def _finish_supplement(self, scope, limit, added):
+        if self._closing or not self.result:
+            return
+        if scope != self._supplement_scope():
+            self.status.set("筛选或勾选已变化，已忽略本次补选。")
+            return
+        if added:
+            self._remember_selection()
+            files = {r["file"] for r in added}
+            self._check_result_files(files)
+            if not files <= self._checked_files:
+                return
+            self._show_page(self._page)
+            self._queue_browser_save()
+        names = " ".join(f"#{r['candidate_id']}" for r in added[:10])
+        count = len(self._checked_files)
+        self.status.set(f"按几何覆盖补选 {len(added)} 个 {names}，合计 {count}/{limit}，空缺 {limit-count}。")
+
     def preview_export(self):
         if not self.result or self.running or self._selection_busy:
             return
-        rows = [row for row in self._result_rows if str(row["file"]) in self._checked_files]
         try:
-            preview = export_preview(self.result["output"], rows)
+            preview = export_preview(self.result["output"], self._export_rows())
         except (OSError, ValueError) as error:
             self.status.set(str(error))
             return
         frame = self._result_analysis("POSCAR 导出预览")
+        from tkinter import font
         from .guided_setup import _wrap
-        _wrap(ttk.Label(frame, text=f"勾选 {preview['count']} 个结构，含非平衡扰动 {preview['non_equilibrium_count']} 个。已核对源文件散列。",
-                        wraplength=260)).pack(fill="x", pady=(0, 6))
-        listing = ttk.Treeview(frame, columns=("id", "file", "state"), show="headings", height=8)
-        for key, title in (("id", "构型编号"), ("file", "源文件（预览前100项）"), ("state", "结构状态")):
+        verification = (f"未登记散列 {preview['unregistered_digest_count']} 个。"
+                        if preview["unregistered_digest_count"] else "已核对源文件散列。")
+        summary = (f"{self.selection_text.get()}。含非平衡扰动 {preview['non_equilibrium_count']} 个。"
+                   f"周期副本短接触 {preview['self_image_warning_count']} 个。{verification}{preview['conflict']}")
+        _wrap(ttk.Label(frame, text=summary, wraplength=260)).pack(fill="x", pady=(0, 6))
+        table_font = font.nametofont("TkDefaultFont", root=self.root)
+        rounds = {row["selection_refinement_id"] or "生成任务" for row in preview["candidates"][:100]}
+        width = max(100, max(map(table_font.measure, rounds), default=0) + 24)
+        columns = (("id", "编号", 50), ("state", "结构状态", 100), ("task", "交接用途", 90),
+                   ("image", "最近自像", 170), ("round", "勾选轮次", width),
+                   ("note", "备注", 160), ("file", "源文件（预览前100项）", 210))
+        listing = ttk.Treeview(frame, columns=tuple(key for key, _, _ in columns), show="headings", height=8)
+        for key, title, width in columns:
             listing.heading(key, text=title)
-            listing.column(key, width=70 if key != "file" else 165, minwidth=60)
+            listing.column(key, width=width, minwidth=width)
         for row in preview["candidates"][:100]:
-            listing.insert("", "end", values=(row["candidate_id"], row["source_file"], status_label(row["structure_state"])))
+            use = "训练单点" if row["research_goal"] == "training_data" else "结构优化"
+            image = row["closest_self_image"]
+            distance = f"{float(image['distance']):.4f} Å" if image else "未记录"
+            if "periodic_image_close_contact" in (row["flags"] or []):
+                distance += " · 短接触"
+            listing.insert("", "end", values=(row["candidate_id"], status_label(row["structure_state"]), use,
+                                             distance, row["selection_refinement_id"] or "生成任务",
+                                             row["user_note"], row["source_file"]))
+        horizontal = ttk.Scrollbar(frame, orient="horizontal", command=listing.xview)
+        horizontal.pack(side="bottom", fill="x")
+        vertical = ttk.Scrollbar(frame, orient="vertical", command=listing.yview)
+        vertical.pack(side="right", fill="y")
+        listing.configure(xscrollcommand=horizontal.set, yscrollcommand=vertical.set)
         listing.pack(fill="both", expand=True)
 
     def export_checked(self):
         if not self.result or self.running or self._selection_busy:
             return
-        rows = [{**row, "user_note": self._notes.get(str(row["file"]), "")} for row in self._result_rows if str(row["file"]) in self._checked_files]
+        try:
+            rows = self._export_rows()
+        except ValueError as error:
+            self.status.set(str(error))
+            return
         if not rows:
             return
-        destination = filedialog.askdirectory(parent=self.root, title=f"选择导出根目录（{len(rows)} 个 POSCAR，将建立独立子目录）", mustexist=True)
+        if conflict := selection_conflict(rows):
+            self.status.set(conflict)
+            return
+        use = "训练单点" if rows[0]["research_goal"] == "training_data" else "结构优化"
+        destination = filedialog.askdirectory(parent=self.root, title=f"选择导出根目录（{len(rows)} 个 POSCAR，{use}）", mustexist=True)
         if destination:
             output = self.result["output"]
             self._save_browser_state()
@@ -3235,7 +3383,7 @@ class AdsorptionApp:
         count = len(self._checked_files)
         visible = self._visible_rows()
         checked_visible = sum(str(self._result_rows[index].get("file")) in self._checked_files for index in visible)
-        self.selection_text.set(f"共勾选 {count:,} 个，当前筛选可见 {checked_visible:,} 个 · 空格切换")
+        self.selection_text.set(selection_counts(count, checked_visible))
         self.check_visible_button.configure(text=f"勾选当前筛选的 {len(visible):,} 个")
         available = bool(self.result) and not self.running and not self._selection_busy and not self._closing
         self.reselect_button.configure(state="normal" if available else "disabled")
@@ -3264,9 +3412,11 @@ class AdsorptionApp:
         table_state = self._table_state()
         try:
             save_browser_state(self.result["output"], self._checked_files, current,
+                               checked_sources=self._checked_sources,
                                page=self._page, mode_filter=self.mode_filter.get(),
                                environment_filter=self.environment_filter.get(),
                                side_filter=self.side_filter.get(), element_filter=self.element_filter.get(),
+                               hypothesis_filter=self.hypothesis_filter.get(),
                                flag_filter=self.flag_filter.get(), notes=self._notes,
                                favorite_files=sorted(self._favorite_files), favorites_only=self.favorites_only.get(),
                                group_filter=self.group_filter.get(), comparison_open=self._reference_window is not None,
@@ -3310,6 +3460,8 @@ class AdsorptionApp:
         if not curation:
             self._submitted_settings = dict(submitted_settings or self._settings_snapshot())
             self._submitted_config = dict(config)
+            for key in ("confirmed_surface_file", "confirmed_molecule_file"):
+                self._submitted_config.pop(key, None)
             self._trial_full_settings = deepcopy(trial_full_settings)
         # Keep the last explicitly submitted settings available on the next
         # launch, even when generation is cancelled or produces no valid
@@ -3386,7 +3538,9 @@ class AdsorptionApp:
                     pass
             self.events.put(("done", (result, rows, cancel_event.is_set())))
         except Exception as exc:
-            field = None
+            field = "adsorbate" if isinstance(exc, MoleculeFileChanged) else None
+            if isinstance(exc, SurfaceFileChanged):
+                field = "poscar"
             message = str(exc)
             if isinstance(exc, OSError) and isinstance(exc.filename, (str, bytes)) and config.get("output"):
                 failed = Path(os.path.realpath(os.fsdecode(exc.filename)))
@@ -3541,7 +3695,9 @@ class AdsorptionApp:
         multiplicity = first("molecular_multiplicity", "multiplicity", "spin_multiplicity")
         source = first("multiplicity_source", "spin_source", "source") or "未记录"
         hydrogen = first("hydrogen_count")
-        self.input_identity.set(f"已识别：{formula}\n电荷 {charge if charge is not None else '未知'} · 多重度 {multiplicity if multiplicity is not None else '未知'}")
+        anchors = f"\nSDF 锚点 {identity['sdf_anchors']}" if identity.get("sdf_anchors") else ""
+        warning = "\n指定电荷与分子图形式电荷不同，请核对电子态。" if identity.get("graph_charge_differs_from_requested_state") else ""
+        self.input_identity.set(f"已识别：{formula}\n电荷 {charge if charge is not None else '未知'} · 多重度 {multiplicity if multiplicity is not None else '未知'} · 氢数 {hydrogen if hydrogen is not None else '未知'}{anchors}{warning}")
         self.identity_text.set(f"分子身份：{formula}；结构={structure}；氢数={hydrogen if hydrogen is not None else '未知'}；电荷={charge if charge is not None else '未知'}；多重度={multiplicity if multiplicity is not None else '未知'}；来源={source}")
 
     def _update_progress(self, done, total, stats):
@@ -3605,6 +3761,7 @@ class AdsorptionApp:
         if state.get("state_storage"):
             self._append_log(f"浏览状态保存在个人目录：{state['state_storage']}")
         self._checked_files = set(state.get("checked_files", []))
+        self._checked_sources = dict(state.get("checked_sources", {}))
         self._favorite_files = set(state.get("favorite_files", []))
         self.favorites_only.set(bool(state.get("favorites_only")))
         self.group_filter.set(state.get("group_filter", ""))
@@ -3655,6 +3812,7 @@ class AdsorptionApp:
         for variable, field in ((self.side_filter, "side_filter"), (self.element_filter, "element_filter"), (self.flag_filter, "flag_filter")):
             variable.set(state.get(field, "" if field == "element_filter" else "全部"))
         self.category_filter.set(state.get("category_filter", "全部类别"))
+        self.hypothesis_filter.set(state.get("hypothesis_filter", ""))
         stats = result.get("stats") or {}
         self._update_progress(stats.get("attempted", 0), stats.get("estimated_total", 0), stats)
         task_status = task_result_status(result, cancelled=cancelled)
@@ -3761,6 +3919,14 @@ class AdsorptionApp:
         self.progress_bar.stop()
         self.progress_bar.configure(mode="determinate", maximum=100, value=0)
         self._set_running(False)
+        if field == "adsorbate" and not self._closing:
+            self._input_sources.pop("adsorbate", None)
+            self._input_source_changed("adsorbate")
+            self._queue_identity_parse()
+        if field == "poscar" and not self._closing:
+            self._input_sources.pop("poscar", None)
+            self._input_source_changed("poscar")
+            self._queue_surface_preview()
         self._append_log(detail)
         self._show_recovery_actions({}, "" if cancelled else message, field=field)
         retained = " · 正在查看已有结果" if self.result else ""
@@ -3902,7 +4068,7 @@ class AdsorptionApp:
         }
         numeric = {
             "flags": lambda row: len(_flags(row)), "score": "placement_score",
-            "azimuth": "azimuth", "tilt": "tilt", "roll": "roll", "height": "height",
+            "azimuth": "azimuth", "tilt": "tilt", "axis": "axis_tilt_degrees", "roll": "roll", "height": "height",
             "distance": "min_surface_distance", "candidate": "candidate_id",
         }
 
@@ -3954,23 +4120,28 @@ class AdsorptionApp:
         side = self.side_filter.get()
         element_filter = self.element_filter.get()
         flag = self.flag_filter.get()
+        flag = {"周期副本短接触":"periodic_image_close_contact", "额外短接触":"additional_close_contact",
+                "经刚体修复":"rigid_repair"}.get(flag, flag)
+        query = self.hypothesis_filter.get().strip()
         category = self.category_filter.get() if hasattr(self, "category_filter") else "all"
         key = (id(self._result_rows), view, refinement, group, favorites_only,
-               mode, environment, side, element_filter, flag, category)
+               mode, environment, side, element_filter, flag, category, query)
         cached = getattr(self, "_result_visibility_cache", None)
         if cached is not None and cached[0] == key:
             return cached[1]
         actual_view = "all" if group and view == "groups" else view
         active = (self.result or {}).get("active_refinement")
         round_id = None if refinement == "所有轮次" else refinement
-        allowed = {row["file"]: row for row in view_rows(self._result_rows, actual_view, round_id, active)}
+        allowed = {row["file"]: row for row in view_rows(self._result_rows, actual_view, round_id, active,
+                                                         rounds=(self.result or {}).get("refinement_runs", []))}
         if group:
             allowed = {path: row for path, row in allowed.items() if self._group_id(row) == group}
         elements = set(re.findall(r"[A-Z][a-z]?", element_filter))
         indices = [index for index, row in enumerate(self._result_rows)
                    if row.get("file") in allowed
                    and (not favorites_only or row.get("file") in self._favorite_files)
-                   and in_category(row, category)
+                   and in_category(allowed[row["file"]], category)
+                   and (not query or matches_hypothesis(allowed[row["file"]], query))
                    and (mode == "全部" or str(row.get("binding_mode", "") or "未标记") == mode)
                    and (environment == "全部" or (_compact(row.get("local_environment", "")) or "未标记") == environment)
                    and (side == "全部" or row.get("surface_side") == side)
@@ -4023,13 +4194,20 @@ class AdsorptionApp:
         selected = active if selected == "所有轮次" else selected
         recommended = any(rec.get("refinement_id") == selected for rec in row.get("recommendations", []))
         group = row.get("similarity_group_label") or self._group_id(row) or "未归组"
+        source = self._checked_sources.get(row["file"])
+        checked = "已勾选" if row["file"] in self._checked_files else "未勾选"
+        if source and source.get("selection_refinement_id") != selected:
+            checked += (f" · 来自 {source.get('selection_refinement_id') or '生成任务'}"
+                        f"\n{status_label(source.get('vasp_task'))}。如需改用本轮，请取消后重新勾选。")
         self.result_selection_status.set(f"正在查看  #{row.get('display_id', row.get('candidate_id', ''))}\n"
-            f"导出勾选  {'已勾选' if row['file'] in self._checked_files else '未勾选'}\n"
+            f"导出勾选  {checked}\n"
             f"自动推荐  {'已推荐' if recommended else '未推荐'}\n相似组  {group}\n"
-            f"{_contact_summary(row)}\n最近接触  {_nearest_summary(row)}")
+            f"最近接触  {_nearest_summary(row)}\n"
+            + "\n".join([*geometry_evidence_lines(row), _contact_summary(row)]))
 
     def clear_filters(self):
         self.category_filter.set("全部类别")
+        self.hypothesis_filter.set("")
         for variable in (self.mode_filter, self.environment_filter, self.side_filter, self.flag_filter):
             variable.set("全部")
         self.element_filter.set("")
@@ -4075,7 +4253,7 @@ class AdsorptionApp:
                 Path(filename).name, row.get("binding_mode", ""), row.get("surface_side", ""), _compact(row.get("anchor_indices", "")), _contact_summary(row),
                 str(len(_flags(row))), row.get("site_type", ""), row.get("site_index", ""), anchor,
                 _compact(row.get("local_environment", "")), number(row, "placement_score", 3), row.get("repair_of", ""),
-                row.get("conformer_id", ""), number(row, "azimuth"), number(row, "tilt"), number(row, "roll"),
+                row.get("conformer_id", ""), number(row, "azimuth"), number(row, "tilt"), number(row, "axis_tilt_degrees", 2), number(row, "roll"),
                 number(row, "height", 2), number(row, "min_surface_distance", 3),
                 row.get("display_id", row.get("candidate_id", index + 1)), _surface_elements(row),
                 "☑" if str(row.get("file")) in self._checked_files else "☐",
@@ -4146,8 +4324,9 @@ class AdsorptionApp:
         self._remember_selection()
         if filename in self._checked_files:
             self._checked_files.remove(filename)
+            self._checked_sources.pop(filename, None)
         else:
-            self._checked_files.add(filename)
+            self._check_result_files({filename})
         item = str(self._current_index)
         if self.tree.exists(item):
             self.tree.set(item, "checked", "☑" if filename in self._checked_files else "☐")
@@ -4155,8 +4334,26 @@ class AdsorptionApp:
         self._show_result_inspector()
         self._queue_browser_save()
 
+    def _check_result_files(self, files):
+        additions = set(files) - self._checked_files
+        if not additions:
+            return
+        self._visible_rows()
+        visible = self._visible_result_records
+        if additions - visible.keys():
+            visible = {row["file"]: row for row in self._result_rows} | visible
+        selected = self.refinement_filter.get()
+        rid = self.result.get("active_refinement") if selected == "所有轮次" else selected
+        try:
+            sources = {file: selection_source(visible[file], self.result, rid) for file in additions}
+        except (ValueError, KeyError) as error:
+            self.status.set(f"勾选失败，请核对结果轮次。{error}")
+            return
+        self._checked_sources.update(sources)
+        self._checked_files.update(additions)
+
     def _remember_selection(self):
-        self._selection_undo.append(set(self._checked_files))
+        self._selection_undo.append((set(self._checked_files), self._checked_sources.copy()))
         self._selection_redo.clear()
         del self._selection_undo[:-20]
 
@@ -4166,9 +4363,11 @@ class AdsorptionApp:
         self._remember_selection()
         files = {str(self._result_rows[index]["file"]) for index in self._visible_rows()}
         if checked:
-            self._checked_files.update(files)
+            self._check_result_files(files)
         else:
             self._checked_files.difference_update(files)
+            for file in files:
+                self._checked_sources.pop(file, None)
         self._show_page(self._page)
         self._update_selection_actions()
         self._queue_browser_save()
@@ -4176,8 +4375,8 @@ class AdsorptionApp:
     def undo_selection(self, *, redo=False):
         before, after = (self._selection_redo, self._selection_undo) if redo else (self._selection_undo, self._selection_redo)
         if before:
-            after.append(self._checked_files)
-            self._checked_files = before.pop()
+            after.append((self._checked_files, self._checked_sources))
+            self._checked_files, self._checked_sources = before.pop()
             self._show_page(self._page)
             self._update_selection_actions()
             self._queue_browser_save()
@@ -4232,6 +4431,11 @@ class AdsorptionApp:
         if isinstance(nearest, dict):
             add(nearest.get("molecule_poscar_index"), "全局最近分子原子")
             add(nearest.get("surface_poscar_index"), "全局最近表面原子", nearest.get("image", (0, 0, 0)))
+        copy = _structured(row.get("closest_self_image"))
+        if isinstance(copy, dict) and copy.get("poscar_pair"):
+            i, j = copy["poscar_pair"]
+            add(i, "周期近邻原子")
+            add(j, "周期副本原子", copy["image"])
         return choices
 
     def _highlight_selected_atom(self, _event=None):
@@ -4648,8 +4852,9 @@ class AdsorptionApp:
                 f"预期接触：{_compact(row.get('expected_contacts', '')) or '未记录'}\n"
                 f"全局最近原子对：{_nearest_summary(row)}\n"
                 f"额外短近邻：{_compact(row.get('additional_close_contacts', '')) or '未记录'}\n"
-                f"标记：{_compact(_flags(row)) if _flags(row) else '无'}；修复来源：{row.get('repair_of') or '无'}\n"
-                f"几何接触拟合残差（Å）：{row.get('placement_score', '未记录')}；此值不表示能量\n"
+                f"标记：{flags_text(_flags(row))}；修复来源：{row.get('repair_of') or '无'}\n"
+                f"初始提案拟合残差（Å）：{row.get('placement_score', '未记录')}，修复后请查实际接触距离\n"
+                f"实测接触距离（Å）：{_compact(row.get('contact_distances')) or '未记录'}\n"
                 f"实际旋转记录：{_compact(row.get('orientation', '')) or '未记录'}\n"
                 f"局部环境：{_compact(row.get('local_environment', '')) or '未记录'}"
                 f"\n结构状态：{row.get('structure_state', 'original')}；身份：{row.get('structure_id', '未记录')}"

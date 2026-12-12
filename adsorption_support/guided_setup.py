@@ -57,11 +57,13 @@ def open_region_options(app):
 def refresh_input_context(app):
     """Only show molecular disambiguation controls when they apply."""
     value = str(app.values["adsorbate"].get()).strip()
-    if hasattr(app, "co_choices"):
-        if value.casefold() == "co":
-            app.co_choices.grid()
-        else:
-            app.co_choices.grid_remove()
+    for code in ("co", "no"):
+        choices = getattr(app, code + "_choices", None)
+        if choices is not None:
+            if value.casefold() == code:
+                choices.grid()
+            else:
+                choices.grid_remove()
     if hasattr(app, "component_area"):
         base = value.split("::component=", 1)[0]
         component_path = str(getattr(app, "_component_path", ""))
@@ -140,12 +142,14 @@ def build_preparation(app):
     _input_field(app, molecule, "adsorbate", "名称、SMILES、CAS 或文件", ("选文件…", app._browse_molecule))
     _wrap(ttk.Label(molecule, textvariable=app.input_identity, wraplength=220, justify="left")).grid(
         row=2, column=0, columnspan=2, sticky="ew", pady=(6, 0))
-    app.co_choices = ttk.Frame(molecule)
-    app.co_choices.grid(row=3, column=0, columnspan=2, sticky="ew", pady=4)
-    for label, value in (("一氧化碳 CO", "name:CO"), ("SMILES 甲醇 CH₃OH", "smiles:CO")):
-        button = ttk.Button(app.co_choices, text=label, command=lambda selected=value: app.values["adsorbate"].set(selected))
-        button.pack(anchor="w", pady=2)
-        app._editable.append(button)
+    app.co_choices, app.no_choices = ttk.Frame(molecule), ttk.Frame(molecule)
+    for frame, code, name, other in ((app.co_choices, "CO", "一氧化碳 CO", "甲醇 CH₃OH"),
+                                     (app.no_choices, "NO", "一氧化氮 NO", "羟胺 NH₂OH")):
+        frame.grid(row=3, column=0, columnspan=2, sticky="ew", pady=4)
+        for label, value in ((name, f"name:{code}"), (f"SMILES {other}", f"smiles:{code}")):
+            button = ttk.Button(frame, text=label, command=lambda selected=value: app.values["adsorbate"].set(selected))
+            button.pack(anchor="w", pady=2)
+            app._editable.append(button)
     app.component_area = ttk.Frame(molecule)
     app.component_area.grid(row=4, column=0, columnspan=2, sticky="ew", pady=4)
     ttk.Label(app.component_area, text="文件中的分子组分").pack(anchor="w")

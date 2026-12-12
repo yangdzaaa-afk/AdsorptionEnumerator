@@ -213,6 +213,24 @@ def test_no_model_stays_geometry_only_even_with_single_point_mode(tmp_path):
     assert '已计算单点' not in summary
 
 
+@pytest.mark.parametrize("goal", ["training_data", "structure_search"])
+def test_geometry_only_has_no_model_or_descriptor_claims(tmp_path, goal):
+    result = geometric_run(tmp_path / "source")
+    log = []
+    record = refine_result(result["output"], {**options(), "models": [], "research_goal": goal,
+                           "screening_strategy": "geometry"}, log=log.append)
+    assert record["status"] == "completed", record.get("error")
+    assert record["screening_basis"] == ("training_geometry_diversity" if goal == "training_data"
+                                         else "geometry_diversity")
+    assert record["counts"]["descriptor_candidates"] == 0 and record["descriptor_candidate_ids"] == []
+    assert record["selection_pool_count"] == 2
+    assert record["counts"]["model_energy_force_evaluations"] == 0
+    catalog, rows, _ = load_run(result["output"])
+    text = "\n".join(log + screening_summary(catalog, rows))
+    assert "几何核对 " in text and "能量和力未知" in text
+    assert not any(word in text for word in ("SOAP", "ML 单点", "正在加载", "组代表"))
+
+
 def test_energy_not_generation_id_drives_minimum_with_diverse_coverage():
     rows = [{'candidate_id': i, 'binding_mode': 'single' if i < 4 else 'ring',
              'energy_eV': energy, 'status': 'evaluated', 'contact_class': 'a' if i < 4 else 'b'}

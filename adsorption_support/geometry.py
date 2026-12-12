@@ -141,7 +141,8 @@ class SamplingOptions:
     constrained_internal_samples: int = 0
     site_catalog: str | None = None
     selected_site_ids: tuple = ()
-    site_selection_mode: str = "reference"
+    site_selection_mode: str = "pool"
+    site_image_policy: str = "catalog"
     site_combinations: tuple = ()
     site_sampling_policy: str = "all"
     direction_budget_policy: str = "individual"
@@ -173,6 +174,13 @@ class SamplingOptions:
             raise ValueError("选择位点需要匹配的 site_catalog。")
         if result.site_selection_mode not in {"reference", "pool", "combination"}:
             raise ValueError("site_selection_mode 必须为 reference / pool / combination。")
+        if result.site_image_policy not in ("catalog", "nearest"):
+            raise ValueError("site_image_policy 必须为 catalog 或 nearest。")
+        if result.site_image_policy == "nearest":
+            if result.site_selection_mode == "reference" or not 2 <= len(result.selected_site_ids) <= 3:
+                raise ValueError("最近像需要在限定结合中心池或指定多齿组合中选择 2–3 个位点。")
+            if result.geometry_mode == "particle":
+                raise ValueError("独立颗粒没有周期最近像，请使用位点库原像。")
         if isinstance(result.site_combinations, str) or not isinstance(result.site_combinations, (tuple, list)):
             raise ValueError("site_combinations 必须为位点组合列表。")
         if any(not isinstance(group, (tuple, list)) or not 2 <= len(group) <= 3
@@ -182,6 +190,10 @@ class SamplingOptions:
         result.site_combinations = tuple(tuple(group) for group in result.site_combinations)
         if result.site_selection_mode == "combination" and (not result.selected_site_ids or not result.site_combinations):
             raise ValueError("指定组合需要位点库、已选位点和明确的多齿组合。")
+        if result.site_combinations and result.site_selection_mode != "combination":
+            raise ValueError("指定多齿组合需要 site_selection_mode=combination，请核对位点库设置。")
+        if any(not set(group).issubset(result.selected_site_ids) for group in result.site_combinations):
+            raise ValueError("指定多齿组合中有位点不属于已选位点，请核对位点库设置。")
         if result.site_sampling_policy not in {"all", "representative_first_v1", "depth_v1"}:
             raise ValueError("site_sampling_policy 必须为 all、representative_first_v1 或 depth_v1。")
         if (isinstance(result.constrained_internal_samples, bool) or not isinstance(result.constrained_internal_samples, int)

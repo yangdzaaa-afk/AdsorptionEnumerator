@@ -6,9 +6,10 @@ import json
 from pathlib import Path
 import shlex
 
-from .result_selection import export_selected, export_preview, load_browser_state, load_run, save_browser_state
+from .result_selection import (checked_rows, export_selected, export_preview, load_browser_state, load_run,
+                               save_browser_state, selection_counts, selection_source)
 from .result_catalog import VIEWS, in_category, screening_summary, view_rows
-from .result_labels import flags_text, label, record_text, endpoint_evidence_lines
+from .result_labels import flags_text, label, record_text, endpoint_evidence_lines, geometry_evidence_lines
 
 
 def decoded(value, default=None):
@@ -39,6 +40,7 @@ class ResultBrowser:
         self.resume_callback = resume_callback
         self.state = load_browser_state(output)
         self.checked = set(self.state.get("checked_files", []))
+        self.checked_sources = dict(self.state.get("checked_sources", {}))
         self.notes = dict(self.state.get("notes", {}))
         self.current = self.state.get("current_file")
         self.filters = dict(self.state.get("terminal_filters", {}))
@@ -65,7 +67,11 @@ class ResultBrowser:
     def visible(self):
         def matches(row):
             for key, value in self.filters.items():
-                if key == "category":
+                if key == "hypothesis":
+                    from .result_catalog import matches_hypothesis
+                    if not matches_hypothesis(row, value):
+                        return False
+                elif key == "category":
                     if not in_category(row, value):
                         return False
                 elif key == "group":
@@ -87,11 +93,30 @@ class ResultBrowser:
                         return False
             return True
         return [row for row in view_rows(self.rows, self.view, self.refinement,
-                                        self.result.get("active_refinement")) if matches(row)]
+                                        self.result.get("active_refinement"),
+                                        rounds=self.result.get("refinement_runs", [])) if matches(row)]
+
+    def _selection_counts(self, rows):
+        return selection_counts(len(self.checked), sum(row["file"] in self.checked for row in rows))
+
+    def set_checked(self, row, checked):
+        """The Qt picker and the terminal share exactly the same check semantics."""
+        file = row["file"]
+        if not checked:
+            self.checked.discard(file)
+            self.checked_sources.pop(file, None)
+        elif file not in self.checked:
+            self.checked_sources[file] = selection_source(row, self.result,
+                                                           self.refinement or self.result.get("active_refinement"))
+            self.checked.add(file)
+
+    def export_rows(self):
+        return checked_rows(self.rows, self.result, self.checked, self.checked_sources, self.notes)
 
     def save(self):
         self.state.update(notes=self.notes, terminal_filters=self.filters,
-                          result_view=self.view, refinement_filter=self.refinement)
+                          result_view=self.view, refinement_filter=self.refinement,
+                          checked_sources=self.checked_sources)
         extra = {key: value for key, value in self.state.items()
                  if key not in {"schema_version", "checked_files", "current_file", "state_error"}}
         save_browser_state(self.output, sorted(self.checked), self.current, **extra)
@@ -102,10 +127,9 @@ class ResultBrowser:
         page = rows[self.page * self.page_size:(self.page + 1) * self.page_size]
         if self.current is None and page:
             self.current = page[0]["file"]
-        visible_checked = sum(row["file"] in self.checked for row in rows)
         view_label = VIEWS.get(self.view, self.view)
         self.write(f"\n当前查看：{view_label}，共 {len(rows)} 个，第 {self.page + 1} 页；"
-                   f"共勾选 {len(self.checked)} 个，当前筛选可见 {visible_checked} 个")
+                   f"{self._selection_counts(rows)}")
         if self.view == "recommended":
             self.write("这是推荐的小集合；全部几何候选保留在候选库中，不需要逐个浏览。")
         self.write("当前 勾选  编号 | 构型组/姿态 | 同组成员 | 相对单点能(eV) | 用途 | 标记")
@@ -171,10 +195,12 @@ class ResultBrowser:
         else:
             self.write("全局最近对：未记录。")
         self.write(f"几何标记：{flags_text(row.get('flags'))}")
+        for evidence in geometry_evidence_lines(row):
+            self.write(evidence)
         angles = [(caption, row.get(key)) for key, caption in
                   (("azimuth", "方位角"), ("tilt", "倾角"), ("roll", "自转角"))]
         if any(value is not None and value != "" for _, value in angles):
-            self.write("取向角：" + "；".join(f"{caption} {distance_text(value)}°" for caption, value in angles))
+            self.write("提案取向角：" + "；".join(f"{caption} {distance_text(value)}°" for caption, value in angles))
         else:
             self.write("取向记录：" + ("已保存三维旋转记录" if row.get("orientation") else "未记录"))
         self.write("修复来源：" + record_text(row.get("repair")))
@@ -207,7 +233,7 @@ class ResultBrowser:
             self.save()
             launch_picker(self.output, write=self.write)
             self.__init__(self.output, read=self.read, write=self.write, refine_callback=self.refine_callback)
-            self.write(f"已返回；已勾选 {len(self.checked)} 个。")
+            self.write(f"已返回 · {self._selection_counts(self.visible())}")
             return True
         if cmd == "summary":
             for line in screening_summary(self.result, self.rows):
@@ -323,19 +349,31 @@ class ResultBrowser:
             for identifier in identifiers:
                 row = choices[identifier]
                 if cmd == "pick":
-                    self.checked.symmetric_difference_update({row["file"]})
+                    self.set_checked(row, row["file"] not in self.checked)
                 elif cmd == "note":
                     self.notes[row["file"]] = " ".join(args[1:])
                 else:
                     self.detail(row)
         elif cmd in {"all", "none"}:
-            files = {row["file"] for row in self.visible()}
-            self.checked = self.checked | files if cmd == "all" else self.checked - files
+            for row in self.visible():
+                self.set_checked(row, cmd == "all")
+        elif cmd == "fill":
+            from .selection_groups import supplement_initial
+            if len(args) != 1 or not args[0].isdigit():
+                raise ValueError("用法为 fill 3，保留所有勾选并从当前筛选补选几何初态。")
+            visible = self.visible()
+            added = supplement_initial(visible, self.export_rows(), int(args[0]),
+                                       missing=self.result.get("missing_files", ()))
+            for row in added:
+                self.set_checked(row, True)
+            self.write(f"按几何覆盖补选 {len(added)} 份，合计 {len(self.checked)}/{args[0]}。"
+                       + " ".join(f"#{row['candidate_id']}" for row in added))
+            self.write(self._selection_counts(visible))
         elif cmd == "filter":
             proposed = {}
             for term in args:
                 key, separator, value = term.partition("=")
-                if not separator or key not in {"mode", "side", "element", "flag", "group", "category"} or not value:
+                if not separator or key not in {"mode", "side", "element", "flag", "group", "category", "hypothesis"} or not value:
                     raise ValueError("筛选格式：filter mode=pair side=top element=Ni,Ag flag=yes")
                 proposed[key] = value
             self.filters, self.page = proposed, 0
@@ -344,16 +382,19 @@ class ResultBrowser:
         elif cmd == "export":
             if not args or len(args) > 2:
                 raise ValueError('用法：export "目标目录" [flat|directories]')
-            rows = [{**row, "user_note": self.notes.get(row["file"], "")}
-                    for row in self.rows if row["file"] in self.checked]
+            rows = self.export_rows()
             result = export_selected(self.output, rows, args[0], layout=args[1] if len(args) == 2 else "directories")
             self.write(f"已导出 {result['count']} 个：{result['output']}")
         elif cmd == "preview":
-            rows = [row for row in self.rows if row["file"] in self.checked]
-            result = export_preview(self.output, rows)
-            self.write(f"导出预览：{result['count']} 个结构，非平衡扰动 {result['non_equilibrium_count']} 个，源文件 {result['source_bytes']/1024:.1f} KiB；来源散列已核对。")
+            result = export_preview(self.output, self.export_rows())
+            self.write(self._selection_counts(self.visible()))
+            self.write(f"导出预览：{result['count']} 个结构，非平衡扰动 {result['non_equilibrium_count']} 个，"
+                       f"源文件 {result['source_bytes']/1024:.1f} KiB，未登记散列 {result['unregistered_digest_count']} 个。")
+            if result["conflict"]:
+                self.write(result["conflict"])
             for row in result["candidates"][:20]:
-                self.write(f"#{row['candidate_id']} {row['source_file']} {label(row['structure_state'])}")
+                self.write(f"#{row['candidate_id']} {row['source_file']} {label(row['structure_state'])} "
+                           f"{row['selection_refinement_id'] or '生成任务'} · {row['vasp_task']} · {row['user_note']}")
         elif cmd != "help":
             raise ValueError("未知命令，输入 help 查看操作。")
         if cmd == "help":
@@ -362,6 +403,8 @@ class ResultBrowser:
             self.write('v 打开三维勾选窗口（与 VESTA 一样使用当前图形会话）；关闭后回到终端。')
             self.write('n/p 翻页；show 编号 查看；pick 编号... 切换勾选；note 编号 备注；\n'
                        'filter mode=pair side=top element=Ni,Ag flag=yes；category=non_equilibrium 筛非平衡；clear 清筛选；\n'
+                       'filter hypothesis="偏心 N1 修复" 按结合假设查找，支持 #编号、近C-Cu、实测角 45°\n'
+                       'fill 3 保留勾选，从当前筛选的几何初态按覆盖补至 3 份，不足留空。\n'
                        'all/none 勾选/清除当前筛选；preview 查看导出清单；export "目录" flat|directories；q 保存返回。')
             self.write("view recommended|groups|original|endpoints|reactive|nonphysical|review|all 切换结构视图；group G编号 展开同组；resume [轮次] 继续分阶段筛选；reselect 复用分数重新选样；round all|轮次名；"
                        '不同状态请使用列表中的完整编号；refine ["本地配置.json"] 新一轮后处理。')
@@ -369,14 +412,15 @@ class ResultBrowser:
         if cmd in {"n", "p", "filter", "clear"}:
             self.show()
         elif cmd in {"pick", "all", "none"}:
-            self.write(f"已勾选 {len(self.checked)} 个。")
+            self.write(self._selection_counts(self.visible()))
         elif cmd == "note":
             self.write("备注已保存。")
         return True
 
     def run(self):
         recommended = view_rows(self.rows, "recommended", active=self.result.get("active_refinement"))
-        self.write(f"\n结果：推荐 {len(recommended)} 个；候选库 {self.result['stats'].get('accepted', len(self.rows))} 个；已勾选 {len(self.checked)} 个。")
+        self.write(f"\n结果：推荐 {len(recommended)} 个；候选库 {self.result['stats'].get('accepted', len(self.rows))} 个；"
+                   f"{self._selection_counts(self.visible())}")
         summary = screening_summary(self.result, self.rows)
         if len(summary) > 1:
             self.write(summary[1])

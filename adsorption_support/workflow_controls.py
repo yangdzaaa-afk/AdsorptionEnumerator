@@ -105,7 +105,7 @@ def snapshot_production(values):
     defaults = SamplingOptions()
     result = {key: options.get(key, getattr(defaults, key)) for key in
               ("training_perturbations", "perturbation_scales", "fit_evaluation_budget", "conformer_policy", "terminal_hydrogen_rotations", "chemical_exploration_fraction",
-               "constrained_internal_samples", "joint_torsions", "experimental_multidentate", "torsion_max_evaluations", "site_catalog", "selected_site_ids", "site_selection_mode", "site_combinations", "site_sampling_policy", "direction_budget_policy")}
+               "constrained_internal_samples", "joint_torsions", "experimental_multidentate", "torsion_max_evaluations", "site_catalog", "selected_site_ids", "site_selection_mode", "site_image_policy", "site_combinations", "site_sampling_policy", "direction_budget_policy")}
     backend = values.get("backend") or json.loads(values.get("backend_json") or "{}")
     for key in ("screening_strategy", "model_evaluation_budget", "training_output"):
         result[key] = backend.get(key, values.get(key, getattr(BackendOptions(), key)))

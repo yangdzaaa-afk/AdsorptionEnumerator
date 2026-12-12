@@ -623,9 +623,10 @@ def _combination_class(site, mode, centers, options, normal):
 
 def _pair_pattern(conformer, site, mode, centers, options, normal):
     pool = _option(options, "_selected_endpoint_pool", None)
-    if pool is not None and _option(options, "site_selection_mode", "reference") != "reference":
+    if pool is not None and _option(options, "site_selection_mode", "pool") != "reference":
         from .site_constraints import atoms_in_pool, endpoint_key
         if not atoms_in_pool([endpoint_key(a) for a in centers], pool):
+            _generation_work(options, "pair_assignments_outside_pool")
             return
     anchors = mode["anchors"]
     label = _combination_class(site, mode, centers, options, normal)
@@ -982,9 +983,10 @@ def _triple_poses(conformer, site, mode, options, normal, periodic=None):
     for centers, scale in ((centers, scale) for centers in assignments()
                            for scale in _option(options, "distance_scales", (0.85, 1, 1.15))):
         pool = _option(options, "_selected_endpoint_pool", None)
-        if pool is not None and _option(options, "site_selection_mode", "reference") != "reference":
+        if pool is not None and _option(options, "site_selection_mode", "pool") != "reference":
             from .site_constraints import atoms_in_pool, endpoint_key
             if not atoms_in_pool([endpoint_key(a) for a in centers], pool):
+                _generation_work(options, "triple_assignments_outside_pool")
                 continue
         _generation_work(options, "triple_mapping_attempts")
         label = _combination_class(site, mode, centers, options, normal)
@@ -1101,6 +1103,7 @@ def _site_poses(conformer, site, mode, options, rng, surface_atoms, tree, period
         if mode["kind"] in {"pair", "triple"}:
             from .site_constraints import pose_allowed
             if not pose_allowed(pose, options):
+                _generation_work(options, "poses_outside_selected_sites")
                 continue
             selected = _option(options, "_prefit_region_indices", ())
             if selected and not pose_matches_region(pose, set(selected), _option(options, "surface_region_rule", "any")):
@@ -1199,6 +1202,8 @@ def _constrained_site_poses(poses, options):
     for pose in poses:
         if pose_allowed(pose, options):
             yield pose
+        else:
+            _generation_work(options, "poses_outside_selected_sites")
 
 
 def _site_orientation_key(site):
@@ -1247,7 +1252,8 @@ def _lazy_site_poses(conformer, sites, mode, options, rng, atoms, tree, periodic
                 for key, value in values.items():
                     setattr(site_options, key, value)
             generator = _site_poses(conformer, site, mode, site_options, rng, atoms, tree, periodic)
-            if _option(site_options, "site_selection_mode", "reference") != "reference":
+            if (_option(site_options, "_selected_endpoint_pool", None) is not None
+                    and _option(site_options, "site_selection_mode", "pool") != "reference"):
                 generator = _constrained_site_poses(generator, site_options)
             if region:
                 generator = _region_poses(generator, selected_surface,

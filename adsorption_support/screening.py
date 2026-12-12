@@ -7,7 +7,10 @@ extreme interface overlap; less extreme short contacts remain annotated.
 
 from __future__ import annotations
 
+from functools import lru_cache
+
 import numpy as np
+from ase.data import atomic_numbers, vdw_radii
 from scipy.spatial.transform import Rotation
 
 from adsorption_support.geometry import _radii, GeometryLattice
@@ -19,6 +22,52 @@ from .contact_quality import target_metrics, VERSION as CONTACT_QUALITY_VERSION
 # Conservative geometry guard, versioned in pipeline metadata. This is not a
 # chemical bond-length cutoff or a fitted adsorption-stability threshold.
 EXTREME_OVERLAP_RADIUS_FRACTION = .35
+
+
+def check_substrate_distances(slab):
+    """Reject only extreme nuclear overlap, including periodic copies."""
+    radii = _radii([site.specie.symbol for site in slab])
+    centers, neighbors, images, distances = slab.get_neighbor_list(
+        2 * radii.max() * EXTREME_OVERLAP_RADIUS_FRACTION)
+    limits = EXTREME_OVERLAP_RADIUS_FRACTION * (radii[centers] + radii[neighbors])
+    bad = np.flatnonzero(((centers != neighbors) | np.any(images != 0, axis=1))
+                         & (distances < limits - 1e-8))
+    if bad.size:
+        k = bad[np.argmin(distances[bad])]
+        raise ValueError(
+            f"基底原子 #{centers[k]+1} 与 #{neighbors[k]+1}（镜像 {images[k].astype(int).tolist()}）"
+            f"严重重叠或重合，距离 {distances[k]:.5f} Å。请检查重复原子、晶胞和单位。")
+    return radii
+
+
+def _internal_overlap(coords, radii):
+    internal = np.linalg.norm(coords[:, None] - coords[None, :], axis=-1)
+    np.fill_diagonal(internal, np.inf)
+    bad = internal < EXTREME_OVERLAP_RADIUS_FRACTION * (radii[:, None] + radii[None, :]) - 1e-8
+    if np.any(bad):
+        i, j = np.unravel_index(np.where(bad, internal, np.inf).argmin(), internal.shape)
+        return int(i), int(j), float(internal[i, j])
+    return None
+
+
+def check_molecule_distances(molecule):
+    """Check an input before conformer generation or rigid repairs can hide a unit error."""
+    overlap = _internal_overlap(molecule.cart_coords, _radii([site.specie.symbol for site in molecule]))
+    if overlap:
+        i, j, distance = overlap
+        raise ValueError(f"分子内部原子 #{i+1} 与 #{j+1} 严重重叠，距离 {distance:.5f} Å。"
+                         "请检查坐标单位（Å）及重复原子。")
+
+
+@lru_cache(maxsize=128)
+def _image_radii(symbols):
+    numbers = [atomic_numbers[s] for s in symbols]
+    radii = tuple(float(vdw_radii[n]) if n < len(vdw_radii) else np.nan for n in numbers)
+    # Use the same fallback as the weak contact prior when either radius is missing.
+    maximum = max(r for r in radii if np.isfinite(r)) if any(np.isfinite(radii)) else 0.
+    if not all(np.isfinite(radii)):
+        maximum = max(maximum, 1.45 * _radii(symbols).max())
+    return radii, maximum
 
 
 def periodic_export_screen(slab, options):
@@ -42,7 +91,7 @@ class ContactScreen:
                 or abs(np.linalg.det(slab.lattice.matrix)) < 1e-8
                 or not np.all(np.isfinite(slab.cart_coords))):
             raise ValueError("基底含无效晶胞或非有限坐标。")
-        self.radii = _radii([site.specie.symbol for site in slab])
+        self.radii = check_substrate_distances(slab)
         self.surface_frac = np.array(slab.frac_coords, copy=True)
         self.surface_coords = np.array(slab.cart_coords, copy=True)
         self.search_coords = np.ascontiguousarray(slab.lattice.get_cartesian_coords(self.surface_frac))
@@ -50,10 +99,6 @@ class ContactScreen:
         self.repair_stop_reason = None
         self.diagnostics = {"version": "screening-work-1", "evaluations": 0,
                             "neighbor_batch_requests": 0, "neighbor_query_centers": 0}
-        centers, neighbors, images, distances = slab.get_neighbor_list(1e-4)
-        distinct = (centers != neighbors) | np.any(images != 0, axis=1)
-        if np.any(distinct & (distances < 1e-4)):
-            raise ValueError("基底中不同原子核（含周期镜像）数值重合。")
         if getattr(options, "geometry_mode", "slab") == "particle" and all(slab.lattice.pbc):
             centers, neighbors, images, distances = slab.get_neighbor_list(2*self.radii.max()*options.collision_scale)
             translated = np.any(images != 0, axis=1)
@@ -83,7 +128,7 @@ class ContactScreen:
         self.diagnostics["evaluations"] += 1
         coords = np.asarray(coords, dtype=float)
         metrics = {"min_surface_distance": None, "min_image_distance": None,
-                   "contact_distances": [], "contact_deviation": 0.0,
+                   "closest_self_image": None, "contact_distances": [], "contact_deviation": 0.0,
                    "hydrogen_bond_angles": [], "nearest_pair": None,
                    "nearest_unexpected_pair": None, "additional_close_contacts": [],
                    "geometry_valid": False, "contact_status": "not_evaluated",
@@ -110,12 +155,7 @@ class ContactScreen:
         radius_ratios = distances / (radii[:, None] + self.radii[None, :])
         metrics["min_surface_radius_ratio"] = float(radius_ratios.min())
         extreme_overlap = np.any(radius_ratios < EXTREME_OVERLAP_RADIUS_FRACTION - 1e-8)
-        internal = np.linalg.norm(coords[:, None] - coords[None, :], axis=-1)
-        np.fill_diagonal(internal, np.inf)
-        if np.any(internal < 1e-4):
-            return "nuclear_coincidence", flags, metrics
-        if getattr(self.options, "training_perturbations", False) and np.any(internal / (radii[:, None] + radii[None, :]) < EXTREME_OVERLAP_RADIUS_FRACTION - 1e-8):
-            return "collision", flags, metrics
+        internal = _internal_overlap(coords, radii)
         expected = set()
         metrics.update(target_metrics(self.slab, coords, contacts))
         flags.extend(metrics["contact_flags"])
@@ -142,21 +182,38 @@ class ContactScreen:
             flags.append("additional_close_contact")
         # Search all image translations inside the overlap radius. This also
         # catches self-images of an atom in an extremely small periodic cell.
-        cutoff = float(2 * radii.max() * self.options.collision_scale)
+        vdw, max_weak = _image_radii(tuple(symbols))
+        hard_scale = max(EXTREME_OVERLAP_RADIUS_FRACTION, self.options.collision_scale)
+        cutoff = 2 * max(max_weak, radii.max() * hard_scale)
         image_min = np.inf
         periodic_overlap = False
+        image_warning = False
         mobile = self.slab.lattice.get_cartesian_coords(frac)
         for i, distance, j, image in self._neighbors(mobile, coords, cutoff + 1e-6):
-            if np.any(np.asarray(image, dtype=int)):
-                image_min = min(image_min, float(distance))
-                if distance < 1e-4:
-                    return "nuclear_coincidence", flags, metrics
-                if distance < self.options.collision_scale * (radii[i] + radii[j]) - 1e-8:
+            if image[0] or image[1] or image[2]:
+                if distance < image_min:
+                    image_min = float(distance)
+                    metrics["closest_self_image"] = {
+                        "atom_pair": [int(i)+1, int(j)+1], "image": [int(v) for v in image],
+                        "distance": image_min}
+                weak = vdw[i] + vdw[j]
+                if not np.isfinite(weak):
+                    weak = 1.45 * (radii[i] + radii[j])
+                if distance < weak - 1e-8:
+                    image_warning = True
+                if distance < hard_scale * (radii[i] + radii[j]) - 1e-8:
                     periodic_overlap = True
         metrics["min_image_distance"] = float(image_min) if np.isfinite(image_min) else None
+        if internal:
+            flags.append("extreme_internal_overlap")
+            return ("nuclear_coincidence" if internal[2] < 1e-4 else "collision"), sorted(set(flags)), metrics
+        if image_min < 1e-4:
+            return "nuclear_coincidence", flags, metrics
         if periodic_overlap:
             flags.append("periodic_copy_contact")
             return "periodic_collision", sorted(set(flags)), metrics
+        if image_warning:
+            flags.append("periodic_image_close_contact")
         if extreme_overlap:
             flags.append("extreme_interface_overlap")
             return "extreme_interface_overlap", sorted(set(flags)), metrics
@@ -170,7 +227,11 @@ class ContactScreen:
         """Shared production/audit gate after repairs, including export images."""
         for variant in self.variants(pose, symbols, molecule=molecule):
             if export_screen is not None and variant["reason"] is None:
-                reason, flags, _ = export_screen.evaluate(variant["coords"], symbols, variant["contacts"])
+                reason, flags, metrics = export_screen.evaluate(variant["coords"], symbols, variant["contacts"])
+                for key in ("min_image_distance", "closest_self_image"):
+                    variant["metrics"][key] = metrics[key]
+                if "periodic_image_close_contact" in flags:
+                    variant["flags"] = sorted(set(variant["flags"] + ["periodic_image_close_contact"]))
                 if reason is not None:
                     variant["reason"] = "periodic_collision"
                     variant["flags"] = sorted(set(variant["flags"]+flags+["particle_export_periodic_overlap"]))
@@ -197,6 +258,8 @@ class ContactScreen:
         if fixed_internal and (reason is not None or metrics["contact_status"] not in {"contact_preserved", "no_target_contacts"}):
             original["flags"].append("fixed_internal_repair_disabled")
         yield original
+        if "extreme_internal_overlap" in flags:
+            return
         if fixed_internal:
             # A rigid repair would silently violate the proposal's fixed-atom
             # contract. Keep/reject this proposal at its actual coordinates.

@@ -260,7 +260,7 @@ def test_experimental_three_anchor_mapping_reaches_written_poscar(program, tmp_p
                                        "free_orientations": 0, "distance_scales": [1.],
                                        "budget_per_stratum": 4, "max_candidates": 100})
     meta = json.loads(Path(result["metadata"]).read_text(encoding="utf-8"))
-    assert meta["scientific_defaults_version"] == "unified-science-4.1"
+    assert meta["scientific_defaults_version"] == "unified-science-4.2"
     ledger = [json.loads(line) for line in Path(meta["candidate_ledger"]).read_text(encoding="utf-8").splitlines()]
     retained = [row for row in ledger if row["file"]]
     assert retained

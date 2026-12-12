@@ -53,6 +53,28 @@ def wait(application, condition, timeout=10):
     raise AssertionError("native picker did not finish the requested update")
 
 
+def test_qt_checkbox_keeps_the_round_after_switching_views(application, tmp_path):
+    from adsorption_support.native_results import CandidateTable
+    from adsorption_support.terminal_results import ResultBrowser
+    from adsorption_support.tests.test_result_selection import make_run
+    from adsorption_support.tests.test_selection_provenance import add_scoring_round
+
+    root, _ = make_run(tmp_path)
+    add_scoring_round(root, "refinement_a", "structure_search")
+    add_scoring_round(root, "refinement_b", "training_data")
+    browser = ResultBrowser(root)
+    browser.refinement = "refinement_a"
+    model = CandidateTable(browser)
+    model.replace(browser.visible())
+    assert model.setData(model.index(0, 0), QtCore.Qt.CheckState.Checked.value, QtCore.Qt.ItemDataRole.CheckStateRole)
+    browser.refinement = "refinement_b"
+    model.replace(browser.visible())
+    browser.save()
+    row, = ResultBrowser(root).export_rows()
+    assert row["selection_refinement_id"] == "refinement_a"
+    assert row["vasp_task"] == "geometry_optimization"
+
+
 @pytest.mark.parametrize("profile", ["desktop", "remote"])
 def test_native_picker_camera_keys_editing_export_and_reopen(application, tmp_path, monkeypatch, profile):
     monkeypatch.setenv("ADSORPTION_VIEWER_PROFILE", profile)
@@ -112,7 +134,9 @@ def test_native_picker_camera_keys_editing_export_and_reopen(application, tmp_pa
         assert not picker.expanded
         picker.search.setText("no such candidate")
         assert not picker.model.rows and picker.browser.checked == {"candidate_2.vasp"}
+        assert "勾选可见 0 · 隐藏 1 · 拟导出 1" in picker.counts.text()
         picker.search.clear()
+        assert "勾选可见 1 · 隐藏 0 · 拟导出 1" in picker.counts.text()
         wait(application, lambda: window.vtk_widget.ready)
         destination = tmp_path / "exports"
         destination.mkdir()

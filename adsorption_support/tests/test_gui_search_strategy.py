@@ -99,8 +99,11 @@ def test_native_advanced_choice_and_full_chinese_snapshot_roundtrip(ui_root, tmp
                   if isinstance(widget, gui.ttk.Combobox) and str(widget.cget("textvariable")) == str(variable))
     assert widget.master is app.experimental_form
     assert tuple(widget.cget("values")) == tuple(SEARCH_STRATEGIES.values())
+    assert not app.angle_notice.winfo_manager()
     app._apply_settings({"options": {"search_strategy": "adaptive"}})
     assert variable.get() == SEARCH_STRATEGIES["adaptive"]
+    assert app.angle_notice.winfo_manager() == "grid"
+    assert "不受角度网格限制" in gui.generation_summary(app.collect_config())
     assert app.collect_config()["options"]["search_strategy"] == "adaptive"
     snapshot = app._settings_snapshot()
     argv = cli_argv(snapshot)

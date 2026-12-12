@@ -164,13 +164,13 @@ def replay_argv(config, *, script=None, python=None):
                     python=python or sys.executable)
 
 
-def generation_provenance(poscar, source, *, effective_config=None, root=None):
+def generation_provenance(poscar, source, *, effective_config=None, root=None, surface_identity=None):
     """Create the reusable metadata block attached to a generation report."""
     poscar = Path(poscar).expanduser().resolve()
     source = dict(source or {})
-    inputs = {"poscar": file_identity(poscar)}
+    inputs = {"poscar": surface_identity or file_identity(poscar)}
     if source.get("resolved_as") == "local_file" and source.get("source"):
-        inputs["molecule_file"] = file_identity(source["source"])
+        inputs["molecule_file"] = source.get("source_file_identity") or file_identity(source["source"])
     root = Path(root or Path(__file__).resolve().parent.parent).expanduser().resolve()
     config = deepcopy(dict(effective_config or {}))
     script = root / "adsorption-C.py"

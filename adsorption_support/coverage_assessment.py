@@ -5,7 +5,7 @@ from collections import Counter, defaultdict
 from .contact_quality import LABELS, fields
 
 
-VERSION = "search-coverage-audit-6"
+VERSION = "search-coverage-audit-7"
 
 
 def direction_key(site):
@@ -63,6 +63,11 @@ class DirectionVisits:
         self.topologies = set()
         self.verified_topologies = set()
         self.orientations = set()
+        self.site_modes = Counter()
+        self.site_info = {direction_key(s)[0]: {
+            "side": s.get("side", "top"), "site_type": s.get("site_type"), "site_index": s.get("site_index"),
+            "coordinate": [float(x) for x in s["coordinate"]] if s.get("coordinate") is not None else None,
+        } for s in sites}
         self.draws = 0
 
     @staticmethod
@@ -79,6 +84,7 @@ class DirectionVisits:
         self.record("sampled", site, mode=mode, scale=scale)
         key = direction_key(site)
         branch = (key, self._mode_key(mode), conformer_id, scale)
+        self.site_modes[key, self._mode_key(mode)] += 1
         self.branches[branch] += 1
         topology = contact_topology(pose["contacts"])
         if topology:
@@ -213,6 +219,13 @@ class DirectionVisits:
         sampled = {key for key in self.planned if self.events[key]["sampled"]}
         planned_sites, sampled_sites = {k[0] for k in self.planned}, {k[0] for k in sampled}
         return {"planned_site_count": len(planned_sites), "sampled_site_count": len(sampled_sites),
+            "site_mode_visits": [{"site_id": site[0], **self.site_info.get(site[0], {}),
+                                  "reference_direction_index": site[1], "kind": mode[0],
+                                  "anchor_indices": [int(i)+1 for i in mode[1]], "interaction_type": mode[2],
+                                  "pattern": mode[3] if len(mode) > 3 else None,
+                                  "face": mode[4] if len(mode) > 4 else None, "count": count}
+                                 for (site, mode), count in self.site_modes.items()],
+            "single_draw_site_ids": sorted(key for key, count in self.site_draws.items() if count == 1),
             "local_depth": {"sampled_direction_mode_conformer_scale_count": len(self.branches),
                 "revisited_branch_count": sum(n > 1 for n in self.branches.values()),
                 "target_partner_topology_count": len(self.topologies),
@@ -240,6 +253,23 @@ class DirectionVisits:
                                        "count": n} for k,n in sorted(self.modes.items(), key=str)],
             "sampled_distance_scales": [{"scale": k, "count": v} for k,v in sorted(self.scales.items(), key=str)],
             "interpretation": "physical_reference_site_directions;not_contact_partner_coverage_or_DFT_basins"}
+
+
+def _hypotheses(streams, coverage):
+    """Count streams by the requested pattern, including streams with zero draws."""
+    result = {}
+    for stream, row in zip(streams, coverage, strict=True):
+        mode = stream.get("mode", {})
+        key = DirectionVisits._mode_key({"kind":"unrecorded", "anchors":(), **mode})
+        item = result.setdefault(key, {
+            "kind": key[0], "anchor_indices": [int(i)+1 for i in key[1]], "interaction_type": key[2],
+            "pattern": key[3] if len(key) > 3 else None, "face": key[4] if len(key) > 4 else None,
+            "sampled_branches": 0, "confirmed_empty": 0, "unvisited": 0, "raw_sampled": 0, "written": 0})
+        bucket = "sampled_branches" if row["sampled"] else "confirmed_empty" if row["generator_exhausted"] else "unvisited"
+        item[bucket] += 1
+        item["raw_sampled"] += row["sampled"]
+        item["written"] += row.get("accepted_variants", 0)
+    return sorted(result.values(), key=lambda item: (item["raw_sampled"] > 0, item["written"] > 0))
 
 
 def assess_search(sites, streams, coverage, stats, conformers, chemistry, *, chemical_limit=None, chemical_draws=0,
@@ -289,6 +319,7 @@ def assess_search(sites, streams, coverage, stats, conformers, chemistry, *, che
             "exploration_limit": chemical_limit, "exploration_draws": chemical_draws,
             "decisions": chemistry["excluded_modes"]},
         "unvisited_branches": missing,
+        "hypotheses": _hypotheses(streams, coverage),
         "branch_outcomes": [{"key": row["key"], "raw_sampled": row["sampled"],
             "accepted_variants": row.get("accepted_variants", 0), "rejection_counts": row.get("rejection_counts", {}),
             "generator_exhausted": row["generator_exhausted"]} for row in coverage],
@@ -303,9 +334,12 @@ def assess_search(sites, streams, coverage, stats, conformers, chemistry, *, che
 def coverage_text(assessment):
     plan = assessment["plan"]
     internal = assessment["internal_conformers"]
+    hypotheses = assessment.get("hypotheses", [])
+    gaps = sum(not item["raw_sampled"] for item in hypotheses)
+    warning = f" 有 {gaps}/{len(hypotheses)} 个结合假设未产生起点。" if gaps else ""
     return (f"搜索覆盖：已执行计划分支 {plan['executed_branches']}/{plan['branches']}；"
             f"原始起点 {plan['raw_sampled']}/{plan['raw_budget']}；内部构象请求 {internal['requested']}、保留 {internal['retained']}。"
-            " 未访问分支及化学排除原因已记录；这些统计不是势能面覆盖率。")
+            f"{warning} 未访问分支及化学排除原因见覆盖详情。覆盖统计仅描述本次搜索。")
 
 
 def coverage_details(assessment):
@@ -320,15 +354,60 @@ def coverage_details(assessment):
         f"有原始起点的分支：{plan['sampled_branches']}；确认空流：{plan['confirmed_empty_branches']}",
         f"已采样位点：{geometry['sampled_site_count']}/{geometry['planned_site_count']}",
         f"几何保留变体：{geometry['accepted_variants']}；严格重复：{geometry['strict_duplicates']}", "",
-        "各维度（计划 / 实际采样）："]
+        "各维度（实际采样 / 计划）"]
     physical = assessment.get("physical_visits")
     if physical:
         lines[2:2] = [f"物理位点实际访问：{physical['sampled_site_count']}/{physical['planned_site_count']}；"
                       f"真实方向实际访问：{physical['sampled_direction_count']}/{physical['planned_direction_count']}",
                       f"严格等价省略种子：{physical['strict_reduced_seed_count']}（不计入实际方向访问）"]
-    for key, title in (("mechanisms", "结合方式"), ("conformers", "内部构象")):
+        once = physical.get("single_draw_site_ids", [])
+        if once:
+            lines.insert(3, f"仅有 1 个起点的位点 {len(once)} 个。位点已访问不代表取向充分。")
+    for key, title in (("mechanisms", "结合方式粗类"), ("conformers", "内部构象")):
         dimension = geometry["dimensions"][key]
-        lines.append(f"  {title}：{len(dimension['planned'])} / {len(dimension['sampled'])}；未采样 {len(dimension['not_sampled'])}")
+        lines.append(f"  {title} {len(dimension['sampled'])} / {len(dimension['planned'])}，未采样 {len(dimension['not_sampled'])}")
+    items = assessment.get("hypotheses", [])
+    if items:
+        names = {"cross_center": "跨中心双齿", "chelate_same_center": "同中心双齿",
+                 "free": "自由取向", "single": "单齿", "pi": "π 接触", "ring": "环面", "triple": "三齿"}
+        lines.extend([f"  细分结合假设 {sum(bool(i['raw_sampled']) for i in items)} / {len(items)}",
+                      "", "按锚点与结合假设展开（未产生起点的优先列出）"])
+        for item in items:
+            kind = item["pattern"] or item["kind"]
+            anchors = ",".join(map(str, item["anchor_indices"])) or "不限"
+            qualifier = " ".join(str(v) for v in (item["interaction_type"], item["face"]) if v not in (None, "chemical"))
+            lines.append(f"  {names.get(kind, kind)}{(' ' + qualifier) if qualifier else ''} · 锚点 {anchors} · {item['raw_sampled']} 个起点"
+                         f" · 分支有起点 {item['sampled_branches']} / 判空 {item['confirmed_empty']} / 未访问 {item['unvisited']}"
+                         f" · 写出 {item['written']} 份")
+        lines.append("判空表示本次约束下该分支已耗尽。未访问的分支还不能判断，可缩小位点与结合范围后补查。")
+    if physical and physical.get("single_draw_site_ids"):
+        ids = set(physical["single_draw_site_ids"])
+        visits = [r for r in physical["site_mode_visits"] if r["site_id"] in ids]
+        kinds = {"ontop": "顶位", "bridge": "桥位", "hollow": "空穴位", "off_symmetry": "偏心"}
+        lines.extend(["", "仅尝试一次的位点及其唯一提案（分子原子从 1 起）",
+                      "编号限本次位点库。跨任务请核对晶胞、位置和端点镜像。"])
+        for visit in sorted(visits, key=lambda v: (v.get("side") or "", v.get("site_type") or "", v.get("site_index") or 0)):
+            site = visit.get("site_type")
+            title = f"{kinds.get(site, site)} {visit['site_index']}" if site else visit["site_id"]
+            mode = label(visit["pattern"] or visit["kind"])
+            anchors = ",".join(map(str, visit["anchor_indices"])) or "不限"
+            point = ", ".join(f"{v:.3f}" for v in visit.get("coordinate") or ())
+            location = f" · ({point}) Å" if point else ""
+            lines.append(f"  {label(visit.get('side'))} {title} · {mode} · 锚点 {anchors} · {visit['site_id']}{location}")
+        lines.append("可回到位点页单独选中目标，再限制锚点和结合方式。若要指定倾角，请使用分层采样。")
+    scope = assessment.get("site_constraints")
+    if scope:
+        counts = scope["filtered_before_sampling"]
+        lines.extend(["", "位点约束预筛（均未计入原始起点）",
+                      f"池外双齿指派 {counts['pair_assignments_outside_pool']} 次，"
+                      f"池外三齿指派 {counts['triple_assignments_outside_pool']} 次，"
+                      f"位点或组合不符 {counts['poses_outside_selected_sites']} 个姿态"])
+        if scope.get("members"):
+            from .site_constraints import image_summary
+            policy = "相对 A 最近像" if scope["policy"] == "nearest" else "位点库原像"
+            lines.extend([f"目标伙伴与镜像 (a,b) · {policy}", image_summary(scope)])
+        if scope.get("guidance"):
+            lines.append(scope["guidance"])
     reasons = Counter(row["reason"] for row in assessment["unvisited_branches"])
     titles = {"chemical_exploration_budget": "软化学探索份额用尽", "cancelled": "任务已停止",
               "fit_budget_exhausted": "内部拟合预算用尽", "raw_budget_or_unvisited_branch": "原始预算有限或分支未被访问"}

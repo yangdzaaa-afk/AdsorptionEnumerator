@@ -24,6 +24,9 @@ LABELS = {
     "outside_geometry_preselection": "几何预选池之外，预测未知",
     "geometry_only": "纯几何，未调用模型",
     "geometry_only_coverage": "按实际几何类别覆盖选样",
+    "manual_choice": "研究者锁定的构型",
+    "periodic_image_close_contact": "分子周期副本短接触，建议核对覆盖度或扩胞",
+    "molecular_graph_unverified": "未能从坐标核实分子连接，请检查断连、键长和电荷",
     "independent_geometry_exploration": "独立几何探索，不受初态能量窗口限制",
     "all_valid_training_geometries": "全部有效训练构型，未经能量筛除",
     "training_proposal": "非平衡扰动来源", "internal_deformation": "分子内部形变",
@@ -131,6 +134,50 @@ def flags_text(value):
     if isinstance(value, dict):
         value = [key for key, enabled in value.items() if enabled]
     return "、".join(label(item) for item in (value or [])) or "无"
+
+
+def geometry_evidence_lines(row):
+    """Present measured coordinates separately from the requested sampling grid."""
+    def field(key):
+        value = row.get(key)
+        if not isinstance(value, str) or not value:
+            return value
+        try:
+            return json.loads(value)
+        except ValueError:
+            return None
+
+    lines = []
+    angle = row.get("axis_tilt_degrees")
+    if angle not in (None, ""):
+        elements = field("axis_elements") or ("", "")
+        lines.append(f"实测 {elements[0]}1→{elements[1]}2 与朝外采样方向夹角 {float(angle):.2f}°")
+    if row.get("tilt") not in (None, ""):
+        lines.append(f"提案倾角 {float(row['tilt']):.2f}°（采样参数）")
+    image = field("closest_self_image")
+    if isinstance(image, dict) and image.get("distance") is not None and "image" in image and (
+            image.get("poscar_pair") or image.get("atom_pair")):
+        prefix = "POSCAR" if image.get("poscar_pair") else "分子"
+        i, j = image.get("poscar_pair") or image["atom_pair"]
+        lines.append(f"最近自像 {prefix} #{i}···#{j} {image['image']}，{float(image['distance']):.4f} Å")
+    for warning in ("periodic_image_close_contact", "molecular_graph_unverified"):
+        if warning in (field("flags") or []):
+            lines.append(label(warning))
+    other = field("alternate_target_ids")
+    if other and row.get("structure_state") != "pre_relaxed":
+        ids = ", ".join(map(str, other[:8]))
+        lines.append(f"同一几何另有 {len(other)} 种目标记录。原任务台账编号 {ids}")
+    if row.get("nearest_unexpected_pair") and row.get("structure_state") != "pre_relaxed":
+        pair = field("nearest_unexpected_pair")
+        if isinstance(pair, dict) and all(pair.get(k) is not None for k in ("molecule_element", "surface_element", "distance")):
+            lines.append(f"额外近邻 {pair['molecule_element']}···{pair['surface_element']} {float(pair['distance']):.3f} Å")
+    if row.get("reference_site_id") and row.get("structure_state") != "pre_relaxed":
+        coords = field("reference_position")
+        point = ""
+        if isinstance(coords, (list, tuple)) and len(coords) == 3:
+            point = "\n(" + ", ".join(f"{x:.3f}" for x in coords) + ") Å"
+        lines.append(f"参考起点 {row['reference_site_id']}{point}")
+    return lines
 
 
 def endpoint_evidence_lines(row):

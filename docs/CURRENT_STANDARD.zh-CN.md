@@ -1,8 +1,10 @@
 # 当前计算规范
 
-本版改变有限预算下的采样顺序、额外模型初选和无指定目标的预优化终点排序。参数上限、几何判据和模型适用域保持原值。实测和局限见[有限预算下的吸附搜索与验证](SCIENTIFIC_CORE_20261212.zh-CN.md)。多齿逐边契约、拟合终点核验与方向区域预算见[前期复审](EDGE_DIRECTION_REVIEW.zh-CN.md)。
+本版强化基底和分子身份核验，统一显式选点范围，增加跨胞伙伴选择、自像复核和细分覆盖记录。纯几何搜索选样会区分短接触风险，同等覆盖增益下优先考虑保持目标且接近基准距离倍率的初态。训练几何选样不套用这一偏好。具体变更、复验和遗漏见[三份初态的选择与复验](RESEARCH_REVIEW_FIXES.zh-CN.md)。
 
-科学默认版本：`unified-science-4.1`。项目只维护当前格式与正式计算引擎，不迁移旧任务、旧配置或旧导出。
+沿用上一版的全局位点访问顺序、额外模型初选和无指定目标的预优化终点排序。实测和局限见[有限预算下的吸附搜索与验证](SCIENTIFIC_CORE_20261212.zh-CN.md)。多齿逐边契约、拟合终点核验与方向区域预算见[前期复审](EDGE_DIRECTION_REVIEW.zh-CN.md)。
+
+科学参数版本为 `unified-science-4.2`。项目只维护当前格式与正式计算引擎，不迁移旧任务、旧配置或旧导出。
 
 预算先分配、惰性位点方向覆盖及现存 DFT 结果资格核查见[预算与 DFT 证据增量](BUDGET_COVERAGE_DFT_READINESS.zh-CN.md)。
 
@@ -20,11 +22,13 @@ Windows、macOS、Linux 桌面、参数 CLI 和 TUI 的科学默认值来自 `Sa
 
 删除固定高度网格生成引擎、`legacy` 距离/构象策略、`height`、`heights`、`site_symmetry`、`penetration_tolerance` 和 `reference_geometry` 配置字段。参考处理只由 `conformer_policy` 决定：`auto_ensemble`、`reference_only`、`reference_ensemble`、`resample`。CLI 使用 `--conformer-policy`。不接受 `--height`、`--heights`、`--site-symmetry` 或 `--resample-reference`。
 
-角度采样由正式引擎的 azimuth/tilt/roll 网格覆盖；自由取向、接触距离层、跨周期多中心、扭转拟合、内部构象和自适应搜索继续保留。高度由实际端点距离或弱接触净空求解。模型计算方式为 `single_point`、`screen_relax` 和 `direct_relax`，后者表示几何选样后直接预优化，不解释旧模式名称。
+稳定分层采样在适用通道使用 azimuth、tilt、roll 网格。自适应普通单齿和自由姿态使用参考方向和 Sobol 取向，手填网格不能固定这些通道的倾角。二原子轴角按第一个原子指向第二个原子，在最终初态上相对本次朝外采样方向测量。高度由实际端点距离或弱接触净空求解。模型计算方式为 `single_point`、`screen_relax` 和 `direct_relax`，后者表示几何选样后直接预优化，不解释旧模式名称。
 
 ## 基底与预算
 
 导入位点库和直接生成采用相同严格基底容差 0.00001 Å；构型近似比较的基底容差独立为 0.06 Å，不随分子 `similarity_tol` 或是否导入位点库变化。完整位点与周期端点一直保留，不把单个位点等价当作多齿组合等价。
+
+给出位点 ID 时默认采用限定结合中心池 `pool`。`reference` 只限制参考起点，`combination` 要求指定组合。默认 `catalog` 使用位点库原像。限定池和指定组合选 2–3 个点时可选 `nearest`，把整组端点相对首个稳定 ID 的位点作共同平移，保留原有相对镜像。
 
 位点等价分析保留所有容差层的成员、映射和直接代表证据。近似代表采用最小的相邻稳定分区与操作数层级；未发现可信稳定层时保守回到严格分组。位点库保存已核验基底操作，复用时重新检查晶格、原子元素/属性、约束、整数镜像、映射残差及位点代表对应，无须重复提议对称操作。
 

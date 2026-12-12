@@ -47,6 +47,10 @@ def test_compact_summary_shows_the_budget_when_postprocessing_is_off():
                            "max_candidates": "64"}, "当前配置", compact=True)
     assert "总起点预算 64" in text
     assert "SOAP 关 · ML 关" in text
+    assert "允许锚点 重原子" in text and "必需锚点 无" in text and "拟合评价 未设上限" in text
+    bounded = effective_text(dict(fit_evaluation_budget=0, anchors="1,4", required_anchor_indices="4"),
+                             "当前配置", compact=True)
+    assert "允许锚点 1,4" in bounded and "必需锚点 4" in bounded and "拟合评价 0" in bounded
 
 
 def test_advanced_parameters_round_trip_and_validate():

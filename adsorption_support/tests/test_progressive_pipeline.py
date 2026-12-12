@@ -59,7 +59,7 @@ def test_budget_smaller_than_strata_is_partial_coverage_not_an_exception(program
                               make_plot=False, site_types=["ontop"], options=settings, log=lambda _: None)
     metadata, records = read_result(result)
     search = metadata["adaptive_search"]
-    assert metadata["scientific_defaults_version"] == "unified-science-4.1"
+    assert metadata["scientific_defaults_version"] == "unified-science-4.2"
     assert result["stats"]["sampled"] == search["sampled"] == 1
     assert search["stream_count"] > 1 and search["unvisited_streams"] == search["stream_count"] - 1
     assert not search["coverage_complete"] and not search["search_converged"]

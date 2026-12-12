@@ -56,6 +56,17 @@ def test_approximate_groups_require_key_contact_consistency():
     assert matcher.match_or_add(mol.cart_coords + [.01, 0, 0], [second]) is None
 
 
+def test_coordinate_duplicate_retains_different_partner_evidence():
+    mol = Molecule(["O"], [[1, 1, 9]])
+    matcher = ContactEquivalence(slab(), mol)
+    edge = {"molecule_index":0, "surface_index":0, "image":[0, 0, 0]}
+    assert matcher.match_or_add(mol.cart_coords, [edge], file="a") is None
+    assert matcher.match_or_add(mol.cart_coords, [edge])["target_partners_match"]
+    match = matcher.match_or_add(mol.cart_coords, [dict(edge, image=[1, 0, 0])])
+    assert match["file"] == "a" and not match["target_partners_match"]
+    assert len(matcher.entries) == 1
+
+
 def test_contact_graph_preserves_relative_images_in_rectangular_cell():
     surface = Structure(Lattice(np.diag([4., 7., 20.])), ["Ni", "Ag"],
                         [[0, 0, 5], [1.2, 2.1, 4.8]], coords_are_cartesian=True)

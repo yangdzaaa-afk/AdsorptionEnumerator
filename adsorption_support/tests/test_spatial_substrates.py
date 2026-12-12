@@ -49,7 +49,7 @@ def test_particle_catalog_and_generation_share_exact_sites_and_nonperiodic_bound
     options = {"geometry_mode": "particle", "off_symmetry": 0, "conformers": 1,
         "conformer_policy": "reference_only", "max_denticity": 1, "max_candidates": 20,
         "budget_per_stratum": 1, "site_catalog": analyzed["path"], "free_orientations": 0}
-    result = program.generate(path, "CO", tmp_path/"output", offline=True, make_plot=False, options=options)
+    result = program.generate(path, "smiles:CO", tmp_path/"output", offline=True, make_plot=False, options=options)
     metadata = json.loads(Path(result["metadata"]).read_text(encoding="utf-8"))
     assert metadata["boundary_conditions"]["geometry_search_pbc"] == [False]*3
     assert metadata["site_backends"]["catalog_reused"]

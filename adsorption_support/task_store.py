@@ -161,7 +161,9 @@ def reuse_settings(settings, *, change, value=None):
             result.pop(key, None)
     elif change == "surface":
         result["poscar"] = value or ""
-        for key, default in (("surface_region_indices", []), ("surface_region_rule", "any"), ("site_catalog", None), ("selected_site_ids", ()), ("site_combinations", ())):
+        for key, default in (("surface_region_indices", []), ("surface_region_rule", "any"), ("site_catalog", None),
+                             ("selected_site_ids", ()), ("site_combinations", ()), ("site_selection_mode", "pool"),
+                             ("site_image_policy", "catalog")):
             options[key] = default
             if options is not result and key in result:
                 result[key] = default
@@ -227,6 +229,8 @@ def cli_argv(settings, *, script=None, python=None):
     selected_ids = values.get("selected_site_ids")
     if values.get("site_selection_mode"):
         argv.extend(("--site-selection-mode", values["site_selection_mode"]))
+    if values.get("site_image_policy"):
+        argv.extend(("--site-image-policy", values["site_image_policy"]))
     combinations = values.get("site_combinations")
     if combinations:
         argv.extend(("--site-combinations", combinations if isinstance(combinations, str) else json.dumps(combinations)))

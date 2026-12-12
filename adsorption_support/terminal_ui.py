@@ -93,7 +93,7 @@ class RunLog:
             if self.last_model_progress is None or now - self.last_model_progress >= 2:
                 self.display.update(str(text))
                 self.last_model_progress = now
-        elif str(text).startswith(("ML 单点进度 ", "分数核对 ", "相似分组 ")):
+        elif str(text).startswith(("ML 单点进度 ", "几何核对 ", "分数核对 ", "相似分组 ")):
             now = time.monotonic()
             if self.last_model_progress is None or now - self.last_model_progress >= 2:
                 self.display.update(str(text))
@@ -167,8 +167,17 @@ class TerminalApp:
         self.cache = Path(self._temporary.name) / "molecule_cache.json"
         self.slab = self.molecule = None
         self.source = None
+        self.confirmed_molecule_files = {}
         self._directory_inputs = []
         self._directory_draft = False
+
+    def _explicit_species(self, raw):
+        code = raw.strip().upper()
+        if code not in {"CO", "NO"}:
+            return raw
+        choices = "1 一氧化碳；2 SMILES 甲醇" if code == "CO" else "1 一氧化氮；2 SMILES 羟胺"
+        answer = self.choice(f"{code} 含义：{choices}", ("1", "2"), "1")
+        return ("name:" if answer == "1" else "smiles:") + code
 
     def ask(self, label, default=""):
         value = self.read(f"{label}" + (f" [{default}]" if default != "" else "") + ": ").strip()
@@ -313,9 +322,7 @@ class TerminalApp:
 
     def molecule_step(self, raw=None, *, edit=True):
         raw = self.ask("2/5 分子（名称/CAS/SMILES/本地文件）", self.config.get("adsorbate", "")) if raw is None else raw
-        if raw == "CO":
-            answer = self.choice("CO 含义：1 一氧化碳；2 SMILES 甲醇", ("1", "2"), "1")
-            raw = "name:CO" if answer == "1" else "smiles:CO"
+        raw = self._explicit_species(raw)
         path = Path(raw.strip("\"'")).expanduser()
         try:
             is_cif = path.is_file() and path.suffix.casefold() == ".cif"
@@ -340,7 +347,10 @@ class TerminalApp:
         if raw != self.config.get("adsorbate"):
             self.config = reuse_settings(self.config, change="molecule", value=raw)
         molecule, source = self.resolve(raw, self.cache, seed=self.config["seed"])
+        self.confirmed_molecule_files[raw] = source.get("source_file_identity")
         options = self.config["options"]
+        if source["identity"].get("sdf_anchors") and options.get("anchors") == "heavy":
+            options["anchors"] = ",".join(map(str, source["identity"]["sdf_anchors"]))
         if edit:
             self.write(identity_text(molecule, source, self.formula(molecule)))
             self.write(f"电荷来源 {source['identity']['charge_source']}；"
@@ -649,6 +659,8 @@ class TerminalApp:
                 run_log.handle.write(text + "\n")
                 previous.update(stage=stage, time=now)
         def generate_callback(**kwargs):
+            if confirmed := self.confirmed_molecule_files.get(kwargs.get("adsorbate")):
+                kwargs["confirmed_molecule_file"] = confirmed
             return self.generate(**kwargs, log=run_log.write, progress=progress,
                                  resolver_callback=self.resolve)
         self.write("开始处理；Ctrl+C 停止并保留已有结果。")
@@ -750,12 +762,12 @@ class TerminalApp:
                 value = self.ask("中间体（输入 - 结束）")
                 if not value or value == "-":
                     break
-                if value == "CO":
-                    value = "name:CO" if self.choice("1 一氧化碳；2 SMILES 甲醇", ("1", "2"), "1") == "1" else "smiles:CO"
+                value = self._explicit_species(value)
                 try:
                     molecule, source = self.resolve(value, self.cache, seed=config["seed"])
                     self.write(identity_text(molecule, source, self.formula(molecule)))
                     if self.choice("加入队列", ("y", "n"), "y") == "y":
+                        self.confirmed_molecule_files[value] = source.get("source_file_identity")
                         inputs.append(value)
                 except (ValueError, OSError) as error:
                     self.write(f"未加入：{error}；可修正后重新输入。")

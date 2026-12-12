@@ -43,6 +43,7 @@ def analyze_request(values, directory, preview_directory, backends, cancel):
 class SitePanel:
     page_size = 200
     selection_modes = {"pool": "限定结合中心池", "reference": "仅限定参考起点", "combination": "指定所选多齿组合"}
+    image_policies = {"catalog": "位点库原像", "nearest": "相对 A 最近像"}
     sampling_policies = {"all": "稳定全池轮转", "representative_first_v1": "代表优先＋补采（实验）"}
 
     def __init__(self, app):
@@ -71,6 +72,8 @@ class SitePanel:
         self.manual_normal = tk.StringVar(self.window, value="自动")
         self.box_mode = tk.BooleanVar(self.window, value=False)
         self.selection_mode = tk.StringVar(self.window, value="限定结合中心池")
+        self.image_policy = tk.StringVar(self.window, value=self.image_policies["catalog"])
+        self.image_text = tk.StringVar(self.window)
         self.sampling_policy = tk.StringVar(self.window, value="稳定全池轮转")
         self.filter = tk.StringVar(self.window, value="全部")
         self.status = tk.StringVar(self.window, value="先分析基底，再查看位点与接近方向；可保存供不同分子复用。")
@@ -100,6 +103,13 @@ class SitePanel:
             on_site=self.toggle_site, on_sites=self.add_sites, on_error=app._preview_error)
         self.preview.pack(fill="both", expand=True)
         self.preview.clear("导入基底后自动分析并在此显示位点。")
+        self.display_limits = ttk.Frame(center)
+        self.limit_text = tk.StringVar(self.window)
+        self.clear_display_button = ttk.Button(self.display_limits, text="清除显示限制",
+                                                command=self.clear_display_limits)
+        self.clear_display_button.pack(side="right", padx=(4, 0))
+        _wrap(ttk.Label(self.display_limits, textvariable=self.limit_text, wraplength=210),
+              minimum=75).pack(side="left", fill="x", expand=True)
         _wrap(ttk.Label(center, textvariable=app.input_status, wraplength=300), minimum=100).pack(fill="x")
         build_surface_input(app, left)
         libraries = ttk.Frame(left)
@@ -151,6 +161,12 @@ class SitePanel:
         ttk.Label(summary, textvariable=self.selection_text, font=("TkDefaultFont", 11, "bold")).pack(anchor="w")
         ttk.Combobox(summary, textvariable=self.selection_mode, state="readonly", width=20,
             values=tuple(self.selection_modes.values())).pack(fill="x", pady=3)
+        self.image_box = ttk.Frame(summary)
+        ttk.Label(self.image_box, text="伙伴镜像 (a,b) 与位点中心间距").pack(anchor="w")
+        ttk.Combobox(self.image_box, textvariable=self.image_policy, state="readonly", width=18,
+                     values=tuple(self.image_policies.values())).pack(fill="x", pady=2)
+        _wrap(ttk.Label(self.image_box, textvariable=self.image_text, wraplength=205,
+                        justify="left"), minimum=100).pack(fill="x")
         self.full_button = ttk.Button(summary, text="改用完整位点池", command=lambda: self.apply(full_pool=True), state="disabled")
         self.full_button.pack(fill="x", pady=(3, 6))
         _wrap(ttk.Label(summary, textvariable=self.status, wraplength=222), minimum=120).pack(fill="x")
@@ -203,6 +219,7 @@ class SitePanel:
         _wrap(ttk.Label(engines, textvariable=self.library, wraplength=200), minimum=120).pack(fill="x", pady=3)
         self.poll_id = None
         self.selection_mode.trace_add("write", self.scope_edited)
+        self.image_policy.trace_add("write", self.scope_edited)
         self.sampling_policy.trace_add("write", self.scope_edited)
         self._pick_tools = (self.box_mode, self.manual_mode, app.region_options_open)
         for tool in self._pick_tools:
@@ -230,6 +247,7 @@ class SitePanel:
                  "site_manual_draft": self._manual_draft(),
                  "site_view_catalog": self.result["path"] if self.result else None,
                  "site_scope_pending": self.scope_pending, "site_draft_mode": self.selection_mode.get(),
+                 "site_draft_image_policy": self.image_policy.get(),
                  "site_draft_sampling": self.sampling_policy.get(), "site_draft_ids": sorted(self.selected_ids),
                  "site_source": self.app.values["poscar"].get()}
         resume = self._desktop_resume or pending
@@ -259,6 +277,8 @@ class SitePanel:
             self.selected_ids.update(site_id for site_id in ids if isinstance(site_id, str))
         if saved.get("site_draft_mode") in self.selection_modes.values():
             self.selection_mode.set(saved["site_draft_mode"])
+        if saved.get("site_draft_image_policy") in self.image_policies.values():
+            self.image_policy.set(saved["site_draft_image_policy"])
         if saved.get("site_draft_sampling") in self.sampling_policies.values():
             self.sampling_policy.set(saved["site_draft_sampling"])
         self.scope_pending = saved.get("site_scope_pending") is True
@@ -325,8 +345,31 @@ class SitePanel:
         elif self.filter.get() != "全部":
             matching = self.filtered_ids()
             visible = sorted(matching if visible is None else matching.intersection(visible))
+        limits = []
+        if self.filter.get() != "全部":
+            limits.append(self.filter.get())
+        if mode != "完整位点":
+            limits.append(mode if mode != "当前等价组" or highlighted else "尚未指定等价组")
+        if limits and self.rows:
+            matched = len(self.rows) if visible is None else len(visible)
+            hidden = 0 if visible is None else len(self.selected_ids.difference(visible))
+            reason = " ∩ ".join(limits)
+            if not matched:
+                reason += " 无匹配"
+            selection = f" · 隐藏的 {hidden} 个勾选仍有效" if hidden else ""
+            self.limit_text.set(f"三维筛选 {matched}/{len(self.rows)} · {reason}{selection}")
+            self.display_limits.pack(before=self.preview, fill="x", pady=(0, 4))
+        else:
+            self.display_limits.pack_forget()
         self.preview.select_site(self.active_site, selected_ids=sorted(self.selected_ids),
                                  visible_ids=visible, highlighted_ids=highlighted)
+
+    def clear_display_limits(self):
+        self.filter.set("全部")
+        self.view_mode.set("完整位点")
+        active_index = next((i for i, s in enumerate(self.rows) if s["site_id"] == self.active_site), 0)
+        self.show_page(active_index // self.page_size)
+        self.sync_sites()
 
     def select_current_group(self):
         active = next((s for s in self.rows if s["site_id"] == self.active_site), None)
@@ -339,7 +382,9 @@ class SitePanel:
             self.cancel.set()
         self.result = self.active_site = None
         self.rows = []
+        self.display_limits.pack_forget()
         self.selected_ids.clear()
+        self.image_policy.set(self.image_policies["catalog"])
         self.scope_pending = False
         self.manual_atoms.clear()
         self._show_manual_endpoints()
@@ -352,11 +397,37 @@ class SitePanel:
         self.show_page(0)
         self.refresh_actions()
         if clear_applied:
-            for field, value in (("site_catalog", ""), ("selected_site_ids", ""), ("site_combinations", "[]")):
+            for field, value in (("site_catalog", ""), ("selected_site_ids", ""), ("site_combinations", "[]"),
+                                 ("site_selection_mode", "pool"), ("site_image_policy", "catalog")):
                 self.app.values[field].set(value)
+
+    def _image_choice(self):
+        if self.selection_mode.get() == self.selection_modes["reference"]:
+            return "catalog"
+        return next(key for key, label in self.image_policies.items() if label == self.image_policy.get())
+
+    def _show_images(self):
+        policy = self._image_choice()
+        if (not self.result or self.selection_mode.get() == self.selection_modes["reference"]
+                or (policy == "catalog" and not 2 <= len(self.selected_ids) <= 3)):
+            self.image_box.pack_forget()
+            return
+        lattice = self.result["catalog"]["structure"]["lattice"]
+        if not any(lattice["pbc"][:2]):
+            self.image_box.pack_forget()
+            return
+        from .site_constraints import image_summary, relative_site_images
+        self.image_box.pack(before=self.full_button, fill="x", pady=3)
+        chosen = [s for s in self.rows if s["site_id"] in self.selected_ids]
+        if not 2 <= len(chosen) <= 3:
+            self.image_text.set("最近像需选 2–3 个位点，其他范围请改用位点库原像。")
+            return
+        images = relative_site_images(chosen, lattice["matrix"], lattice["pbc"], policy)
+        self.image_text.set(image_summary(images))
 
     def refresh_actions(self):
         available = self.result is not None and not self.busy
+        self._show_images()
         self.selection_text.set(f"已选 {len(self.selected_ids)} / {len(self.rows)} 个位点")
         self.full_button.configure(state="normal" if available and self.selected_ids else "disabled")
         if not self.app.values["poscar"].get().strip():
@@ -378,15 +449,19 @@ class SitePanel:
     def scope_edited(self, *_args):
         if self.result is not None:
             self.scope_pending = True
+            self._show_images()
 
     def restore_scope(self, values):
         self.selected_ids.clear()
         mode = "pool"
+        policy = "catalog"
         if self.result and values["site_catalog"] == self.result["path"]:
             ids = set(re.split(r"[,，\s]+", values["selected_site_ids"]))
             self.selected_ids.update(site["site_id"] for site in self.rows if site["site_id"] in ids)
             mode = values["site_selection_mode"]
+            policy = values["site_image_policy"]
         self.selection_mode.set(self.selection_modes.get(mode, self.selection_modes["pool"]))
+        self.image_policy.set(self.image_policies.get(policy, self.image_policies["catalog"]))
         self.sampling_policy.set(self.sampling_policies.get(values["site_sampling_policy"], self.sampling_policies["all"]))
         self.scope_pending = False
         self.undo_stack.clear()
@@ -621,7 +696,7 @@ class SitePanel:
         self._show_site_details(
             f"{site_label(site)}\n实际坐标 / Å\n{point}\n来源 {'、'.join(site['sources'])}\n"
             f"局部方向 {len(site['normals'])} 个\n端点\n{endpoints}",
-            f"{quality_label(site)}\n\n{site['environment']}",
+            f"{quality_label(site)}\n\n{site['environment']}\n位点 ID  {site['site_id']}\n编号仅用于本次位点库。",
         )
 
     def _show_site_details(self, text, evidence=""):
@@ -751,8 +826,12 @@ class SitePanel:
         sampling = next(key for key, label in self.sampling_policies.items() if label == self.sampling_policy.get())
         # The complete pool includes long-range images used by multidentate placement.
         ids = [] if full_pool else sorted(self.selected_ids)
+        image_policy = "catalog" if full_pool else self._image_choice()
+        if image_policy == "nearest" and not 2 <= len(ids) <= 3:
+            raise ValueError("最近像需选 2–3 个位点，其他范围请改用位点库原像。")
         return {"site_catalog": self.result["path"], "site_sampling_policy": sampling,
                 "selected_site_ids": ",".join(ids), "site_selection_mode": mode,
+                "site_image_policy": image_policy,
                 "site_combinations": json.dumps([ids] if mode == "combination" else [])}
 
     def apply(self, *, full_pool=False, advance=True):
@@ -767,6 +846,7 @@ class SitePanel:
         if full_pool:
             self.change_selection(set())
             self.selection_mode.set(self.selection_modes["pool"])
+            self.image_policy.set(self.image_policies["catalog"])
         self.scope_pending = False
         for field, value in scope.items():
             self.app.values[field].set(value)

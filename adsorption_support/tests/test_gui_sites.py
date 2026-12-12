@@ -198,6 +198,42 @@ def test_clearing_selection_cannot_silently_apply_all_sites(ui_root, tmp_path):
         panel.close()
 
 
+def test_disjoint_display_filters_explain_hidden_scope_without_changing_it(ui_root, tmp_path):
+    source = Path(__file__).parents[1] / "examples/POSCAR_Cu111"
+    app = gui.create_app(ui_root, lambda **kwargs: None, dict(gui.DEFAULTS,
+        poscar=str(source), output=str(tmp_path / "output"), off_symmetry=2))
+    app.analyze_substrate_sites()
+    panel = app._site_panel
+    try:
+        wait(ui_root, lambda: not panel.busy)
+        ui_root.geometry("820x690+12+12")
+        ui_root.deiconify()
+        ui_root.update()
+        ids = [s["site_id"] for s in panel.rows if s["site_type"] == "bridge"][:3]
+        for site_id in ids:
+            panel.toggle_site(site_id)
+        panel.view_mode.set("当前等价组")
+        panel.filter.set("顶位")
+        panel.show_page(0)
+        panel.sync_sites()
+        ui_root.update()
+        assert "顶位 ∩ 当前等价组 无匹配" in panel.limit_text.get()
+        assert f"0/{len(panel.rows)}" in panel.limit_text.get() and "隐藏的 3 个勾选" in panel.limit_text.get()
+        assert not panel.preview.site_display["visible_ids"]
+        assert panel.clear_display_button.winfo_viewable() and app.next_substrate_button.winfo_viewable()
+        assert panel.preview.winfo_height() >= 150
+        assert panel.image_box.winfo_viewable()
+        panel.clear_display_button.invoke()
+        assert panel.preview.site_display["visible_ids"] is None
+        assert not panel.display_limits.winfo_manager()
+        assert panel.selected_ids == set(ids) and panel.active_site == ids[-1]
+        config = gui.small_trial_config(app.collect_config())
+        assert set(config["options"]["selected_site_ids"]) == set(ids)
+        assert config["options"]["off_symmetry"] == 2
+    finally:
+        panel.close()
+
+
 def test_invalid_combination_does_not_partly_apply_catalog(ui_root, tmp_path, monkeypatch):
     source = Path(__file__).parents[1] / "examples/POSCAR_Cu111"
     app = gui.create_app(ui_root, lambda **kwargs: None, dict(gui.DEFAULTS,
@@ -258,6 +294,10 @@ def test_saving_and_copying_uses_visible_site_draft_without_changing_it(ui_root,
         selected = sorted(site["site_id"] for site in panel.rows[:2])
         panel.add_sites(selected)
         panel.selection_mode.set("指定所选多齿组合")
+        assert panel.image_box.winfo_manager() == "pack"
+        assert "A–B" in panel.image_text.get() and "Cu#" in panel.image_text.get()
+        panel.image_policy.set("相对 A 最近像")
+        assert panel.desktop_draft()["site_draft_image_policy"] == "相对 A 最近像"
         app.notebook.select(app.results_tab)
         ui_root.update()
         assert app.result_settings_button.winfo_manager() == "grid"
@@ -276,18 +316,34 @@ def test_saving_and_copying_uses_visible_site_draft_without_changing_it(ui_root,
         saved = json.loads(settings_file.read_text(encoding="utf-8"))["settings"]
         assert saved["site_catalog"] == panel.result["path"]
         assert saved["site_selection_mode"] == "combination"
+        assert saved["site_image_policy"] == "nearest"
         assert json.loads(saved["site_combinations"]) == [selected]
         assert saved["selected_site_ids"].split(",") == selected
         app.copy_cli()
         assert "--site-selection-mode combination" in clipboard[0]
+        assert "--site-image-policy nearest" in clipboard[0]
         assert f"--site-ids {' '.join(selected)}" in clipboard[0]
         assert panel.scope_pending and not app.values["site_catalog"].get()
         assert app.notebook.select() == str(app.site_tab)
         monkeypatch.setattr(gui.filedialog, "askopenfilename", lambda **kw: str(settings_file))
         app.load_settings()
         assert app.collect_config()["options"]["site_combinations"] == [selected]
+        assert panel.image_policy.get() == "相对 A 最近像"
+        assert app.collect_config()["options"]["site_image_policy"] == "nearest"
+        assert panel.apply(full_pool=True, advance=False)
+        assert app.collect_config()["options"]["site_image_policy"] == "catalog"
     finally:
         panel.close()
+
+
+def test_zero_pose_reason_returns_to_image_selection(ui_root, tmp_path):
+    app = gui.create_app(ui_root, lambda **kwargs: None, dict(gui.DEFAULTS, output=str(tmp_path)))
+    app.result = {"coverage_assessment": {"site_constraints": {"guidance": "检查所选位点最近像"}}}
+    app._show_recovery_actions({"status": "no_valid_candidates"})
+    assert app.recovery_text.get() == "检查所选位点最近像"
+    app.notebook.select(app.enumeration_tab)
+    app.recovery_button.invoke()
+    assert app.notebook.select() == str(app.site_tab)
 
 
 def test_loading_settings_restores_scope_even_if_settings_match_applied_scope(ui_root, tmp_path, monkeypatch):

@@ -12,7 +12,7 @@ import sys
 from PySide6 import QtCore, QtWidgets
 
 from .result_catalog import VIEWS, screening_summary
-from .result_selection import export_selected, safe_candidate_path
+from .result_selection import export_selected, safe_candidate_path, selection_conflict, selection_counts
 from .result_labels import flags_text, label
 from .terminal_results import ResultBrowser, distance_text
 from .viewer import create_window
@@ -63,11 +63,7 @@ class CandidateTable(QtCore.QAbstractTableModel):
 
     def setData(self, index, value, role=QtCore.Qt.ItemDataRole.EditRole):
         if index.isValid() and index.column() == 0 and role == QtCore.Qt.ItemDataRole.CheckStateRole:
-            file = self.rows[index.row()]["file"]
-            if value == QtCore.Qt.CheckState.Checked.value:
-                self.browser.checked.add(file)
-            else:
-                self.browser.checked.discard(file)
+            self.browser.set_checked(self.rows[index.row()], value == QtCore.Qt.CheckState.Checked.value)
             self.dataChanged.emit(index, index, [role])
             return True
         return False
@@ -235,7 +231,8 @@ class ResultPicker(QtCore.QObject):
     def update_counts(self):
         visible = sum(row["file"] in self.browser.checked for row in self.model.rows)
         inherited = "；沿用终端筛选 " + str(self.browser.filters) if self.browser.filters else ""
-        self.counts.setText(f"当前 {len(self.model.rows)} 个；已勾选 {len(self.browser.checked)} 个，其中可见 {visible} 个" + inherited)
+        self.counts.setText(f"当前 {len(self.model.rows)} 个 · "
+                            + selection_counts(len(self.browser.checked), visible) + inherited)
         self.export_action.setEnabled(bool(self.browser.checked) and not self.exporting)
 
     def clear_filters(self):
@@ -398,11 +395,20 @@ class ResultPicker(QtCore.QObject):
         return True
 
     def export(self):
-        rows = [{**row, "user_note": self.browser.notes.get(row["file"], "")} for row in self.browser.rows
-                if row["file"] in self.browser.checked]
+        try:
+            rows = self.browser.export_rows()
+        except ValueError as error:
+            QtWidgets.QMessageBox.warning(self.window, "勾选记录需要复核", str(error))
+            return
         if not rows:
             return
-        destination = QtWidgets.QFileDialog.getExistingDirectory(self.window, "选择导出根目录", self.browser.output)
+        if conflict := selection_conflict(rows):
+            QtWidgets.QMessageBox.warning(self.window, "导出用途冲突", conflict)
+            return
+        use = "训练单点" if rows[0]["research_goal"] == "training_data" else "结构优化"
+        count = len({row["selection_refinement_id"] for row in rows})
+        destination = QtWidgets.QFileDialog.getExistingDirectory(
+            self.window, f"导出 {len(rows)} 个结构 · {use} · {count} 组来源", self.browser.output)
         if not destination:
             return
         self.save()

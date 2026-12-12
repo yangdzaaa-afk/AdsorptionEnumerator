@@ -1,4 +1,4 @@
-"""Stream every accepted geometry through ML, then select unchanged POSCARs."""
+"""Verify accepted geometries, optionally score them and select unchanged POSCARs."""
 
 from collections import defaultdict
 from contextlib import ExitStack
@@ -177,7 +177,7 @@ def screen_single_points(run, settings, *, cancel_event=None, log=None, calculat
 
     def check_cancel():
         if cancel_event is not None and cancel_event.is_set():
-            raise InterruptedError("ML 单点预筛选已取消；已有分数保留。")
+            raise InterruptedError("候选核验与选样已取消，已有记录保留。")
 
     def publish():
         good = sum(item["status"] == "evaluated" for item in scores)
@@ -206,8 +206,12 @@ def screen_single_points(run, settings, *, cancel_event=None, log=None, calculat
             record["counts"]["ungrouped_candidates"] = record["candidate_count"]-record["descriptor_count"]
         if budget is not None:
             record["runtime_resources"] = budget.summary()
-        record["screening_basis"] = (("training_ML_regions_and_SOAP_diversity" if good else "training_geometry_diversity")
-                                      if training else "ML_single_point_and_SOAP_diversity") if record["recommended"] else "selection_pending"
+        if not record["recommended"]:
+            record["screening_basis"] = "selection_pending"
+        elif training:
+            record["screening_basis"] = "training_ML_regions_and_SOAP_diversity" if good else "training_geometry_diversity"
+        else:
+            record["screening_basis"] = "ML_single_point_and_SOAP_diversity" if good else "geometry_diversity"
         record["candidates"] = scores
         atomic_json(path, record)
         if not publish_active:
@@ -268,16 +272,23 @@ def screen_single_points(run, settings, *, cancel_event=None, log=None, calculat
         if settings.models and (identity.get("molecular_charge") not in {None, 0} or identity.get("spin_multiplicity") not in {None, 1}):
             raise ValueError("当前模型未验证带电或指定自旋体系；原始候选保留，未进行 ML 单点筛选。")
         factory = calculator_factory or (lambda config: LocalModelCalculator(config, cancel_event=cancel_event))
+        run_model = bool(not reuse and settings.models and model_ids and settings.model_evaluation_budget != 0)
         if budget is not None:
-            budget.expected_evaluations = 0 if reuse else len(model_ids)
-        record["phase"] = "validate_existing_scores" if reuse else "model_single_points"
-        say(f"复用已有单点分数：逐个核对 {total} 个源结构；本轮不加载模型。" if reuse else
-            f"单点评价：有效候选 {total}；策略 {settings.screening_strategy}；几何预选 {len(model_ids)}；调用上限 {settings.model_evaluation_budget}；坐标不变。")
-        if not reuse and settings.models:
+            budget.expected_evaluations = len(model_ids) if run_model else 0
+        if reuse and settings.models:
+            record["phase"] = "validate_existing_scores"
+            say(f"复用已有单点分数，逐个核对 {total} 个源结构。本轮不加载模型。")
+        elif run_model:
+            record["phase"] = "model_single_points"
+            allowance = settings.model_evaluation_budget if settings.model_evaluation_budget is not None else "未设"
+            say(f"单点评价共 {total} 个候选，策略 {settings.screening_strategy}，几何预选 {len(model_ids)}，调用上限 {allowance}。坐标不变。")
             say("正在加载本地 ML 模型…")
+        else:
+            record["phase"] = "validate_geometries"
+            say(f"核对 {total} 个候选的源文件与几何。未调用模型，能量和力未知。")
         with ExitStack() as model_resources, (directory / record["score_ledger"]).open("x", encoding="utf-8") as score_log:
             calculator = None
-            if not reuse and settings.models and model_ids and settings.model_evaluation_budget != 0:
+            if run_model:
                 try:
                     calculator = model_resources.enter_context(factory(settings.models[0]))
                 except InterruptedError:
@@ -383,7 +394,10 @@ def screen_single_points(run, settings, *, cancel_event=None, log=None, calculat
                 scores.append(item)
                 score_log.write(json.dumps(item, ensure_ascii=False, allow_nan=False) + "\n")
                 score_log.flush()
-                say(f"{'分数核对' if reuse else 'ML 单点进度'} {index}/{total}；成功 {evaluated}；失败 {failed_count}；预测未知 {index-evaluated-failed_count}")
+                if calculator is None and not (reuse and settings.models):
+                    say(f"几何核对 {index}/{total}，本项{'通过' if item['geometry_valid'] else '未通过'}。")
+                else:
+                    say(f"{'分数核对' if reuse else 'ML 单点进度'} {index}/{total}，成功 {evaluated}，失败 {failed_count}，预测未知 {index-evaluated-failed_count}")
                 if index == total or time.monotonic() - last_publish >= 10:
                     publish()
                     last_publish = time.monotonic()
@@ -429,12 +443,16 @@ def screen_single_points(run, settings, *, cancel_event=None, log=None, calculat
         from .surface_input import apply_geometry_mode
         slab = apply_geometry_mode(slab, metadata.get("sampling", {}).get("geometry_mode"))
         symbols = [str(first[i].specie) for i in adsorbate]
-        record.update(phase="training_coverage_selection" if training else "SOAP_energy_selection", descriptor_count=len(candidates),
-                      descriptor_candidate_ids=[row["candidate_id"] for row in candidates],
+        geometry_only = settings.screening_strategy == "geometry" or not good
+        use_soap = not (all_training or geometry_only)
+        record.update(phase="training_coverage_selection" if training else "SOAP_energy_selection" if use_soap else "geometry_selection",
+                      selection_pool_count=len(candidates), descriptor_count=0, descriptor_candidate_ids=[],
                       relative_energy_reference_eV=minimum,
                       energy_quantity="same_composition_combined_system_single_point;not_adsorption_energy")
         publish()
-        say(f"候选核验完成：几何有效 {len(eligible)}；进入选样 {len(candidates)}；SOAP 池上限 {settings.descriptor_budget}。")
+        scope = (f"SOAP 池上限 {settings.descriptor_budget}" if use_soap else
+                 "保留全部有效初态" if all_training else "按几何覆盖选样，未使用能量排序")
+        say(f"候选核验完成，几何有效 {len(eligible)}，进入选样 {len(candidates)}。{scope}。")
         secondary_failed = False
         secondary_winners = set()
         selection_tables = None
@@ -462,10 +480,8 @@ def screen_single_points(run, settings, *, cancel_event=None, log=None, calculat
                     secondary_winners.add(winner)
                 secondary_failed |= any(row["status"] == "failed" for row in table)
         with ExitStack() as resources:
-            geometry_only = settings.screening_strategy == "geometry" or not good
-            if all_training or geometry_only:
+            if not use_soap:
                 features = None
-                record["descriptor_count"] = 0
                 record["descriptor"] = {"policy": "not_needed_for_all_valid_output" if all_training else "observed_geometry_categories_not_SOAP"}
             else:
                 store = resources.enter_context(FeatureStore(directory))
@@ -513,8 +529,12 @@ def screen_single_points(run, settings, *, cancel_event=None, log=None, calculat
             annotate_plan(plan, candidates)
             record["final_selection"] = plan
             atomic_json(directory/("training_selection.json" if training else "similarity_groups.json"), plan)
-            say(f"训练数据选样：推荐 {len(plan['indices'])} 个原始构型供 VASP 能量和力标注，未应用低能窗口。" if training else
-                f"实际几何分组：{len(candidates)} 个候选归为 {plan['group_count']} 组；推荐 {len(plan['indices'])} 个组代表，上限 {settings.selection_budget}，不补相近成员。")
+            if training:
+                say(f"训练数据选样推荐 {len(plan['indices'])} 个原始构型供 VASP 能量和力标注，未应用低能窗口。")
+            elif geometry_only:
+                say(f"从 {len(candidates)} 个候选按接触和几何覆盖推荐 {len(plan['indices'])} 个初态，上限 {settings.selection_budget}。")
+            else:
+                say(f"实际几何分组共 {plan['group_count']} 组，推荐 {len(plan['indices'])} 个初态，上限 {settings.selection_budget}。")
             for number, index in enumerate(plan["indices"], 1):
                 check_cancel()
                 row = candidates[index]
@@ -558,8 +578,8 @@ def screen_single_points(run, settings, *, cancel_event=None, log=None, calculat
             record["selection_stop_reason"] = record["final_selection"]["stop_reason"]
         failures = any(item["status"] == "failed" for item in scores) or secondary_failed or record.get("model_load_error")
         record.update(status="completed_with_errors" if failures else "completed", phase="finished")
-        say(f"训练数据推荐完成：预测成功 {len(good)}/{total}；推荐 {len(record['recommended'])} 个原始构型，坐标未改变。" if training else
-            f"预选阶段：ML 单点筛选完成；成功 {len(good)}/{total}，推荐 {len(record['recommended'])} 个，坐标未改变。")
+        prediction = f"可用单点预测 {len(good)}/{total}" if good else "无可用模型预测"
+        say(f"预选阶段：{prediction}，推荐 {len(record['recommended'])} 个原始构型，坐标未改变。")
     except InterruptedError:
         record["status"] = "cancelled"
     except Exception as error:

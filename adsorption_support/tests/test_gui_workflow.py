@@ -23,6 +23,60 @@ def ui_settings(tmp_path):
     return base_gui.settings.__wrapped__(tmp_path)
 
 
+def test_hypothesis_supplement_preserves_hidden_check_and_undo(ui_root, ui_settings, tmp_path):
+    app = gui.create_app(ui_root, lambda **kwargs: None, ui_settings)
+    result = base_gui._result(tmp_path, count=4)
+    rows = [dict(candidate_id=i, file=Path(file).name, anchor_indices="[1]", anchor_element="N",
+                 axis_tilt_degrees=125., tilt=135., axis_elements='["N","O"]',
+                 site_type="bridge" if i == 1 else "off_symmetry", structure_state="original")
+            for i, file in enumerate(result["files"], 1)]
+    app._task_kind = "open"
+    app._finished(result, rows, False)
+    app.toggle_checked()
+    first = app._checked_files.copy()
+    app.hypothesis_filter.set("偏心 N1")
+    app._filter_changed()
+    assert len(app._visible_rows()) == 3 and "隐藏 1" in app.selection_text.get()
+    assert "125.00°" in app.result_selection_status.get()
+    app.supplement_checked(3)
+    wait_for(ui_root, lambda: not app._selection_busy)
+    assert first < app._checked_files and len(app._export_rows()) == 3
+    assert app.selection_text.get() == "勾选可见 2 · 隐藏 1 · 拟导出 3"
+    app.undo_selection()
+    assert app._checked_files == first
+    snapshot = app._supplement_scope()
+    app.clear_filters()
+    app._finish_supplement(snapshot, 3, [rows[1]])
+    assert app._checked_files == first
+
+
+def test_supplement_keeps_hidden_training_check_out_of_unscored_search_round(ui_root, ui_settings, tmp_path, monkeypatch):
+    from adsorption_support.tests.test_selection_provenance import add_scoring_round
+    root, _ = make_run(tmp_path)
+    add_round(root, "refinement_a")
+    add_scoring_round(root, "refinement_b", "training_data")
+    app = gui.create_app(ui_root, lambda **kwargs: {}, ui_settings)
+    result, rows, app._run_metadata = load_run(root)
+    app._task_kind = "reopen"
+    app._finished(result, rows, False)
+    app.result_view.set("全部几何初态")
+    app.refinement_filter.set("refinement_b")
+    app.hypothesis_filter.set("#6")
+    app._filter_changed()
+    app.check_visible(True)
+    original = app._checked_sources.copy()
+    app.refinement_filter.set("refinement_a")
+    app.hypothesis_filter.set("#59")
+    app._filter_changed()
+    assert app.selection_text.get() == "勾选可见 0 · 隐藏 1 · 拟导出 1"
+    errors = []
+    monkeypatch.setattr(gui.messagebox, "showerror", lambda title, text, **kwargs: errors.append(text))
+    app.supplement_checked(2)
+    wait_for(ui_root, lambda: not app._selection_busy)
+    assert errors and "训练单点" in errors[0]
+    assert app._checked_sources == original and len(app._export_rows()) == 1
+
+
 def test_research_goal_controls_restore_search_preferences_and_replay_cli(ui_root, ui_settings, tmp_path, monkeypatch):
     from adsorption_support.task_store import cli_argv, atomic_json
     app = gui.create_app(ui_root, lambda **kwargs: {}, ui_settings)
@@ -148,6 +202,40 @@ def test_model_views_keep_original_and_endpoint_checks_and_actual_preview_path(u
     app._finished(*load_run(root)[:2], False)
     assert len(app._checked_files) == 2 and app._notes[endpoint["file"]] == "终点备注"
     assert app.result_view.get() == "模型终点"
+
+
+def test_checked_round_survives_filter_undo_and_preview(ui_root, ui_settings, tmp_path, monkeypatch):
+    from adsorption_support.tests.test_selection_provenance import add_scoring_round
+    root, _ = make_run(tmp_path)
+    add_scoring_round(root, "refinement_a", "structure_search")
+    add_scoring_round(root, "refinement_b", "training_data")
+    app = gui.create_app(ui_root, lambda **kwargs: {}, ui_settings)
+    result, rows, app._run_metadata = load_run(root)
+    rows[0].update(closest_self_image='{"distance": 1.317, "atom_pair": [1, 2], "image": [1, 0, 0]}',
+                   flags='["periodic_image_close_contact"]')
+    app._task_kind = "reopen"
+    app._finished(result, rows, False)
+    app.refinement_filter.set("refinement_a")
+    app._filter_changed()
+    app.check_visible(True)
+    app.note_text.set("保留原始备注")
+    app.refinement_filter.set("refinement_b")
+    app._filter_changed()
+    app.check_visible(False)
+    app.undo_selection()
+    app._show_result_inspector()
+    assert "来自 refinement_a" in app.result_selection_status.get()
+    app.preview_export()
+    listing = next(w for w in app.analysis_frame.winfo_children() if isinstance(w, gui.ttk.Treeview))
+    assert "1.3170 Å · 短接触" in listing.item(listing.get_children()[0], "values")
+    target = tmp_path / "new"
+    monkeypatch.setattr(gui.filedialog, "askdirectory", lambda **kwargs: str(target))
+    app.export_checked()
+    wait_for(ui_root, lambda: not app._selection_busy)
+    item, = json.loads(next(target.glob("*/selection.json")).read_text(encoding="utf-8"))["candidates"]
+    assert item["vasp_task"] == "geometry_optimization"
+    assert item["user_note"] == "保留原始备注"
+    assert item["selection_refinement_id"] == "refinement_a"
 
 
 def test_flow_controls_survive_settings_restore_and_copy_cli(ui_root, ui_settings):

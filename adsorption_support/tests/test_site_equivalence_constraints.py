@@ -12,7 +12,7 @@ import pytest
 from adsorption_support.binding import iter_binding_poses
 from adsorption_support.geometry import SamplingOptions, SubstrateSymmetry
 from adsorption_support.site_catalog import build_catalog, site_parameters
-from adsorption_support.site_constraints import atoms_in_pool, endpoint_key, pose_allowed, restrict_sites
+from adsorption_support.site_constraints import atoms_in_pool, endpoint_key, pose_allowed, relative_site_images, restrict_sites
 from adsorption_support.site_identity import physical_site_key
 from adsorption_support.site_symmetry import classify_sites, combination_id, representative_order
 
@@ -96,6 +96,50 @@ def test_pool_requires_one_translation_and_actual_selected_centers():
                "_selected_site_groups": [pool]}
     pose = {"contacts": [{"molecule_index": 0, "surface_index": 1, "image": [0, 0, 0]}]}
     assert not pose_allowed(pose, options)  # Selecting bridge 1–2 does not select top 1.
+
+
+def test_shared_bridge_endpoint_cannot_create_an_unselected_top_image():
+    # The requested top (1,0) is distinct from the endpoint (1,+a) in a bridge.
+    top = {(1, (0, 0, 0))}
+    bridge = {(1, (1, 0, 0)), (2, (0, 0, 0))}
+    options = {"site_selection_mode": "pool", "_selected_endpoint_pool": top | bridge,
+               "_selected_site_groups": [top, bridge]}
+    contacts = [{"molecule_index": 0, "surface_index": 1, "image": [1, 0, 0]},
+                {"molecule_index": 1, "surface_index": 1, "image": [1, 0, 0]},
+                {"molecule_index": 1, "surface_index": 2, "image": [0, 0, 0]}]
+    assert not pose_allowed({"contacts": contacts}, options)
+    contacts[0]["image"] = [0, 0, 0]
+    assert pose_allowed({"contacts": contacts}, options)
+
+
+def test_nearest_is_stable_whole_site_translation_in_slab_plane():
+    cell = np.array([[10, 0, 0], [4, 8, 0], [0, 0, 20]])
+    sites = [{"site_id": name, "coordinate": point,
+              "surface_atoms": [{"index": i, "element": "Cu", "image": [0, 0, 0]}]}
+             for i, (name, point) in enumerate([("a", [0, 0, 0]), ("b", [13, 8, 0]), ("c", [5, 0, 19])])]
+    sites[1]["surface_atoms"].append({"index": 3, "element": "Ag", "image": [0, 1, 0]})
+    source = deepcopy(sites)
+    info = relative_site_images(sites[::-1], cell, (True, True, True), "nearest")
+    assert sites == source
+    assert [m["shift"] for m in info["members"]] == [[0, 0, 0], [-1, -1, 0], [0, 0, 0]]
+    assert [a["image"] for a in info["members"][1]["partners"]] == [[-1, -1, 0], [-1, 0, 0]]
+    assert info["spans"][0]["used_A"] == pytest.approx(1.)
+    assert info["spans"][2]["used_A"] > info["spans"][2]["nearest_A"]
+    with pytest.raises(ValueError, match="面内周期"):
+        relative_site_images(sites, cell, (False, False, False), "nearest")
+
+
+def test_incompatible_requests_fail_before_sampling():
+    base = dict(site_catalog="catalog.json", selected_site_ids=["x", "y"])
+    with pytest.raises(ValueError, match="最近像"):
+        SamplingOptions.from_dict(dict(base, site_selection_mode="reference", site_image_policy="nearest"))
+    with pytest.raises(ValueError, match="最近像"):
+        SamplingOptions.from_dict(dict(base, site_selection_mode="pool", site_image_policy="nearest",
+                                       selected_site_ids=["x", "y", "z", "w"]))
+    with pytest.raises(ValueError, match="combination"):
+        SamplingOptions.from_dict(dict(base, site_selection_mode="pool", site_combinations=[["x", "y"]]))
+    with pytest.raises(ValueError, match="已选"):
+        SamplingOptions.from_dict(dict(base, site_selection_mode="combination", site_combinations=[["x", "z"]]))
 
 
 @pytest.mark.parametrize("mode", ["reference", "pool", "combination"])

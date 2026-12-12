@@ -49,6 +49,78 @@ def read_table(path):
         return list(csv.DictReader(handle))
 
 
+def test_cross_boundary_target_images_are_explicit_and_replayable(program, tmp_path):
+    from ase.io import read, write
+    from adsorption_support.coverage_assessment import coverage_details
+    from adsorption_support.site_catalog import analyze_substrate, site_parameters
+
+    slab = read(Path(__file__).parents[1] / "examples/POSCAR_Cu111", format="vasp").repeat((3, 1, 1))
+    slab[8].symbol = "Ag"
+    poscar = tmp_path / "POSCAR"
+    write(poscar, slab, format="vasp", direct=True)
+    library = analyze_substrate(poscar, directory=tmp_path / "library", parameters=site_parameters())
+    ids = [s["site_id"] for s in library["catalog"]["sites"] if s["site_type"] == "ontop"
+           and s["surface_atoms"][0]["index"] in {8, 33}]
+    assert len(ids) == 2
+    options = dict(site_catalog=library["path"], selected_site_ids=ids, anchors="1,4", required_anchor_indices=[1, 4],
+                   binding_kinds=["cross_center"], off_symmetry=0, conformers=3, distance_scales=[1.],
+                   azimuths=[0.], rolls=[0., 90.], tilts=[0.], max_candidates=16, fit_evaluation_budget=15000)
+
+    def generate(**extra):
+        return program.generate(poscar, "smiles:NCCN", tmp_path / "results", make_plot=False,
+                                options={**options, **extra})
+
+    empty = generate(site_selection_mode="combination", site_combinations=[ids])
+    assert empty["stats"]["sampled"] == 0
+    diagnostic = empty["coverage_assessment"]["site_constraints"]
+    assert "最近像" in diagnostic["guidance"]
+    report = coverage_details(empty["coverage_assessment"])
+    assert "池外双齿指派" in report and "Ag#9" in report and diagnostic["guidance"] in report
+    assert diagnostic["spans"][0]["catalog_A"] == pytest.approx(12.7632774)
+    assert diagnostic["spans"][0]["nearest_A"] == pytest.approx(2.55265548)
+    bridge = next(s for s in library["catalog"]["sites"] if s["site_type"] == "bridge"
+                  and {a["index"] for a in s["surface_atoms"]} == {8, 33})
+    cli = ["--site-catalog", library["path"], "--site-ids", bridge["site_id"]]
+    assert program.cli_settings(program.parser().parse_args(cli))["options"]["site_selection_mode"] == "pool"
+    reference = program.parser().parse_args([*cli, "--site-selection-mode", "reference"])
+    assert program.cli_settings(reference)["options"]["site_selection_mode"] == "reference"
+    wrong = generate(selected_site_ids=[bridge["site_id"]])
+    assert not wrong["files"] and wrong["stats"]["sampled"] == 0
+    wrong_scope = wrong["coverage_assessment"]["site_constraints"]
+    assert wrong_scope["filtered_before_sampling"]["poses_outside_selected_sites"] > 0
+    assert "桥位" in wrong_scope["guidance"]
+    for mode, combos in (("pool", []), ("combination", [ids])):
+        result = generate(site_selection_mode=mode, site_combinations=combos, site_image_policy="nearest")
+        assert result["files"]
+        meta = read_metadata(result)
+        restored = program.cli_settings(program.parser().parse_args(meta["replay_argv"][2:]))
+        assert restored["options"]["site_image_policy"] == "nearest"
+        assert meta["coverage_assessment"]["site_constraints"]["spans"][0]["used_A"] == pytest.approx(2.55265548)
+        for row in read_table(result["csv"]):
+            partners = {e["surface_index"]: np.array(e["image"]) for e in json.loads(row["expected_contacts"])}
+            assert set(partners) == {8, 33}
+            np.testing.assert_array_equal(partners[8] - partners[33], [1, 0, 0])
+
+    # Translate the same slab by a/2. The selected tops are now adjacent
+    # within one cell, so the catalog frame must reproduce the same geometry.
+    slab.translate(slab.cell[0] / 2)
+    slab.wrap()
+    poscar = tmp_path / "translated.vasp"
+    write(poscar, slab, format="vasp", direct=True)
+    shifted = analyze_substrate(poscar, directory=tmp_path / "library", parameters=site_parameters())
+    joined = [s["site_id"] for s in shifted["catalog"]["sites"] if s["site_type"] == "ontop"
+              and s["surface_atoms"][0]["index"] in {8, 33}]
+    control = generate(site_catalog=shifted["path"], selected_site_ids=joined, site_selection_mode="combination",
+                       site_combinations=[joined])
+    for source, target in zip(result["files"], control["files"], strict=True):
+        original, translated = read(source), read(target)
+        np.testing.assert_array_equal(original.numbers, translated.numbers)
+        np.testing.assert_allclose(original.cell, translated.cell)
+        delta = translated.get_scaled_positions(wrap=False) - original.get_scaled_positions(wrap=False) - [.5, 0, 0]
+        delta[:, :2] -= np.rint(delta[:, :2])
+        np.testing.assert_allclose(delta @ original.cell, 0., atol=1e-7)
+
+
 def small_options(**overrides):
     return {
         "pipeline": "periodic_contact_v3",
@@ -168,9 +240,9 @@ def test_repeated_run_never_overwrites_previous_run(program, slab_input, tmp_pat
 def test_cache_keeps_smiles_case_and_explicit_kind_separate(program, tmp_path):
     cache = tmp_path / "cache.json"
     expectations = [
-        ("CO", "CH4O", 6),
+        ("smiles:CO", "CH4O", 6),
         ("name:CO", "CO", 2),
-        ("CO", "CH4O", 6),
+        ("smiles:CO", "CH4O", 6),
         ("smiles:C", "CH4", 5),
         ("C", "C", 1),
         ("smiles:C", "CH4", 5),
@@ -329,6 +401,9 @@ def test_local_graph_inference_failure_uses_geometric_viewer_fallback_only_for_a
     assert result["stats"]["accepted"] >= 1
     metadata = read_metadata(result)
     assert metadata["conformers"]["graph_status"] == "inference_failed"
+    ledger = Path(result["metadata"]).parent / "candidate_ledger.jsonl"
+    assert all("molecular_graph_unverified" in json.loads(line)["flags"]
+               for line in ledger.read_text(encoding="utf-8").splitlines())
     assert metadata["adsorbate_bonds"] is None
     scene = build_scene(Path(result["files"][0]), Path(result["metadata"]))
     assert scene["bond_source"] == "geometric_inferred"

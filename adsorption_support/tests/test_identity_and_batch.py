@@ -48,13 +48,33 @@ def test_explicit_electronic_state_keeps_graph_and_geometry_provenance(program, 
     assert source["identity"]["graph_charge_differs_from_requested_state"]
 
 
-def test_ambiguous_co_echoes_resolved_formula_and_graph(program, tmp_path):
-    molecule, source = program.resolve("CO", tmp_path / "cache.json", offline=True, optimize=False)
+def test_ambiguous_co_requires_explicit_species(program, tmp_path):
+    with pytest.raises(program.InputError, match="name:CO"):
+        program.resolve("CO", tmp_path / "cache.json", offline=True, optimize=False)
+    molecule, source = program.resolve("smiles:CO", tmp_path / "cache.json", offline=True, optimize=False)
     assert program.formula(molecule) == "CH4O"
     assert source["identity"]["canonical_smiles"] == "CO"
     assert source["identity"]["hydrogen_count"] == 4
     carbon_monoxide, _ = program.resolve("name:CO", tmp_path / "cache.json", offline=True, optimize=False)
     assert program.formula(carbon_monoxide) == "CO"
+
+
+@pytest.mark.parametrize("value,charge", [("OH⁻", -1), ("OH-", -1), ("name:OH−", -1), ("OH·", 0), ("·OH", 0)])
+def test_exact_hydroxide_and_radical_labels(program, tmp_path, value, charge):
+    from adsorption_support import drawing_chemistry as drawing
+    assert drawing.inspect_drawing(drawing.drawing_from_source(value))["charge"] == charge
+    assert drawing.inspect_drawing(drawing.drawing_from_clipboard(value))["charge"] == charge
+    _, source = program.resolve(value, tmp_path / "cache.json", offline=True, optimize=False)
+    assert source["identity"]["hydrogen_count"] == 1
+    assert source["identity"]["molecular_charge"] == charge
+    assert source["identity"]["spin_multiplicity"] is None
+
+
+def test_charged_oxygen_does_not_inherit_neutral_triplet(program, tmp_path):
+    mol, source = program.resolve("O₂", tmp_path / "cache.json", offline=True, optimize=False)
+    _, edited = with_identity(mol, source, charge=-1)
+    assert edited["identity"]["spin_multiplicity"] is None
+    assert "multiplicity_reference" not in edited["identity"]
 
 
 @pytest.mark.parametrize("value, formula, graph", [
@@ -89,7 +109,8 @@ def test_explicit_smiles_keeps_charges_and_cxsmiles_annotations(program, tmp_pat
 
 
 def test_all_failed_repairs_are_evaluated_and_recorded():
-    slab = Structure(Lattice(np.diag([.5, 6., 20.])), ["Ni"], [[0, 0, 5]], coords_are_cartesian=True)
+    # Ni copies clear the nuclear overlap limit, C copies still collide.
+    slab = Structure(Lattice(np.diag([.95, 6., 20.])), ["Ni"], [[0, 0, 5]], coords_are_cartesian=True)
     screen = ContactScreen(slab, SamplingOptions())
     pose = {"coords": np.array([[0., 0., 7.]]), "normal": [0, 0, 1], "contacts": [], "flags": []}
     variants = list(screen.variants(pose, ["C"]))
@@ -101,7 +122,7 @@ def test_all_failed_repairs_are_evaluated_and_recorded():
 
 def test_zero_valid_cli_returns_nonzero_and_records_all_work(program, tmp_path):
     path = tmp_path / "POSCAR"
-    Poscar(Structure(Lattice(np.diag([.5, 6., 20.])), ["Ni"], [[0, 0, 5]], coords_are_cartesian=True)).write_file(path)
+    Poscar(Structure(Lattice(np.diag([.95, 6., 20.])), ["Ni"], [[0, 0, 5]], coords_are_cartesian=True)).write_file(path)
     code = program.cli(["--cli", "--poscar", str(path), "--adsorbate", "C", "--offline",
                         "--no-plot", "--no-opt", "--output-dir", str(tmp_path / "out"),
                         "--conformers", "1", "--site-types", "ontop", "--max-denticity", "1",

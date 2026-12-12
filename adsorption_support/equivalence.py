@@ -166,14 +166,19 @@ class ContactEquivalence:
                         if normal is not None and (entry.get("normal") is None or np.linalg.norm(
                                 np.asarray(normal) @ rotation.T-entry["normal"]) > 1e-7):
                             continue
-                        if self.approximate and not self._contact_match(
-                                contacts, entry["contacts"], permutation, rotation, translation, image_shift):
+                        # A physically identical POSCAR can carry a different target
+                        # hypothesis. Keep the coordinate representative once and
+                        # record whether this witness also identifies the same edges.
+                        partners_match = self._contact_match(
+                            contacts, entry["contacts"], permutation, rotation, translation, image_shift)
+                        if self.approximate and not partners_match:
                             continue
                         self.last_match = {
                             "index": int(index), "file": entry["file"],
                             "max_displacement": maximum, "rmsd": rmsd,
                             "slab_displacement": self.base.operation_residuals[oi],
                             "operation_index": oi, "permutation": list(permutation),
+                            "target_partners_match": partners_match,
                             "coherent_image_shift": image_shift.tolist(),
                         }
                         return self.last_match

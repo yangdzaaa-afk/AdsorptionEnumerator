@@ -320,8 +320,71 @@ def search_plan(candidates, features, limit, exploration_fraction, *, exploratio
             "unfilled_slots": limit-len(selected), "initial_energy_is_not_relaxed_energy": True}
 
 
-def geometry_plan(candidates, limit, research_goal, *, cancel_event=None):
+def supplement_initial(visible, locked, limit, *, missing=()):
+    """Supplement checked initial geometries from a filtered catalog without model I/O."""
+    from .descriptors import contact_class
+    from .result_catalog import decoded
+
+    if not isinstance(limit, int) or limit < 1 or len(locked) > limit:
+        raise ValueError("总名额应为正整数，且不能少于已有勾选数。")
+    missing = set(missing)
+    seen = {r["file"] for r in locked}
+    if seen & missing or any(r.get("structure_state", "original") != "original" for r in locked):
+        raise ValueError("补选只适用于可读取的几何初态，请先核对已勾选的终点或缺失文件。")
+    pool = list(locked)
+    for row in visible:
+        name = row["file"]
+        if (name not in seen and name not in missing and row.get("structure_state", "original") == "original"
+                and str(row.get("geometry_valid", True)).lower() != "false"):
+            pool.append(row)
+            seen.add(name)
+    goals = {r["research_goal"] for r in pool if r.get("research_goal")}
+    if len(goals) > 1:
+        raise ValueError("补选不能混用训练单点和结构优化。请先核对勾选用途与当前轮次。")
+    if len(pool) == len(locked) or len(locked) == limit:
+        return []
+    # Browsing loads summary rows only. Do not read coordinates, scores or
+    # optional model packages, or treat a hidden check as a free slot.
+    candidates = []
+    for row in pool:
+        record = {k: row.get(k) for k in ("candidate_id", "surface_side", "binding_mode", "budget_group",
+                                          "contact_status", "distance_scale", "conformer_id", "flags")}
+        for field in ("surface_atoms", "expected_contacts"):
+            record[field] = decoded(row.get(field), []) or []
+        if not str(record["candidate_id"]).isdigit():
+            raise ValueError("此目录缺少数字构型编号，无法按结合假设补选。")
+        record["contact_class"] = contact_class(record)
+        angle = row.get("axis_tilt_degrees")
+        nearest = decoded(row.get("nearest_pair"), {}) or {}
+        record["geometry_summary"] = {
+            "kind": [row.get("site_type"), row.get("anchor_element")],
+            "label": [nearest.get("molecule_element"), nearest.get("surface_element"),
+                      None if angle in (None, "") else round(float(angle) / DEFAULTS["angle_degrees"])],
+            "side": row.get("surface_side")}
+        candidates.append(record)
+    plan = geometry_plan(candidates, limit, next(iter(goals), "structure_search"),
+                         locked_indices=range(len(locked)))
+    return [pool[i] for i in plan["indices"][len(locked):]]
+
+
+def _geometry_priority(row, search):
+    """Keep suspect geometries available. Resolve equal gains by an explicit prior."""
+    if not search:
+        return 0, (0, 0.)
+    from .contact_quality import search_priority
+    flags = row.get("flags") or ()
+    review = any(reason in flags for reason in ("periodic_image_close_contact", "additional_close_contact",
+                                               "molecular_graph_unverified"))
+    scale = row.get("distance_scale")
+    offset = abs(float(scale) - 1.) if scale not in (None, "") else math.inf
+    return (search_priority(row), review), (row.get("contact_status") != "contact_preserved", offset)
+
+
+def geometry_plan(candidates, limit, research_goal, *, cancel_event=None, locked_indices=()):
     """Dependency-free observed-geometry coverage, explicitly not a SOAP result."""
+    locked = list(dict.fromkeys(locked_indices))
+    if len(locked) > limit or any(i < 0 or i >= len(candidates) for i in locked):
+        raise ValueError("锁定项超出当前名额或候选池。请先核对勾选。")
     tags = training_tags([{**row, "status": "not_evaluated"} for row in candidates])
     selected, covered, reasons, details = [], set(), {}, {}
     tagsets = [set(row.items()) for row in tags]
@@ -330,18 +393,25 @@ def geometry_plan(candidates, limit, research_goal, *, cancel_event=None):
         for value in values:
             buckets[value].append(i)
     gains = [len(values) for values in tagsets]
-    from .contact_quality import search_priority
-    quality = [search_priority(row) if research_goal == "structure_search" else 0 for row in candidates]
-    queue = [(quality[i], -gain, int(candidates[i]["candidate_id"]), i) for i, gain in enumerate(gains)]
+    search = research_goal == "structure_search"
+    ranks = [_geometry_priority(row, search) for row in candidates]
+    def priority(i):
+        quality, tie = ranks[i]
+        return quality, -gains[i], tie, int(candidates[i]["candidate_id"]), i
+    queue = [priority(i) for i in range(len(candidates))]
     heapq.heapify(queue)
     available = set(range(len(candidates)))
     while available and len(selected) < limit:
         if cancel_event is not None and cancel_event.is_set():
             raise InterruptedError("几何覆盖选样已取消。")
-        while queue:
-            _, negative_gain, _, i = heapq.heappop(queue)
-            if i in available and -negative_gain == gains[i]:
-                break
+        manual = len(selected) < len(locked)
+        if manual:
+            i = locked[len(selected)]
+        else:
+            while queue:
+                _, negative_gain, _, _, i = heapq.heappop(queue)
+                if i in available and -negative_gain == gains[i]:
+                    break
         added = dict(sorted(tagsets[i] - covered))
         selected.append(i)
         available.remove(i)
@@ -353,13 +423,16 @@ def geometry_plan(candidates, limit, research_goal, *, cancel_event=None):
                     raise InterruptedError("几何覆盖索引更新已取消。")
                 if j in available:
                     gains[j] -= 1
-                    heapq.heappush(queue, (quality[j], -gains[j], int(candidates[j]["candidate_id"]), j))
-        reasons[i] = "geometry_only_coverage"
-        details[i] = {"selection_explanation": "按接触、局部环境、姿态与构象覆盖选择；没有可用模型能量排名。",
+                    heapq.heappush(queue, priority(j))
+        reasons[i] = "manual_choice" if manual else "geometry_only_coverage"
+        explanation = "保留人工勾选" if manual else f"新增 {len(added)} 个几何覆盖标签"
+        if search and not manual:
+            explanation += "，按接触质量和短接触风险分层，同增益时偏向保持接触且接近基准倍率的初态"
+        details[i] = {"selection_explanation": explanation + "。本次未用能量排序。",
                       "research_goal": research_goal, "coverage_added": added,
-                      "selection_policy": "observed-geometry-coverage-1",
+                      "selection_policy": "observed-geometry-coverage-2",
                       "vasp_task": "single_point_energy_forces" if research_goal == "training_data" else "geometry_optimization"}
-    return {"version": "observed-geometry-coverage-1", "indices": selected, "reasons": reasons,
+    return {"version": "observed-geometry-coverage-2", "indices": selected, "reasons": reasons,
             "selection_details": details, "groups": [], "group_count": 0,
             "energy_window_applied": False, "stop_reason": "selection_budget" if available else "candidate_pool_exhausted",
             "descriptor": "none;observed_geometry_categories_not_SOAP", "unfilled_slots": max(0, limit-len(selected))}

@@ -12,7 +12,7 @@ import json
 import math
 from pathlib import Path, PurePosixPath, PureWindowsPath
 
-from .backend_config import is_resumable_screening
+from .backend_config import BackendOptions, is_resumable_screening
 from .result_labels import label
 
 VIEWS = {"recommended": "推荐结构", "original": "全部几何初态", "endpoints": "模型终点",
@@ -22,6 +22,41 @@ CATEGORIES = {"all": "全部类别", "top": "顶位", "bridge": "桥位", "hollo
               "multidentate": "多齿吸附", "non_equilibrium": "非平衡扰动", "unknown_prediction": "模型预测未知",
               "intact_endpoint": "连接保持", "dissociated_endpoint": "内部断键", "hydrogen_transfer_endpoint": "氢转移",
               "contact_migrated_endpoint": "接触迁移", "desorption_endpoint": "脱附趋势", "unconverged_endpoint": "预优化未收敛"}
+
+
+def matches_hypothesis(row, query):
+    """Require exact evidence for each term. Site, intent and nearest pair are distinct."""
+    terms = query.casefold().split()
+    if not terms:
+        return True
+    cid = str(row.get("candidate_id", ""))
+    if any(token.startswith("#") and token != "#" + cid for token in terms):
+        return False
+    site = row.get("site_type")
+    title = {"ontop":"顶位", "bridge":"桥位", "hollow":"空穴", "off_symmetry":"偏心"}.get(site, "")
+    tokens = {cid, "#"+cid, str(site), str(row.get("binding_mode")), str(row.get("reference_site_id")), title,
+              str(row.get("contact_status")), str(row.get("anchor_element"))}
+    if title and row.get("site_index") not in (None, ""):
+        tokens.add(f"{title}{row['site_index']}")
+        if site == "hollow":
+            tokens.update(("空穴位", f"空穴位{row['site_index']}"))
+    anchors = decoded(row.get("anchor_indices"), []) or []
+    elements = str(row.get("anchor_element") or "").split("+")
+    for i, index in enumerate(anchors):
+        tokens.add(f"a{index}")
+        if i < len(elements) and elements[i]:
+            tokens.update((elements[i], f"{elements[i]}{index}"))
+    nearest = decoded(row.get("nearest_pair"), {}) or {}
+    if nearest.get("molecule_element"):
+        tokens.add("近" + nearest["molecule_element"])
+        tokens.add(f"近{nearest['molecule_element']}-{nearest.get('surface_element')}")
+    if row.get("repair_of") or "rigid_repair" in (decoded(row.get("flags"), []) or []):
+        tokens.add("修复")
+    if "periodic_image_close_contact" in (decoded(row.get("flags"), []) or []):
+        tokens.add("自像")
+    if row.get("axis_tilt_degrees") not in (None, ""):
+        tokens.add(f"{float(row['axis_tilt_degrees']):.0f}°")
+    return set(terms) <= {s.casefold() for s in tokens}
 
 
 def in_category(row, category):
@@ -67,6 +102,21 @@ def structure_id(file):
     return "structure:" + hashlib.sha256(str(file).encode("utf-8")).hexdigest()[:24]
 
 
+def generation_goal(metadata):
+    """A task can request training geometries even with no refinement at all."""
+    config = metadata.get("effective_config") or {}
+    return ((metadata.get("exported_selection") or {}).get("research_goal")
+            or (config.get("backend") or {}).get("research_goal") or BackendOptions.research_goal)
+
+
+def task_for_goal(goal):
+    if goal == "training_data":
+        return "single_point_energy_forces"
+    if goal == "structure_search":
+        return "geometry_optimization"
+    raise ValueError(f"未识别的科研用途：{goal}。请核对任务记录。")
+
+
 def _mapped_contact(edge, metadata):
     edge = dict(edge)
     for role in ("molecule", "surface"):
@@ -110,10 +160,11 @@ def augment_catalog(root, rows, metadata):
             if not isinstance(record, dict):
                 raise ValueError("backend.json 必须为对象")
             rid = manifest.parent.name
+            goal = record.get("research_goal") or (record.get("settings") or {}).get("research_goal") or generation_goal(metadata)
+            task = record.get("vasp_task") or task_for_goal(goal)
             rounds.append({"id": rid, "manifest": manifest.relative_to(root).as_posix(),
                            "model_mode": record.get("model_mode", "direct_relax"),
-                           "research_goal": record.get("research_goal", "structure_search"),
-                           "vasp_task": record.get("vasp_task", "geometry_optimization"),
+                           "research_goal": goal, "vasp_task": task,
                            "status": record.get("status"), "phase": record.get("phase"),
                            "resumable": is_resumable_screening(record),
                            "error": record.get("error") or record.get("model_skip_reason") or record.get("model_load_error"),
@@ -153,8 +204,7 @@ def augment_catalog(root, rows, metadata):
                                 if item.get("energy_eV") is not None and record.get("relative_energy_reference_eV") is not None else None,
                             "max_force_eV_per_angstrom": item.get("max_force_eV_per_angstrom"),
                             "model_mode": "single_point", "numerical_converged": None,
-                            "research_goal": record.get("research_goal", "structure_search"),
-                            "vasp_task": record.get("vasp_task", "geometry_optimization"),
+                            "research_goal": goal, "vasp_task": task,
                             "prediction_error": item.get("error") or item.get("prediction_reason"),
                             "energy_quantity": "same_system_single_point;not_adsorption_energy",
                             "models": record.get("models", []), "geometry_summary": item.get("geometry_summary"),
@@ -180,13 +230,16 @@ def augment_catalog(root, rows, metadata):
                            endpoint_classification=item.get("endpoint_classification"),
                            qualification=item.get("qualification"),
                            identity_guard=item.get("identity_guard"), secondary_force_evidence=item.get("secondary_force_evidence", []),
-                           content_sha256=item.get("sha256"),
+                           content_sha256=item.get("sha256"), sha256=item.get("sha256"),
+                           research_goal=goal, vasp_task=task, selection_refinement_id=rid,
                            model_mode=record.get("model_mode", "direct_relax"), geometry_summary=item.get("geometry_summary"),
                            ranking_evidence=next((r.get("ranking_evidence") for r in record.get("recommended", [])
                                                   if str(r.get("candidate_id")) == cid), None))
                 # Original placement diagnostics describe the parent, not a
                 # relaxed geometry that may no longer be a rigid rotation.
-                for key in ("orientation", "placement_score", "repair_of", "local_environment"):
+                for key in ("orientation", "placement_score", "repair_of", "local_environment",
+                            "axis_tilt_degrees", "axis_atoms", "axis_elements", "closest_self_image",
+                            "azimuth", "tilt", "roll", "min_image_distance"):
                     row["initial_" + key] = row.get(key)
                     row[key] = None
                 row["anchor_index"] = row["anchor_element"] = None
@@ -204,7 +257,12 @@ def augment_catalog(root, rows, metadata):
                 row["endpoint_metrics"] = metrics
                 row["nearest_pair"] = _mapped_contact(metrics["nearest_pair"], metadata) if metrics.get("nearest_pair") else None
                 row["min_surface_distance"] = (row["nearest_pair"] or {}).get("distance")
-                row["flags"] = [*decoded(base.get("flags"), []), *item.get("identity_events", [])]
+                row["closest_self_image"] = metrics.get("closest_self_image")
+                row["min_image_distance"] = metrics.get("min_image_distance")
+                row["flags"] = [f for f in decoded(base.get("flags"), []) if f != "periodic_image_close_contact"]
+                row["flags"].extend(item.get("identity_events", []))
+                if "periodic_image_close_contact" in (item.get("flags") or []):
+                    row["flags"].append("periodic_image_close_contact")
                 if item.get("geometry_reason"):
                     row["flags"].append(item["geometry_reason"])
                 if item.get("numerical_converged") is False:
@@ -222,8 +280,7 @@ def augment_catalog(root, rows, metadata):
                     rows.append(row)
                 row.setdefault("recommendations", []).append({"refinement_id": rid, "file": file,
                     "reason": selected.get("selection_reason"), "state": origin, "order": order,
-                    "research_goal": record.get("research_goal", "structure_search"),
-                    "vasp_task": record.get("vasp_task", "geometry_optimization"),
+                    "research_goal": goal, "vasp_task": task,
                     "coverage_regions": selected.get("coverage_regions"),
                     "selection_policy": selected.get("selection_policy"),
                     "selection_explanation": selected.get("selection_explanation")})
@@ -239,8 +296,15 @@ def augment_catalog(root, rows, metadata):
     active = Path(str(declared)).parent.name if declared else (rounds[-1]["id"] if rounds else None)
     # Default recommendations come from the declared active round. Older
     # rounds remain discoverable instead of being silently overwritten.
+    current = next((item for item in rounds if item["id"] == active), None)
     for row in rows:
-        if active in row.get("single_point_scores", {}):
+        if row["structure_state"] == "original" and current:
+            row.update(research_goal=current["research_goal"], vasp_task=current["vasp_task"],
+                       selection_refinement_id=active)
+        elif not row.get("research_goal"):
+            row["research_goal"] = generation_goal(metadata)
+            row["vasp_task"] = task_for_goal(row["research_goal"])
+        if row["structure_state"] == "original" and active in row.get("single_point_scores", {}):
             row.update(row["single_point_scores"][active])
             row["selection_reason"] = next((item["reason"] for item in row.get("recommendations", []) if item["refinement_id"] == active), None)
         row["active_recommended"] = any(r["refinement_id"] == active for r in row.get("recommendations", []))
@@ -250,7 +314,7 @@ def augment_catalog(root, rows, metadata):
                 numerical_converged=row.get("numerical_converged"), events=row.get("events", ()))
         row["needs_review"] = bool(decoded(row.get("flags"), []) or row.get("events")
                                    or (row.get("model_agreement") or {}).get("rank_span", 0))
-    return rows, {"refinement_runs": rounds, "active_refinement": active,
+    return rows, {"refinement_runs": rounds, "active_refinement": active, "generation_goal": generation_goal(metadata),
                   "catalog_warnings": warnings,
                   "default_view": "all" if metadata.get("exported_selection") else
                                   "recommended" if any(r["active_recommended"] for r in rows) else "original"}
@@ -288,6 +352,8 @@ def screening_summary(result, rows):
                 ml = f"{state}：{models}；预弛豫尝试 {attempts} 个，数值收敛 {counts.get('numerical_converged', 0)} 个{calls}。"
     elif active.get("requested_model_count"):
         ml = "ML 请求未完成：" + (active.get("error") or label(active.get("status"), "未记录原因"))
+    elif active.get("model_mode") == "single_point" and not counts.get("descriptor_candidates"):
+        ml = "ML 未启用，依据几何核验结果选样。能量和力未知。"
     else:
         ml = "ML 未启用；本轮推荐依据为 SOAP 几何多样性，未计算模型能量。"
     lines = [f"重点查看：推荐 {count} 个；候选库 {original_count} 个用于追溯。", ml,
@@ -333,7 +399,7 @@ def screening_summary(result, rows):
     return lines
 
 
-def view_rows(rows, view="all", refinement=None, active=None):
+def view_rows(rows, view="all", refinement=None, active=None, *, rounds=()):
     if view not in VIEWS:
         raise ValueError("结果视图：" + ", ".join(VIEWS))
     visible = [row for row in rows if
@@ -347,6 +413,9 @@ def view_rows(rows, view="all", refinement=None, active=None):
                  or view == "recommended" and any(r["refinement_id"] == (refinement or active)
                                                    for r in row.get("recommendations", [])))]
     target = refinement or active
+    # Some rounds only contain endpoints. Their original geometries still
+    # have a purpose, even when no score or recommendation exists for them.
+    source = next((item for item in rounds if item["id"] == target), None)
     result = []
     for row in visible:
         if view == "groups" and row.get("structure_state") == "pre_relaxed" and target and row.get("refinement_id") != target:
@@ -366,11 +435,19 @@ def view_rows(rows, view="all", refinement=None, active=None):
         if view == "groups" and (not row.get("similarity_group_id") or
                 str(row.get("group_representative_id")) != str(row.get("candidate_id"))):
             continue
-        recommendation = next((item for item in row.get("recommendations", []) if item["refinement_id"] == target), None)
+        selected_round = row.get("refinement_id") if row.get("structure_state") == "pre_relaxed" else target
+        if selected_round and selected_round != row.get("selection_refinement_id"):
+            row = dict(row, selection_refinement_id=selected_round)
+        recommendation = next((item for item in row.get("recommendations", []) if item["refinement_id"] == selected_round), None)
         if recommendation:
             row = dict(row, selection_reason=recommendation["reason"],
                        **{key: recommendation[key] for key in ("research_goal", "vasp_task", "coverage_regions", "selection_policy", "selection_explanation")
                           if key in recommendation})
+        if source and row.get("structure_state") == "original" and source.get("research_goal"):
+            goal = source["research_goal"]
+            task = source.get("vasp_task") or task_for_goal(goal)
+            if row.get("research_goal") != goal or row.get("vasp_task") != task:
+                row = dict(row, research_goal=goal, vasp_task=task)
         result.append(row)
     if view == "recommended" and any(row.get("model_mode") in {"single_point", "screen_relax"} for row in result):
         result.sort(key=lambda row: next((item.get("order", 0) for item in row.get("recommendations", [])

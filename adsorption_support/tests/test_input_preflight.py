@@ -121,3 +121,26 @@ def test_start_cannot_bypass_preflight_by_invoking_callback_directly(state):
     app._begin_task.assert_not_called()
     assert app.status.get() == "check me"
     assert app._queue_surface_preview.call_count == (1 if state == "pending" else 0)
+
+
+def test_only_latest_molecular_preview_can_set_hash_and_sdf_anchors(tmp_path):
+    app = gui.AdsorptionApp.__new__(gui.AdsorptionApp)
+    settings = dict(gui.DEFAULTS, poscar=str(Path(gui.__file__).parent / "examples/POSCAR_Cu111"),
+                    adsorbate=str(tmp_path / "molecule.sdf"), output=str(tmp_path / "out"))
+    for field in ("repeat", "azimuths", "tilts", "rolls", "distance_scales"):
+        settings[field] = gui._display(settings[field])
+    app.values = {k: Value(v) for k, v in settings.items()}
+    app._identity_revision, app._closing = 2, False
+    app._update_identity, app._update_molecule_action = Mock(), Mock()
+    app._update_generation_inputs, app._refresh_start_state = Mock(), Mock()
+    app._apply_pending_site_scope = lambda: True
+    app._settings_snapshot = lambda: {k: v.get() for k, v in app.values.items()}
+    confirmed = {"path": settings["adsorbate"], "sha256": "a"*64, "size_bytes": 100}
+    key = app._identity_key()
+    app._accept_identity_preview(2, key, {"source_file_identity": confirmed, "sdf_anchors": [2]}, None)
+    app._accept_identity_preview(1, key, {"source_file_identity": {}, "sdf_anchors": [1]}, None)
+    app._surface_validation = {"status": "ready", "source_file_identity": {"sha256": "b"*64}}
+    config = app.collect_config()
+    assert config["confirmed_surface_file"] == app._surface_validation["source_file_identity"]
+    assert config["confirmed_molecule_file"] == confirmed
+    assert config["options"]["anchors"] == "2"

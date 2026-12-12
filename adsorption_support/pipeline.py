@@ -27,14 +27,15 @@ from adsorption_support.equivalence import ContactEquivalence, StructuralNovelty
 from adsorption_support.geometry import surface_frame, unwrap_slab, boundary_conditions
 from adsorption_support.reporting import write_reports
 from adsorption_support.screening import ContactScreen, EXTREME_OVERLAP_RADIUS_FRACTION, periodic_export_screen
-from adsorption_support.identity import identity_text, with_identity
+from adsorption_support.identity import MoleculeFileChanged, identity_text, with_identity
 from adsorption_support.poscar_writer import CandidatePoscarWriter
-from adsorption_support.provenance import generation_provenance
+from adsorption_support.provenance import file_identity, generation_provenance
 from adsorption_support.runtime_budget import current_budget, resource_limited, peak_rss_bytes, FitBudgetExceeded
-from adsorption_support.surface_input import inspect_surface, preflight_text, read_surface_structure
+from adsorption_support.surface_input import inspect_surface, preflight_text
+from adsorption_support.input_preflight import read_surface_snapshot
+from adsorption_support.workflow import PRESET_VERSION as SCIENTIFIC_DEFAULTS_VERSION
 
 
-SCIENTIFIC_DEFAULTS_VERSION = "unified-science-4.1"
 ADAPTIVE_SEARCH_VERSION = "periodic-adaptive-search-1.1"
 STRUCTURAL_SEARCH_VERSION = "periodic-adaptive-structural-search-1.0"
 
@@ -181,6 +182,9 @@ def _mapped_metrics(metrics, index_map, slab_count):
                 "molecule_poscar_index": index_map[slab_count + int(pair["molecule_index"])],
                 "surface_poscar_index": index_map[int(pair["surface_index"])]}
     result = dict(metrics)
+    if pair := metrics.get("closest_self_image"):
+        result["closest_self_image"] = {**pair, "poscar_pair": [
+            index_map[slab_count + int(i) - 1] for i in pair["atom_pair"]]}
     for key in ("nearest_pair", "nearest_unexpected_pair"):
         if key in result:
             result[key] = mapped(result[key])
@@ -230,7 +234,8 @@ def _stopped_preparation(output, source, sampling, *, status, reason):
 @resource_limited
 def generate_periodic(poscar, adsorbate, output, *, sampling, site_types, repeat,
                       offline, seed, optimize, make_plot, log, cancel_event,
-                      progress, resolver, formula, plotter, backend=None):
+                      progress, resolver, formula, plotter, backend=None, confirmed_molecule_file=None,
+                      confirmed_surface_file=None):
     say = log or print
     stage = "读取结构"
     scientific_version = SCIENTIFIC_DEFAULTS_VERSION
@@ -262,7 +267,7 @@ def generate_periodic(poscar, adsorbate, output, *, sampling, site_types, repeat
     report_stage("读取结构")
     if sampling.geometry_mode == "particle" and repeat != (1, 1, 1):
         raise ValueError("独立颗粒不进行周期扩胞，请使用 repeat=1,1,1。")
-    slab = read_surface_structure(poscar, mode=sampling.geometry_mode)
+    slab, surface_identity = read_surface_snapshot(poscar, sampling.geometry_mode, confirmed_surface_file)
     input_slab_atom_count = len(slab)
     if sampling.surface_region_indices and max(sampling.surface_region_indices) > input_slab_atom_count:
         raise ValueError(f"表面选区编号必须介于 1 和输入基底原子数 {input_slab_atom_count}。")
@@ -290,9 +295,24 @@ def generate_periodic(poscar, adsorbate, output, *, sampling, site_types, repeat
     screen = ContactScreen(slab, sampling)
     export_screen = periodic_export_screen(slab, sampling)
     output.mkdir(parents=True, exist_ok=True)
+    if confirmed_molecule_file is not None:
+        try:
+            # A CIF input may also carry a ::component=<n> selector.
+            current = file_identity(confirmed_molecule_file["path"])
+        except OSError as error:
+            raise MoleculeFileChanged(f"分子文件已无法读取，已停止生成。请重新选择文件。{error}") from error
+        if current != confirmed_molecule_file:
+            raise MoleculeFileChanged("分子文件已变化，已停止生成。请重新核对物种、锚点和电子态。")
     molecule, source = resolver(adsorbate, output / "molecule_cache.json", offline, seed, False)
+    if confirmed_molecule_file is not None and source.get("source_file_identity") != confirmed_molecule_file:
+        raise MoleculeFileChanged("解析时分子文件发生变化，已停止生成。请重新核对物种、锚点和电子态。")
     molecule, source = with_identity(molecule, source, charge=sampling.molecular_charge,
                                      multiplicity=sampling.molecular_multiplicity)
+    if anchors := source["identity"].get("sdf_anchors"):
+        from .geometry import select_anchors
+        if sampling.anchors != "heavy" and set(select_anchors(molecule, sampling.anchors)) != {i-1 for i in anchors}:
+            raise ValueError(f"允许锚点与 SDF 声明 {anchors} 冲突，请核对文件或使用声明的锚点。")
+        sampling.anchors = ",".join(map(str, anchors))
     # Persist the exact public inputs and normalized dataclass options used by
     # this run.  ``task_store.cli_argv`` can turn this record back into safe
     # argv tokens later; it never executes the command.
@@ -311,7 +331,8 @@ def generate_periodic(poscar, adsorbate, output, *, sampling, site_types, repeat
     if backend is not None:
         effective_config["backend"] = backend.as_dict()
     source = {**source, "surface_preflight": surface_preflight,
-              **generation_provenance(poscar, source, effective_config=effective_config)}
+              **generation_provenance(poscar, source, effective_config=effective_config,
+                                      surface_identity=surface_identity)}
     if cancel_event is not None and cancel_event.is_set():
         return _cancelled_preparation(output, source, sampling)
     say(f"算法 {scientific_version}：周期几何候选＋按结合方式分层采样。")
@@ -324,6 +345,9 @@ def generate_periodic(poscar, adsorbate, output, *, sampling, site_types, repeat
         energy_window=sampling.energy_window,
         prune_energy=sampling.energy_prune, reference_policy=sampling.conformer_policy)
     molecule = conformers[0]
+    uncertain_graph = conformer_info.get("graph_status") == "inference_failed"
+    if uncertain_graph:
+        say("无法从坐标核实分子连接，保留输入几何并标为待复核。请检查断连、键长、电荷或提供带键的 SDF。")
     symbols = [site.specie.symbol for site in molecule]
     allocation = conformer_info.get("budget_allocation")
     if allocation:
@@ -386,15 +410,22 @@ def generate_periodic(poscar, adsorbate, output, *, sampling, site_types, repeat
             "substrate_mapping_tolerance_A": sampling._substrate_symmetry.slab_tolerance,
             "distance_contract": "exact_per_edge_values", "normal_vector_tolerance": 1e-7,
             "max_entries": 512, "max_contracts": 64, "approximate_symmetry_deletes_poses": False}}
+    selected_images = {}
     if sampling.selected_site_ids:
-        from .site_constraints import restrict_sites
+        from .site_constraints import image_summary, relative_site_images, restrict_sites, target_groups
         complete_count = len(sites)
+        if sampling.site_selection_mode != "reference" and 2 <= len(sampling.selected_site_ids) <= 3:
+            chosen = [s for s in sites if s["site_id"] in sampling.selected_site_ids]
+            if len(chosen) != len(sampling.selected_site_ids):
+                raise ValueError("所选位点身份不属于当前基底位点库。")
+            selected_images = relative_site_images(chosen, slab.lattice.matrix, slab.lattice.pbc,
+                                                   sampling.site_image_policy)
+            say("所选伙伴及镜像 (a,b) 和中心间距\n" + image_summary(selected_images))
         sites, pool, combinations = restrict_sites(sites, sampling.selected_site_ids,
-            sampling.site_selection_mode, sampling.site_combinations)
+            sampling.site_selection_mode, sampling.site_combinations, images=selected_images)
         sampling._selected_endpoint_pool = pool
         sampling._selected_site_combinations = combinations
-        from .site_constraints import endpoint_key
-        sampling._selected_site_groups = [{endpoint_key(a) for a in s["surface_atoms"]} for s in sites]
+        sampling._selected_site_groups = list(target_groups(sites, selected_images).values())
         site_backend_info = {**(site_backend_info or {}), "selected_site_ids": list(sampling.selected_site_ids),
                              "complete_catalog_count": complete_count, "selected_count": len(sites),
                              "selection_mode": sampling.site_selection_mode, "combinations": sampling.site_combinations}
@@ -637,6 +668,17 @@ def generate_periodic(poscar, adsorbate, output, *, sampling, site_types, repeat
                     centers = {(edge["surface_index"], tuple(edge["image"])) for edge in contacts}
                     binding_mode += "_chelate" if len(centers) == 1 else "_cross_center"
                 flags = sorted(set(variant.get("flags", []) + site.get("flags", [])))
+                if uncertain_graph:
+                    flags.append("molecular_graph_unverified")
+                # Only a diatomic has an unambiguous directed axis in input order.
+                # Measure the final coordinates even for a repair or a free rotation.
+                axis_tilt = None
+                if len(coords) == 2:
+                    axis = np.subtract(coords[1], coords[0])
+                    length = np.linalg.norm(axis)
+                    if length > 1e-10:
+                        cosine = np.dot(axis, variant["normal"]) / length
+                        axis_tilt = float(np.degrees(np.arccos(np.clip(cosine, -1., 1.))))
                 record = {
                     "candidate_id": cid, "sampled_id": sampled_id,
                     "site_type": site["site_type"], "site_index": site["site_index"],
@@ -651,6 +693,9 @@ def generate_periodic(poscar, adsorbate, output, *, sampling, site_types, repeat
                     "anchor_poscar_indices": [index_map[len(slab) + anchor] for anchor in anchors],
                     "conformer_id": conformer.properties.get("conformer_id", 0),
                     "azimuth": variant.get("azimuth"), "tilt": variant.get("tilt"),
+                    "axis_tilt_degrees": axis_tilt,
+                    "axis_atoms": [1, 2] if axis_tilt is not None else None,
+                    "axis_elements": symbols[:2] if axis_tilt is not None else None,
                     "roll": variant.get("roll"),
                     "orientation": variant.get("orientation"),
                     "torsion_fit": variant.get("torsion_fit"),
@@ -706,7 +751,14 @@ def generate_periodic(poscar, adsorbate, output, *, sampling, site_types, repeat
                     match = strict.match_or_add(coords, contacts, side=record["surface_side"], file=filename)
                     if match:
                         reason = "duplicate"
+                        if not match["target_partners_match"]:
+                            # Preserve the other hypothesis without spending another
+                            # POSCAR or recommendation slot on identical coordinates.
+                            representative = rows[match["index"]]
+                            representative.setdefault("alternate_target_ids", []).append(cid)
                         record.update(representative_file=match["file"],
+                                      target_partners_match=match["target_partners_match"],
+                                      match_permutation=match["permutation"],
                                       adsorbate_max_displacement=match["max_displacement"],
                                       adsorbate_rmsd=match["rmsd"],
                                       match_operation_index=match["operation_index"],
@@ -802,6 +854,12 @@ def generate_periodic(poscar, adsorbate, output, *, sampling, site_types, repeat
             "orientations": getattr(sampling, "_orientation_reduction_work", None),
             "contact_seeds": getattr(sampling, "_prefit_registry", {}).get("work"),
             "scope": "proven_seed_equivalence;never_expanded_to_unvisited_physical_directions"})
+    if sampling.selected_site_ids and sampling.site_selection_mode != "reference":
+        from .site_constraints import scope_diagnostics
+        scope = scope_diagnostics(selected_images, work, stats)
+        assessment["site_constraints"] = scope
+        if scope.get("guidance"):
+            say(scope["guidance"])
     (run / "coverage.json").write_text(_json(assessment) + "\n", encoding="utf-8")
     say(coverage_text(assessment))
     for item in coverage:
@@ -904,7 +962,8 @@ def generate_periodic(poscar, adsorbate, output, *, sampling, site_types, repeat
                            + ("Bounded rigid/torsion joint contact fitting. " if sampling.joint_torsions else "Rigid contact placement. ")),
         "coverage_note": ("Adaptive budget counts constraint-filtered raw poses before repair; reference poses precede an unskipped Sobol suffix; unvisited strata and exhausted generators remain recorded. No energy convergence or complete-search claim."
                           if adaptive else "Per-stratum budget limits sampled poses; observed site counts and generator exhaustion are recorded. No claim that all orientations or conformations were enumerated."),
-        "screening_policy": "contact-integrity-repair-1;geometry validity separate from target contact status;bounded contact-constrained refit;geometry-only variants retained as exploration;all fits share work budget",
+        "screening_policy": "contact-integrity-repair-2;internal and periodic overlap checks;geometry validity separate from target contact status;bounded contact-constrained refit;geometry-only variants retained as exploration;all fits share work budget",
+        "self_image_warning": "below sum of ASE van der Waals radii, fallback 1.45 times covalent sum; missing means outside query or not measured",
         "extreme_overlap_radius_fraction": EXTREME_OVERLAP_RADIUS_FRACTION,
         "slab_atom_count": len(slab), "adsorbate_atom_count": len(molecule),
         "substrate_poscar_indices": [index_map[i] for i in range(len(slab))],

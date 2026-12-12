@@ -15,10 +15,8 @@ import json
 from rdkit import Chem
 from rdkit.Chem import AllChem, rdMolDescriptors
 
-from .identity import FORMULA_SMILES, normalize_known_formula, parse_smiles, with_identity
-
-
-SPIN_MULTIPLICITY_PROPERTY = "AdsorptionSpinMultiplicity"
+from .identity import (AMBIGUOUS_INPUTS, DIATOMIC_SMILES, FORMULA_SMILES, SPIN_MULTIPLICITY_PROPERTY,
+                       normalize_known_formula, parse_smiles, sdf_declarations, with_identity)
 
 
 class DrawingAtomError(ValueError):
@@ -97,7 +95,13 @@ def _graph_from_text(value):
     if value.casefold().startswith("smiles:"):
         return parse_smiles(value[7:].strip())
     formula = normalize_known_formula(value).casefold()
-    return parse_smiles(FORMULA_SMILES.get(formula, value))
+    if formula in AMBIGUOUS_INPUTS:
+        raise ValueError(AMBIGUOUS_INPUTS[formula])
+    if formula.startswith("name:"):
+        formula = normalize_known_formula(value[5:].strip()).casefold()
+        if formula in DIATOMIC_SMILES:
+            return parse_smiles(DIATOMIC_SMILES[formula])
+    return parse_smiles("[C]" if formula == "c" else FORMULA_SMILES.get(formula, value))
 
 
 def drawing_from_source(value):
@@ -125,13 +129,13 @@ def drawing_from_source(value):
 
 def drawing_from_molecule(molecule, *, keep_layout=False):
     # Convert the molecule's stereo assignments into wedge and hash directions.
-    anchors = molecule.GetProp("AdsorptionAnchors") if molecule.HasProp("AdsorptionAnchors") else ""
+    anchors, declared = sdf_declarations(molecule)
     if not (keep_layout and molecule.GetNumConformers() and not molecule.GetConformer().Is3D()):
         AllChem.Compute2DCoords(molecule)
     Chem.WedgeMolBonds(molecule, molecule.GetConformer())
-    result = {"atoms": [], "bonds": [], "anchors": [int(token) - 1 for token in anchors.split()]}
-    if molecule.HasProp(SPIN_MULTIPLICITY_PROPERTY):
-        multiplicity = _declared_multiplicity(molecule.GetProp(SPIN_MULTIPLICITY_PROPERTY), Chem.AddHs(molecule))
+    result = {"atoms": [], "bonds": [], "anchors": [index - 1 for index in anchors]}
+    if declared is not None:
+        multiplicity = _declared_multiplicity(declared, Chem.AddHs(molecule))
         if multiplicity is not None:
             result["spin_multiplicity"] = multiplicity
     conf = molecule.GetConformer()
