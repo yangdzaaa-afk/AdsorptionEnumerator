@@ -194,6 +194,40 @@ def test_shortlist_keeps_model_winners_and_high_energy_geometric_exploration():
     assert [r['candidate_id'] for r in shortlist(changed, features, tables, 3)[0]] == [r['candidate_id'] for r in chosen]
 
 
+def test_secondary_pool_reaches_a_distinct_geometry_outside_the_primary_prefix():
+    from adsorption_support.staged_screening import _secondary_pool
+    from adsorption_support.tests.test_selection_groups import row
+    rows = [row(i, float(i)) for i in range(12)]
+    rows[-1]["geometry_summary"]["side"] = "bottom"
+    result = _secondary_pool(rows, 6, [3], None)
+    ids = [r["candidate_id"] for r in result]
+    assert len(set(ids)) == len(ids) == 6
+    assert ids[0] == 3 and 0 in ids and 11 in ids
+    assert _secondary_pool(rows[::-1], 6, [3], None) == result
+
+
+def test_energy_first_only_for_admitted_unrestricted_endpoints():
+    from adsorption_support.geometry import SamplingOptions
+    from adsorption_support.staged_screening import _global_endpoint_search
+    from adsorption_support.selection_groups import search_plan
+    from adsorption_support.tests.test_selection_groups import row, feature
+    admission = BackendOptions().admission
+    assert _global_endpoint_search(SamplingOptions(), admission)
+    assert not _global_endpoint_search(SamplingOptions(), {**admission, "contact_mode": "anchors"})
+    for change in ({"required_anchor_indices": (1,)}, {"selected_site_ids": ("site",)},
+                   {"binding_kinds": ("single",)}, {"surface_region_indices": (2,)}):
+        assert not _global_endpoint_search(SamplingOptions(**change), admission)
+    rows = [dict(row(1, 0.), status="evaluated", contact_status="contact_preserved"),
+            dict(row(2, -2.), status="evaluated", contact_status="contact_lost")]
+    features = [feature(0), feature(.5)]
+    assert search_plan(rows, features, 1, 0.)["indices"] == [0]
+    assert search_plan(rows, features, 1, 0., prefer_target_contacts=False)["indices"] == [1]
+    tables = [[{"candidate_id": 1, "energy_eV": 0., "status": "evaluated"},
+               {"candidate_id": 2, "energy_eV": -2., "status": "evaluated"}]]
+    plan = search_plan(rows, features, 1, 0., model_tables=tables*2, prefer_target_contacts=False)
+    assert plan["indices"] == [1]
+
+
 def test_admission_config_validation_and_staged_controls():
     from adsorption_support.workflow import screening_plan_text
     from adsorption_support.workflow_controls import fields, from_values

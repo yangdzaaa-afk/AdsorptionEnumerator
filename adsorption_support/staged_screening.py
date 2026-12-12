@@ -29,7 +29,7 @@ from .equivalence import graph_permutations
 from .models import LocalModelCalculator
 from .provenance import package_versions
 from .runtime_budget import current_budget, resource_limited, ModelEvaluationBudget
-from .selection_groups import search_plan, pose_summary, training_pool_ids
+from .selection_groups import geometry_plan, search_plan, pose_summary, training_pool_ids
 from .single_point import accepted_rows, safe_source, scoring_atoms, screen_single_points
 from .task_store import atomic_json
 
@@ -91,6 +91,30 @@ def input_identity(run, metadata, settings, injected=False):
             "implementation": implementation, "packages": packages, "model_runtimes": runtimes}
     encoded = json.dumps(data, sort_keys=True, ensure_ascii=False, allow_nan=False).encode()
     return hashlib.sha256(encoded).hexdigest()
+
+
+def _secondary_pool(rows, limit, exploration_ids, cancel_event):
+    """Interleave model minima with score-blind coverage before a shared call cap."""
+    by_id = {r["candidate_id"]: r for r in rows}
+    selected = {cid: by_id[cid] for cid in exploration_ids if cid in by_id}
+    primary = sorted(rows, key=lambda row: (row["energy_eV"], row["candidate_id"]))
+    coverage = geometry_plan(rows, limit, "structure_search", cancel_event=cancel_event)
+    for low, index in zip(primary, coverage["indices"]):
+        for row in (low, rows[index]):
+            if len(selected) >= limit:
+                break
+            selected[row["candidate_id"]] = row
+        if len(selected) >= limit:
+            break
+    return list(selected.values())[:limit]
+
+
+def _global_endpoint_search(sampling, admission):
+    """Only intact, admitted near-surface endpoints can use energy-first ranking."""
+    from .geometry import SamplingOptions
+    return (admission["contact_mode"] == "near_surface" and sampling.anchors in ("heavy", "all")
+            and not (sampling.required_anchor_indices or sampling.selected_site_ids or sampling.surface_region_indices)
+            and set(sampling.binding_kinds) == set(SamplingOptions().binding_kinds))
 
 
 def secondary_scores(root, rows, configs, metadata, factory, check_cancel, *, evaluation_budget=None):
@@ -336,11 +360,20 @@ def screen_relax(run, settings, *, cancel_event=None, log=None, calculator_facto
                 max(1, math.ceil(settings.relaxation_budget * settings.bypass_fraction)))) if settings.bypass_fraction else []
             reps = list(dict.fromkeys([*independent, *reps, *scored.get("descriptor_candidate_ids", [])]))[:settings.descriptor_budget]
             pool = [{**originals[cid], "energy_eV": score_by_id[cid].get("energy_eV", math.inf),
+                     "contact_class": score_by_id[cid]["contact_class"],
                      "geometry_summary": score_by_id[cid]["geometry_summary"]} for cid in reps]
-            # Secondary models evaluate a bounded pool before the final choice.
+            # Keep the existing evaluation ceiling, but sample beyond the
+            # primary order. The descriptor cap and upstream exclusions remain.
             tables = [[{"candidate_id": r["candidate_id"], "energy_eV": r["energy_eV"], "status": "evaluated"}
                        for r in pool if math.isfinite(r["energy_eV"])]]
-            extra, models, calls = secondary_scores(run, pool[:3 * settings.relaxation_budget],
+            second_pass = []
+            if len(settings.models) > 1:
+                second_pass = _secondary_pool(pool, 3 * settings.relaxation_budget, independent, cancel_event)
+                record["secondary_pool"] = {
+                    "policy": "primary_and_geometry_interleaved", "eligible_geometries": len(score_by_id),
+                    "descriptor_pool_size": len(pool), "limit": 3 * settings.relaxation_budget,
+                    "ordered_candidate_ids": [r["candidate_id"] for r in second_pass]}
+            extra, models, calls = secondary_scores(run, second_pass,
                 settings.models[1:], metadata, factory, check_cancel, evaluation_budget=evaluation_budget)
             record["models"] = scored["models"] + models
             record["secondary_evaluations"] = record.get("secondary_evaluations", 0) + sum(model.get("single_point_force_evaluations", 0) for model in models)
@@ -447,11 +480,14 @@ def screen_relax(run, settings, *, cancel_event=None, log=None, calculator_facto
             item["geometry_summary"] = row["geometry_summary"]
             endpoints.append(row)
         if endpoints:
+            global_search = _global_endpoint_search(sampling, settings.admission)
+            record["endpoint_ranking"] = "intact_near_surface_energy" if global_search else "target_contact_first"
             with FeatureStore(directory) as features:
                 interface_features(slab, symbols, endpoints, feature_store=features, cancel_event=cancel_event, **settings.soap)
                 plan = search_plan([{**row, "status": "evaluated"} for row in endpoints], features,
                                     settings.selection_budget, settings.bypass_fraction,
-                                    model_tables=tables, thresholds=settings.grouping, permutations=permutations, cancel_event=cancel_event)
+                                    model_tables=tables, thresholds=settings.grouping, permutations=permutations, cancel_event=cancel_event,
+                                    prefer_target_contacts=not global_search)
             from .contact_quality import annotate_plan
             annotate_plan(plan, endpoints)
             record["final_selection"] = plan

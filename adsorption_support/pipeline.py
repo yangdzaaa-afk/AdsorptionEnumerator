@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections import Counter, deque, OrderedDict
 from contextlib import ExitStack
 import csv
+import heapq
 from dataclasses import asdict
 from datetime import datetime, timezone
 import json
@@ -33,7 +34,7 @@ from adsorption_support.runtime_budget import current_budget, resource_limited, 
 from adsorption_support.surface_input import inspect_surface, preflight_text, read_surface_structure
 
 
-SCIENTIFIC_DEFAULTS_VERSION = "unified-science-4.0"
+SCIENTIFIC_DEFAULTS_VERSION = "unified-science-4.1"
 ADAPTIVE_SEARCH_VERSION = "periodic-adaptive-search-1.1"
 STRUCTURAL_SEARCH_VERSION = "periodic-adaptive-structural-search-1.0"
 
@@ -54,6 +55,49 @@ def _json(value):
             return str(item)
         raise TypeError(type(item).__name__)
     return json.dumps(value, ensure_ascii=False, default=convert, allow_nan=False)
+
+
+def _balance_site_budget(streams, allocations, weights, cap):
+    """Trade depth only from environments already funded for a full first pass.
+
+    One grant per stratum remains protected. A site available through multiple
+    modes/directions counts once. This is a planning target, not a visit.
+    """
+    environments = [s.get("environment") for s in streams]
+    pools = {}
+    balance = Counter()
+    for env, stream, n in zip(environments, streams, allocations, strict=True):
+        directions = stream.get("physical_directions")
+        if not directions:
+            return allocations
+        pools.setdefault(env, set()).update(site for site, _ in directions)
+        balance[env] += n
+    balance.subtract({env: len(pool) for env, pool in pools.items()})
+    donors = [(-n/weights[i], -i) for i, n in enumerate(allocations)
+              if n > 1 and balance[environments[i]] > 0]
+    receivers = [(n/weights[i], i) for i, n in enumerate(allocations)
+                 if n < cap and balance[environments[i]] < 0]
+    heapq.heapify(donors)
+    heapq.heapify(receivers)
+    while donors and receivers:
+        i, j = -donors[0][1], receivers[0][1]
+        if balance[environments[i]] <= 0:
+            heapq.heappop(donors)
+            continue
+        if balance[environments[j]] >= 0:
+            heapq.heappop(receivers)
+            continue
+        heapq.heappop(donors)
+        heapq.heappop(receivers)
+        balance[environments[i]] -= 1
+        balance[environments[j]] += 1
+        allocations[i] -= 1
+        allocations[j] += 1
+        if allocations[i] > 1:
+            heapq.heappush(donors, (-allocations[i]/weights[i], -i))
+        if allocations[j] < cap:
+            heapq.heappush(receivers, (allocations[j]/weights[j], j))
+    return allocations
 
 
 def _plan(streams, sampling, *, seed=61453):
@@ -80,10 +124,11 @@ def _plan(streams, sampling, *, seed=61453):
                 grants[order[:remaining]] = 1
             allocations += grants
             remaining -= int(grants.sum())
-        return total, allocations.tolist()
-    allocations = [total // len(streams) + (i < total % len(streams))
-                   for i in range(len(streams))]
-    return total, allocations
+        allocations = allocations.tolist()
+    else:
+        allocations = [total // len(streams) + (i < total % len(streams))
+                       for i in range(len(streams))]
+    return total, _balance_site_budget(streams, allocations, weights, sampling.budget_per_stratum)
 
 
 def prepare_contact_modes(molecule, slab, sites, sampling):
@@ -780,7 +825,7 @@ def generate_periodic(poscar, adsorbate, output, *, sampling, site_types, repeat
     metadata = {
         **source, "schema_version": "adsorption-enumerator-3.2",
         "scientific_defaults_version": scientific_version,
-        "search_algorithm_version": _adaptive_version(sampling) if adaptive else "stratified-contact-budget-3",
+        "search_algorithm_version": _adaptive_version(sampling) if adaptive else "stratified-contact-budget-4",
         "boundary_conditions": boundary_conditions(slab),
         "molecular_freedoms": conformer_info.get("molecular_freedoms"),
         "force_field_qualification": conformer_info.get("force_field_qualification"),

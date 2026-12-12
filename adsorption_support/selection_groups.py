@@ -141,6 +141,11 @@ def training_plan(candidates, features, limit, *, cancel_event=None):
             "scientific_training_value_measured": False}
 
 
+def _search_priorities(candidates, prefer_target_contacts):
+    from .contact_quality import search_priority
+    return [search_priority(row) if prefer_target_contacts else 0 for row in candidates]
+
+
 def multimodel_plan(candidates, features, tables, limit, exploration_fraction, *, exploration_ids=(), **kwargs):
     """Select within one budget using separate model rankings and geometry groups.
 
@@ -198,13 +203,13 @@ def multimodel_plan(candidates, features, tables, limit, exploration_fraction, *
     window = base["thresholds"]["energy_window_eV"]
     secondary, winner_ids = [], []
     model_pools = []
-    from .contact_quality import search_priority
+    priorities = _search_priorities(candidates, kwargs.get("prefer_target_contacts", True))
     for model_index, table in enumerate(valid[1:], 1):
-        ordered = sorted(table, key=lambda cid: (search_priority(candidates[ids[cid]]), table[cid], cid))
+        ordered = sorted(table, key=lambda cid: (priorities[ids[cid]], table[cid], cid))
         if ordered:
             winner_ids.append((model_index, ordered[0]))
         model_pools.append([ids[cid] for cid in ordered
-                           if search_priority(candidates[ids[cid]]) == search_priority(candidates[ids[ordered[0]]])
+                           if priorities[ids[cid]] == priorities[ids[ordered[0]]]
                            and table[cid] <= table[ordered[0]]+window+1e-10])
     for rank in range(max(map(len, model_pools), default=0)):
         secondary.extend(pool[rank] for pool in model_pools if rank < len(pool))
@@ -461,12 +466,12 @@ def geometry_difference(first, second, thresholds, permutations):
 
 
 def grouped_plan(candidates, features, limit, exploration_fraction, *, thresholds=None,
-                 permutations=None, cancel_event=None, progress=None):
+                 permutations=None, cancel_event=None, progress=None, prefer_target_contacts=True):
     if len(candidates) != len(features):
         raise ValueError("候选与描述符数量不一致。")
     settings = {**DEFAULTS, **(thresholds or {})}
-    from .contact_quality import search_priority
-    ordered = sorted(range(len(candidates)), key=lambda i:(search_priority(candidates[i]), candidates[i]["energy_eV"], candidates[i]["candidate_id"]))
+    priorities = _search_priorities(candidates, prefer_target_contacts)
+    ordered = sorted(range(len(candidates)), key=lambda i:(priorities[i], candidates[i]["energy_eV"], candidates[i]["candidate_id"]))
     groups, memberships, means = [], {}, []
     for number, i in enumerate(ordered, 1):
         if cancel_event is not None and cancel_event.is_set():
@@ -507,11 +512,11 @@ def grouped_plan(candidates, features, limit, exploration_fraction, *, threshold
     if not ordered:
         return {"indices": [], "reasons": {}, "groups": [], "memberships": {}, "selection_details": {}}
     minimum_energy = candidates[ordered[0]]["energy_eV"]
-    best_quality = search_priority(candidates[ordered[0]])
+    best_quality = priorities[ordered[0]]
     representatives = [group["index"] for group in groups]
-    primary = [i for i in representatives if search_priority(candidates[i]) == best_quality
+    primary = [i for i in representatives if priorities[i] == best_quality
                and candidates[i]["energy_eV"] <= minimum_energy+settings["energy_window_eV"]+1e-10]
-    exploratory = [i for i in representatives if search_priority(candidates[i]) > best_quality
+    exploratory = [i for i in representatives if priorities[i] > best_quality
                    or minimum_energy+settings["energy_window_eV"] < candidates[i]["energy_eV"]
                    <= minimum_energy+2*settings["energy_window_eV"]+1e-10]
     size = min(int(limit), len(groups))
@@ -548,7 +553,7 @@ def grouped_plan(candidates, features, limit, exploration_fraction, *, threshold
                     if energy_first else (-minimum[j], candidates[j]["energy_eV"], candidates[j]["candidate_id"])))
             add(i, reason)
 
-    quality_varies = any(search_priority(row) != best_quality for row in candidates)
+    quality_varies = any(priority != best_quality for priority in priorities)
     add(ordered[0], "group_target_contact_minimum" if quality_varies else "group_global_minimum")
     take(primary, size-extra, "group_low_energy_diversity", energy_first=True)
     # Exploration is capped, never fills empty low-energy slots with high energy.

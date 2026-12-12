@@ -9,7 +9,7 @@ from .backend_config import BackendOptions, load_backend_config, skips_soap_and_
 from .geometry import resolve_search_strategy
 
 
-PRESET_VERSION = "unified-science-4.0"
+PRESET_VERSION = "unified-science-4.1"
 STARTUP_NOTICE = (f"推荐基线：{PRESET_VERSION}。所有参数和流程开关都可以修改，并非固定不变；"
                   "加载或修改设置后，以开始前显示的实际步骤、预算与输出位置为准。")
 

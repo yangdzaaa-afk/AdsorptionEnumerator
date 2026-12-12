@@ -161,7 +161,7 @@ def test_pipeline_local_global_share_budget_and_replay_options(program, tmp_path
                               optimize=False, make_plot=False, site_types=["ontop"],
                               options=settings, log=lambda _: None)
     metadata, rows = read_result(result)
-    assert metadata["scientific_defaults_version"] == "unified-science-4.0"
+    assert metadata["scientific_defaults_version"] == "unified-science-4.1"
     raw_ids = {r["sampled_id"] for r in rows}
     assert len(raw_ids) == result["stats"]["sampled"] == metadata["adaptive_search"]["sampled"] <= 48
     local = [r for r in rows if r.get("local_proposal")]

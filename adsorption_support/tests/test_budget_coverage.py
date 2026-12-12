@@ -20,6 +20,40 @@ def sites(count=1, directions=1):
         for i in range(count)]
 
 
+def test_budget_moves_only_spare_depth_and_counts_each_site_once():
+    streams = [{"environment": env, "physical_directions": [(f"{env}{i}", j)
+                for i in range(n) for j in range(3)]} for env, n in (("rare", 1), ("large", 8)) for _ in range(2)]
+    assert pipeline._plan(streams, SamplingOptions(max_candidates=10, budget_per_stratum=4)) == (10, [1, 1, 4, 4])
+    assert pipeline._plan(streams, SamplingOptions(max_candidates=12, budget_per_stratum=4)) == (12, [2, 2, 4, 4])
+
+
+def test_streams_share_real_visits_across_modes_scales_and_conformers():
+    pool = sites(6)
+    for i, site in enumerate(pool):
+        site.update(environment="terrace", exact_equivalence_id=i//2, approximate_equivalence_id=0)
+    audit = DirectionVisits(pool)
+    options = SamplingOptions(distance_scales=(.9, 1., 1.1), chemistry_policy="geometry")
+    options._direction_visits = audit
+    streams = []
+    for ci in range(2):
+        molecule = Molecule(["O", "N"], [[0, 0, 0], [0, 0, 1.2]], properties={"conformer_id": ci})
+        streams.extend(binding.pose_streams(molecule, pool, [{"kind": "single", "anchors": (ci,)}], options))
+    audit.plan(streams)
+    assert not audit.events
+    seen = []
+    for stream in streams:
+        pose = next(stream["generator"])
+        seen.append(pose["site"]["site_index"])
+        audit.record("sampled", pose["site"], mode=pose["mode"], scale=pose["distance_scale"])
+    assert len({i//2 for i in seen[:3]}) == 3
+    assert sorted(seen) == list(range(6))
+    for index, stream in zip(seen, streams, strict=True):
+        # Deferred sites remain available once breadth has been exhausted.
+        assert sorted([index]+[next(stream["generator"])["site"]["site_index"] for _ in range(5)]) == list(range(6))
+        stream["close"]()
+    assert audit.summary()["sampled_site_count"] == 6
+
+
 def test_thousand_region_strata_never_fit_or_archive_before_32_allocated_draws(monkeypatch):
     work = {"fit_evaluations": 0, "fit_evaluation_budget": 32}
     archive = []
@@ -65,6 +99,21 @@ def test_empty_region_stream_reassigns_budget_without_counting_a_raw_pose(monkey
     assert coverage[1]["sampled"] == coverage[1]["allocation"] == 1
     for stream in streams:
         stream["close"]()
+
+
+def test_same_region_in_three_distance_streams_visits_three_distinct_directions():
+    pool = sites(directions=10)
+    options = SamplingOptions(direction_budget_policy="regions_v1", distance_scales=(.9, 1., 1.1))
+    audit = options._direction_visits = DirectionVisits(pool)
+    streams = binding.pose_streams(Molecule(["O"], [[0, 0, 0]]), pool,
+                                  [{"kind": "single", "anchors": (0,)}], options)
+    audit.plan(streams)
+    for stream in streams:
+        pose = next(stream["generator"])
+        audit.record("sampled", pose["site"], mode=pose["mode"], scale=pose["distance_scale"])
+        stream["close"]()
+    assert audit.summary()["sampled_direction_count"] == 3
+    assert audit.summary()["sampled_site_count"] == 1
 
 
 def test_one_sample_in_a_shared_region_is_one_of_ten_physical_directions():

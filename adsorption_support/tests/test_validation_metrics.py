@@ -22,6 +22,20 @@ def test_relative_energy_errors_remove_only_common_offset_and_preserve_pairwise_
         relative_energy_errors([1], [2])
 
 
+def test_matched_panel_reports_rank_reversals_but_not_pipeline_attrition_or_basin_recall():
+    from adsorption_support.reference_validation import ranking_diagnostics
+    report = ranking_diagnostics([0., .1, 1., 2.], [9., 8., 7., 6.], ks=(2, 5), energy_window_eV=.2)
+    assert report["spearman_rho"] == pytest.approx(-1.)
+    assert report["low_count"] == 2
+    assert report["cutoffs"][0]["missed_low_fraction"] == 1.
+    assert report["cutoffs"][0]["best_energy_gap_eV"] == 1.
+    assert report["cutoffs"][1]["missed_low_count"] is None
+    assert not report["pipeline_false_elimination_measured"] and not report["DFT_basin_recall_measured"]
+    ties = ranking_diagnostics([0., .1], [1., 1.], ks=(1,), energy_window_eV=0.)
+    assert ties["spearman_rho"] is None
+    assert ties["cutoffs"][0]["unmeasured_reason"] == "tied_cutoff"
+
+
 def test_model_metric_protocol_binds_geometry_method_weights_and_rejects_synthetic_samples(tmp_path):
     # The read callback is a protocol stub. No DFT result/report is produced.
     structure = Structure(Lattice.cubic(10), ["Cu", "O"], [[0, 0, 0], [0, 0, .2]])
@@ -45,6 +59,9 @@ def test_model_metric_protocol_binds_geometry_method_weights_and_rejects_synthet
     assert metric["relative_energy"] is None and not metric["relative_energy_measured"]
     assert metric["force_component_MAE_eV_A"] == pytest.approx(1 / 6)
     assert metric["force_component_RMSE_eV_A"] == pytest.approx(np.sqrt(1 / 6))
+    prediction["forces_eV_A"] = [[1., 0., 0.]]
+    assert not evaluate()["measured"]
+    prediction["forces_eV_A"].append([0., 0., 0.])
     prediction["synthetic"] = True
     assert not evaluate()["measured"]
     prediction["synthetic"] = False

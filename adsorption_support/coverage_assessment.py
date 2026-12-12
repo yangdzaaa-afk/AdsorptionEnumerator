@@ -5,7 +5,7 @@ from collections import Counter, defaultdict
 from .contact_quality import LABELS, fields
 
 
-VERSION = "search-coverage-audit-4"
+VERSION = "search-coverage-audit-5"
 
 
 def direction_key(site):
@@ -43,6 +43,52 @@ class DirectionVisits:
         self.modes, self.scales = Counter(), Counter()
         self.planned_modes, self.planned_scales = set(), set()
         self.planned_patterns, self.patterns = set(), Counter()
+        self.site_draws = Counter()
+        self.exact_classes = {direction_key(s)[0]: s["exact_equivalence_id"]
+                              for s in sites if s.get("exact_equivalence_id") is not None}
+        self.sampled_classes = set()
+        self.direction_modes = set()
+
+    @staticmethod
+    def _mode_key(mode):
+        return mode["kind"], tuple(mode["anchors"]), mode.get("interaction_type", "chemical")
+
+    def direction_priority(self, site, mode):
+        key = direction_key(site)
+        if not self.events.get(key, {}).get("sampled"):
+            return 0
+        return 2 if (key, self._mode_key(mode)) in self.direction_modes else 1
+
+    def site_order(self, sites, mode, cancel=None):
+        """Defer repeats within a stratum without consuming another stratum's poses.
+
+        Recheck the shared ledger after each yield. Only actual draws advance
+        coverage. Failed generators stay local to this stream. No product of
+        sites and unstarted strata is built, and every member remains eligible.
+        """
+        opened = set()
+        # A strict class precedes its additional sites. Once every site
+        # has been tried, revisit first for a new direction or binding mode.
+        for phase in ("class", "site", "direction", "mode", "remaining"):
+            if len(opened) == len(sites):
+                return
+            for i, site in enumerate(sites):
+                if cancel is not None and cancel.is_set():
+                    raise InterruptedError("位点生成已取消。")
+                if i in opened:
+                    continue
+                identity = direction_key(site)[0]
+                if phase == "class" and (identity in self.site_draws or
+                        self.exact_classes.get(identity) in self.sampled_classes):
+                    continue
+                if phase == "site" and identity in self.site_draws:
+                    continue
+                if phase in ("direction", "mode"):
+                    priority = 0 if phase == "direction" else 1
+                    if all(self.direction_priority(s, mode) > priority for s in site.get("_direction_members", [site])):
+                        continue
+                opened.add(i)
+                yield site
 
     def plan(self, streams):
         for stream in streams:
@@ -57,8 +103,13 @@ class DirectionVisits:
         key = direction_key(site)
         self.events[key][event] += 1
         if event == "sampled":
+            self.site_draws[key[0]] += 1
+            if key[0] in self.exact_classes:
+                self.sampled_classes.add(self.exact_classes[key[0]])
             if mode is not None:
-                self.modes[(mode["kind"], tuple(mode["anchors"]), mode.get("interaction_type", "chemical"))] += 1
+                mode_key = self._mode_key(mode)
+                self.modes[mode_key] += 1
+                self.direction_modes.add((key, mode_key))
                 self.patterns[mode.get("contact_pattern")] += 1
             self.scales[scale] += 1
         if proof is not None and len(self.witnesses[key]) < 4:
@@ -103,6 +154,9 @@ class DirectionVisits:
         sampled = {key for key in self.planned if self.events[key]["sampled"]}
         planned_sites, sampled_sites = {k[0] for k in self.planned}, {k[0] for k in sampled}
         return {"planned_site_count": len(planned_sites), "sampled_site_count": len(sampled_sites),
+            "sampled_direction_mode_count": len(self.direction_modes),
+            "sampled_exact_class_count": len(self.sampled_classes) if self.exact_classes else None,
+            "planned_exact_class_count": len(set(self.exact_classes.values())) if self.exact_classes else None,
             "site_visit_fraction": len(sampled_sites)/len(planned_sites) if planned_sites else None,
             "unsampled_site_ids": sorted(planned_sites-sampled_sites),
             "planned_direction_count": len(self.planned), "sampled_direction_count": len(sampled),

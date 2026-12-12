@@ -4,6 +4,7 @@ Finite failures never become global site priorities or physical exclusions.
 Inputs, visits and resource limits are recorded. No ML or DFT is performed.
 """
 import argparse
+import hashlib
 from collections import Counter, deque
 from copy import deepcopy
 from dataclasses import asdict
@@ -53,6 +54,24 @@ def native_controls(sites):
     return result
 
 
+def audit_order(sites):
+    """Cycle source sets and coarse environments within the same group cap."""
+    sources = {}
+    for site in sorted(sites, key=lambda s: s["site_id"]):
+        environment = json.dumps(site.get("budget_group", site.get("environment")), sort_keys=True)
+        groups = sources.setdefault(tuple(sorted(site["sources"])), {})
+        groups.setdefault(environment, deque()).append(site)
+    active = deque(deque(groups.values()) for groups in sources.values())
+    while active:
+        groups = active.popleft()
+        members = groups.popleft()
+        yield members.popleft()
+        if members:
+            groups.append(members)
+        if groups:
+            active.append(groups)
+
+
 def audit_case(case, metadata, molecule, slab, *, budget=12, seed=17, conformers=None,
                options=None, site_limit=None, adsorbate_id="input", substrate_symmetry=None):
     sites = deepcopy(metadata["sites"])
@@ -72,7 +91,7 @@ def audit_case(case, metadata, molecule, slab, *, budget=12, seed=17, conformers
         "non_native_exclusive": [s for s in sites if len(s["sources"]) == 1 and s["sources"] != ["native"]]})
     rows = []
     for group, candidates in groups.items():
-        for rank, site in enumerate(sorted(candidates, key=lambda s: s["site_id"])):
+        for rank, site in enumerate(audit_order(candidates)):
             started = time.perf_counter()
             counts, mode_visits, scale_visits = Counter(), Counter(), Counter()
             visits = DirectionVisits([site])
@@ -144,6 +163,7 @@ def audit_case(case, metadata, molecule, slab, *, budget=12, seed=17, conformers
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--comparison", type=Path, required=True)
+    parser.add_argument("--case-manifest", type=Path, help="与 compare_search 使用相同的冻结清单")
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--budget-per-site", type=int, default=12)
     parser.add_argument("--adsorbates", nargs="+", choices=tuple(ADSORBATES), default=list(ADSORBATES))
@@ -155,7 +175,11 @@ def main(argv=None):
         parser.error("budgets, conformers and optional site limit must be positive")
     root = args.comparison.resolve().parent
     report = json.loads(args.comparison.read_text(encoding="utf-8"))
-    manifest = json.loads((root/"frozen_inputs/cases.json").read_text(encoding="utf-8"))
+    manifest_path = args.case_manifest or root/"frozen_inputs/cases.json"
+    raw = manifest_path.read_bytes()
+    if hashlib.sha256(raw).hexdigest() != report["case_manifest_sha256"]:
+        raise ValueError("位点审核清单与基准运行不一致。")
+    manifest = json.loads(raw)
     program, results = load_program(), []
     cache_directory = args.output.parent/"molecule-caches"
     cache_directory.mkdir(parents=True, exist_ok=True)
@@ -163,7 +187,10 @@ def main(argv=None):
     for case in manifest["cases"]:
         run = next(r for r in report["results"] if r["case_id"] == case["case_id"] and r["strategy"] == "stratified")
         metadata = json.loads((Path(run["output"])/"metadata.json").read_text(encoding="utf-8"))
-        slab, _, _ = prepare_substrate(root/"frozen_inputs"/case["poscar"], mode=case["sampling"]["geometry_mode"])
+        substrate = manifest_path.parent/case["poscar"]
+        if hashlib.sha256(substrate.read_bytes()).hexdigest() != run["independent_input"]["slab_sha256"]:
+            raise ValueError("位点审核基底与基准运行不一致。")
+        slab, _, _ = prepare_substrate(substrate, mode=case["sampling"]["geometry_mode"])
         symmetry = SubstrateSymmetry(slab)
         for name in args.adsorbates:
             molecule, source = program.resolve("smiles:"+ADSORBATES[name], cache_directory/(name+".json"), True, run["seed"], False)
@@ -181,7 +208,8 @@ def main(argv=None):
             results.append(result)
             print(json.dumps({"case_id": case["case_id"], "adsorbate": name, "summary": result["summary"]}), flush=True)
     args.output.parent.mkdir(parents=True, exist_ok=True)
-    args.output.write_text(json.dumps({"version": "bounded-site-adsorbate-audit-3", "results": results,
+    args.output.write_text(json.dumps({"version": "bounded-site-adsorbate-audit-4", "results": results,
+        "sampling_order": "source_set_then_environment_round_robin", "case_manifest_sha256": report["case_manifest_sha256"],
         "budget_per_site": args.budget_per_site, "site_limit_per_group": args.site_limit_per_group,
         "scope": "native_controls_and_exclusive_proposals;shared_production_geometry_and_periodic_export_gate;per_site_strict_counts",
         "unmatched_meaning": "bounded_observation;no_global_site_priority_change;no_physical_exclusion_proof",

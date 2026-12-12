@@ -42,6 +42,28 @@ def test_merge_preserves_flags_exposure_and_direction_evidence_independent_of_or
     assert all(e["sources"] == ["spatial"] for e in side["observations"])
 
 
+def test_limited_audit_alternates_sources_then_environments():
+    from tools.audit_site_quality import audit_order
+    sites = [{"site_id": i, "sources": [source], "budget_group": env}
+             for i, (source, env) in enumerate([("a", 0), ("a", 0), ("a", 1), ("b", 0)])]
+    assert [s["site_id"] for s in audit_order(reversed(sites))] == [0, 3, 2, 1]
+
+
+def test_backend_coverage_distinguishes_topology_environment_and_actual_match():
+    from adsorption_support.search_benchmark import site_candidate_audit
+    slab, native, spatial = slab_and_records()
+    merged = site_backends.merge_sites(slab, [native, spatial])[0]
+    sites = [dict(merged, site_id=str(i), budget_group=str(i)) for i in range(3)]
+    records = [{"reference_site_id": str(i), "geometry_valid": True, "contact_status": status}
+               for i, status in enumerate(("contact_preserved", "contact_lost"))]
+    report = site_candidate_audit(sites, records)["by_source"]["spatial"]
+    coverage = report["all_contributions"]["coverage"]
+    assert coverage["proposed"] == {"sites": 3, "topologies": 1, "environments": 3}
+    assert coverage["sampled"]["environments"] == 2
+    assert coverage["target_preserved"]["sites"] == 1
+    assert report["exclusive_contributions"]["sites"] == 0
+
+
 def test_merged_new_exposure_reaches_actual_multidentate_neighbor_search():
     slab, native, spatial = slab_and_records()
     merged = site_backends.merge_sites(slab, [native, spatial])

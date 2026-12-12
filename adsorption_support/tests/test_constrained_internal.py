@@ -53,6 +53,16 @@ def test_fixed_anchor_ring_proposal_replays_and_rejects_tampered_anchor_motion()
         replay_training_coords(parent["coords"], tampered)
 
 
+@pytest.mark.parametrize("smiles", ["[C-]#[O+]", "O=C=O", "n1ccccc1"])
+def test_rigid_graph_does_not_spend_internal_fit_budget(smiles):
+    mol = molecule(smiles)
+    graph = Chem.MolFromMolBlock(mol.properties["source_molblock"], removeHs=False)
+    diagnostics = {"fit_evaluation_budget": 0}
+    assert not list(constrained_internal_samples(mol.cart_coords, graph, [0], 2, seed=17, diagnostics=diagnostics))
+    assert diagnostics.get("fit_evaluations", 0) == 0
+    assert diagnostics["constrained_internal_skipped"]
+
+
 def test_global_work_budget_and_cooperative_cancel_apply_inside_force_field():
     mol = molecule("OCCO")
     graph = Chem.MolFromMolBlock(mol.properties["source_molblock"], removeHs=False)

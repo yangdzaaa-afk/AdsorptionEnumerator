@@ -128,6 +128,10 @@ def constrained_internal_samples(coords, graph, anchors, count, *, seed, max_eva
     if len(original) > 256:
         unavailable("bounded_internal_sampler_atom_limit_256")
         return
+    freedoms = molecular_freedoms(graph)
+    if not any(freedoms[key] for key in ("rotatable_groups", "flexible_rings", "terminal_hydrogen_groups")):
+        unavailable("no_rotatable_bond_flexible_ring_or_terminal_hydrogen")
+        return
     reference = Chem.Mol(graph)
     reference.RemoveAllConformers()
     conformer = Chem.Conformer(len(original))

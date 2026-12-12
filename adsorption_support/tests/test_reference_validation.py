@@ -46,6 +46,16 @@ def test_independent_reference_filter_audit_is_offline_and_does_not_prune_deposi
     assert 0 <= row["sampled"] <= 1
 
 
+def test_reference_rejoins_bonded_atoms_across_cell_without_changing_the_graph():
+    case = next(c for c in references()["cases"] if len(c["molecular_symbols"]) >= 3)
+    slab, molecule = load_reference(case)
+    wrapped = np.asarray(case["reference_coords"]).copy()
+    wrapped[1] += slab.lattice.matrix[0] - slab.lattice.matrix[1]
+    _, recovered = load_reference({**case, "reference_coords": wrapped.tolist()})
+    np.testing.assert_allclose(recovered.cart_coords, molecule.cart_coords, atol=1e-8)
+    assert recovered.properties == molecule.properties
+
+
 def test_reference_matcher_preserves_slab_and_a_single_coherent_image():
     case = references()["cases"][0]
     slab, molecule = load_reference(case)

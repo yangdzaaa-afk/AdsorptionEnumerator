@@ -1082,6 +1082,9 @@ def _observed_direction_poses(generator, site, options):
 def _site_poses(conformer, site, mode, options, rng, surface_atoms, tree, periodic=None):
     streams = []
     members = site.get("_direction_members", [site])
+    audit = _option(options, "_direction_visits", None)
+    if audit is not None and len(members) > 1:
+        members = sorted(members, key=lambda member: audit.direction_priority(member, mode))
     for member, raw_normal in ((member, normal) for member in members
                               for normal in member.get("normals", [member.get("normal", [0, 0, 1])])):
         normal = _unit(raw_normal)
@@ -1095,7 +1098,6 @@ def _site_poses(conformer, site, mode, options, rng, surface_atoms, tree, period
             streams.append(_face_poses(conformer, member, mode, options, normal, rng, surface_atoms, periodic))
         streams[-1] = _observed_direction_poses(streams[-1], member, options)
     for pose in _round_robin(streams):
-        audit = _option(options, "_direction_visits", None)
         if mode["kind"] in {"pair", "triple"}:
             from .site_constraints import pose_allowed
             if not pose_allowed(pose, options):
@@ -1216,10 +1218,8 @@ def _lazy_site_poses(conformer, sites, mode, options, rng, atoms, tree, periodic
                      selected_surface, region, seed_identity, diagnostics):
     """Materialize site generators only on their first round-robin visit.
 
-    Creating _site_poses does not consume RNG. This preserves the eager
-    round-robin sequence, including shared RNG ordering, without allocating
-    a generator/options copy for every site before the first raw draw.
-    Stream descriptors and site lists are still finite, eager metadata.
+    The phase advances in stream opening order. The physical site order
+    reacts to other streams' actual draws, never to planned allocations.
     """
     active = deque()
     cancel = _option(options, "_cancel_event", None)
@@ -1229,7 +1229,9 @@ def _lazy_site_poses(conformer, sites, mode, options, rng, atoms, tree, periodic
             raise InterruptedError("位点生成已取消。")
 
     try:
-        for site_rank, site in enumerate(sites):
+        visits = _option(options, "_direction_visits", None)
+        order = visits.site_order(sites, mode, cancel) if visits is not None else sites
+        for site_rank, site in enumerate(order):
             check()
             site_options = copy(options)
             values = {"orientation_phase": int(_option(options, "orientation_phase", 0)) + site_rank,

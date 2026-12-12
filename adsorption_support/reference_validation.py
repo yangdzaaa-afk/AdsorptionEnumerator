@@ -50,6 +50,31 @@ def _canonical_reference_bytes(path):
     return Path(path).read_bytes().replace(b"\r\n", b"\n")
 
 
+def _bonded_image(lattice, graph, coords):
+    """Reconstruct one finite molecular image using only declared bonds.
+
+    A ring must close in the same image. Never independently wrap atoms
+    during RMSD matching, or infer connectivity from a desired match.
+    """
+    frac = lattice.get_fractional_coords(coords)
+    shifts = {0: np.zeros(3, dtype=int)}
+    pending = [0]
+    while pending:
+        i = pending.pop()
+        for neighbor in graph.GetAtomWithIdx(i).GetNeighbors():
+            j = neighbor.GetIdx()
+            _, image = lattice.get_distance_and_image(frac[i], frac[j])
+            shift = shifts[i] + image
+            if j not in shifts:
+                shifts[j] = shift
+                pending.append(j)
+            elif not np.array_equal(shifts[j], shift):
+                raise ValueError("参考分子的周期键映射不闭合。")
+    if len(shifts) != len(coords):
+        raise ValueError("参考分子包含未连接的片段，无法确定共同周期镜像。")
+    return coords + np.asarray([shifts[i] for i in range(len(coords))]) @ lattice.matrix
+
+
 def load_reference(case):
     original = Structure(case["lattice"], case["substrate_symbols"], case["substrate_coords"], coords_are_cartesian=True)
     slab = unwrap_slab(original)
@@ -63,6 +88,7 @@ def load_reference(case):
         raise ValueError("reference graph/coordinate identity mismatch")
     if not np.isfinite(coords).all():
         raise ValueError("reference has nonfinite coordinates")
+    coords = _bonded_image(original.lattice, graph, coords)
     molecule = Molecule(case["molecular_symbols"], coords, charge=Chem.GetFormalCharge(graph),
                         properties={"source_molblock": case["gas_graph_molblock"],
                                     "graph_source": "curated_explicit_reference_template", "graph_confidence": "provided"})
@@ -261,7 +287,13 @@ def audit_dft_results(path, *, ks=(5, 10, 20), energy_window_eV=.25):
                 result["qualification"]["eligible"] = False
                 result["qualification"]["reasons"].append("终点元素、原子角色或晶胞与独立输入不匹配。")
                 return None
-            molecule = Molecule(expected_molecule, full.cart_coords[adsorbate],
+            try:
+                coords = _bonded_image(full.lattice, molecular_graph, full.cart_coords[adsorbate])
+            except ValueError as error:
+                result["qualification"]["eligible"] = False
+                result["qualification"]["reasons"].append(str(error))
+                return None
+            molecule = Molecule(expected_molecule, coords,
                 charge=Chem.GetFormalCharge(molecular_graph), properties={"source_molblock": case["adsorbate_molblock"]})
             return full.cart_coords[substrate], molecule
 
@@ -360,7 +392,8 @@ def audit_dft_results(path, *, ks=(5, 10, 20), energy_window_eV=.25):
                 "raw_pose_budget": selection["raw_pose_budget"], "same_independent_input": comparable,
                 "selection_lineage": lineage, "lineage_context_matches": context_matches,
                 "results": results, "metrics": measurements})
-        row["model_validation"] = audit_model_predictions(case.get("model_validation_samples", []), read, path.parent)
+        row["model_validation"] = audit_model_predictions(case.get("model_validation_samples", []), read, path.parent,
+                                                         ks=ks, energy_window_eV=energy_window_eV)
         report["cases"].append(row)
     report["summaries"] = summarize_dft_trials(report["cases"])
     return report
@@ -400,14 +433,48 @@ def relative_energy_errors(reference, predicted):
     reference, predicted = np.asarray(reference, dtype=float), np.asarray(predicted, dtype=float)
     if reference.shape != predicted.shape or reference.ndim != 1 or len(reference) < 2 or not np.isfinite([reference, predicted]).all():
         raise ValueError("相对能量误差需要至少两个对应且有限的能量。")
-    indices = np.triu_indices(len(reference), k=1)
-    errors = ((predicted[:, None] - predicted) - (reference[:, None] - reference))[indices]
-    return {"pair_count": len(errors), "MAE_eV": float(np.mean(np.abs(errors))),
-            "RMSE_eV": float(np.sqrt(np.mean(errors ** 2))),
-            "maximum_absolute_error_eV": float(np.max(np.abs(errors)))}
+    # Every pairwise error is a difference of residuals. In sorted order
+    # residual i contributes positively i times and negatively n-1-i times.
+    residual = np.sort(predicted - reference)
+    n = len(residual)
+    pairs = n*(n-1)//2
+    centered = residual - residual.mean()
+    return {"pair_count": pairs, "MAE_eV": float((2*np.arange(n)-n+1) @ centered / pairs),
+            "RMSE_eV": float(np.sqrt(n * (centered @ centered) / pairs)),
+            "maximum_absolute_error_eV": float(residual[-1]-residual[0])}
 
 
-def audit_model_predictions(samples, read_dft, base):
+def ranking_diagnostics(reference, predicted, *, ks, energy_window_eV):
+    """Matched geometries only. A truncated panel cannot measure pipeline attrition."""
+    from scipy.stats import rankdata
+    ref, pred = np.asarray(reference, dtype=float), np.asarray(predicted, dtype=float)
+    if (ref.ndim != 1 or ref.shape != pred.shape or len(ref) < 2 or not np.isfinite([ref, pred]).all() or not ks
+            or not np.isfinite(energy_window_eV) or energy_window_eV < 0
+            or any(isinstance(k, bool) or not isinstance(k, int) or k < 1 for k in ks)):
+        raise ValueError("排序审核需要可比的有限能量、非负窗口和正整数 K。")
+    rho = (float(np.corrcoef(rankdata(ref), rankdata(pred))[0, 1])
+           if np.ptp(ref) and np.ptp(pred) else None)
+    low = ref <= ref.min() + energy_window_eV
+    cutoffs = []
+    for k in sorted(set(ks)):
+        # Do not invent an order inside a tie at the cut, or silently use a smaller K.
+        reason = None
+        if k > len(ref):
+            reason = "insufficient_pairs"
+        else:
+            mask = pred <= np.partition(pred, k-1)[k-1]
+            if mask.sum() != k:
+                reason = "tied_cutoff"
+        cutoffs.append({"K": k, "unmeasured_reason": reason,
+                        "missed_low_count": None if reason else int((low & ~mask).sum()),
+                        "missed_low_fraction": None if reason else float((~mask)[low].mean()),
+                        "best_energy_gap_eV": None if reason else float(ref[mask].min()-ref.min())})
+    return {"spearman_rho": rho, "low_count": int(low.sum()), "energy_window_eV": energy_window_eV,
+            "cutoffs": cutoffs, "scope": "matched_geometry_panel_only",
+            "pipeline_false_elimination_measured": False, "DFT_basin_recall_measured": False}
+
+
+def audit_model_predictions(samples, read_dft, base, *, ks=(5, 10, 20), energy_window_eV=.25):
     """Measure only matching, reviewed real prediction/DFT geometry pairs. No models are run or enabled."""
     from .provenance import file_identity
     groups, excluded = {}, []
@@ -422,20 +489,24 @@ def audit_model_predictions(samples, read_dft, base):
                     or prediction.get("source_kind") != "existing_model_evaluation"
                     or not sample.get("reviewed_by") or not sample.get("evidence")):
                 raise ValueError("缺少真实合格 DFT、模型预测或独立审核证据。")
-            if (prediction.get("geometry_sha256") != dft.get("final_geometry_sha256")
+            if (not dft.get("final_geometry_sha256") or not dft.get("method_sha256")
+                    or prediction.get("geometry_sha256") != dft.get("final_geometry_sha256")
                     or prediction.get("reference_method_sha256") != dft.get("method_sha256")):
                 raise ValueError("模型与 DFT 几何、原子顺序或参考方法不可比。")
             model = prediction.get("scientific_model_id")
             weights = prediction.get("weights_sha256", "")
-            if not isinstance(model, str) or not model or len(weights) != 64:
+            if (not isinstance(model, str) or not model or not isinstance(weights, str) or len(weights) != 64
+                    or any(c not in "0123456789abcdef" for c in weights)):
                 raise ValueError("模型科学身份或权重指纹缺失。")
             forces, target = np.asarray(prediction["forces_eV_A"], dtype=float), np.asarray(dft["forces_eV_A"], dtype=float)
             energy = float(prediction["energy_eV"])
-            if forces.shape != target.shape or forces.ndim != 2 or forces.shape[1] != 3 or not np.isfinite(forces).all() or not np.isfinite(energy):
-                raise ValueError("模型返回的能量、力或原子对应无效。")
             full = Structure.from_dict(dft["final_structure"])
+            if (forces.shape != target.shape or forces.shape != (len(full), 3)
+                    or not np.isfinite([forces, target]).all() or not np.isfinite([energy, dft["energy_eV"]]).all()):
+                raise ValueError("模型返回的能量、力或原子对应无效。")
             composition = tuple(str(site.specie) for site in full)
-            key = (model, weights, dft["method_sha256"], composition)
+            cell = tuple(full.lattice.matrix.ravel())
+            key = (model, weights, dft["method_sha256"], composition, cell)
             group = groups.setdefault(key, {"reference": [], "prediction": [], "force_errors": [], "geometries": set()})
             if dft["final_geometry_sha256"] in group["geometries"]:
                 raise ValueError("相同模型和 DFT 几何重复，不能扩大验证样本数。")
@@ -446,12 +517,15 @@ def audit_model_predictions(samples, read_dft, base):
         except (OSError, ValueError, KeyError, TypeError) as error:
             excluded.append(str(error))
     results = []
-    for (model, weights, method, _), group in groups.items():
+    for (model, weights, method, composition, cell), group in groups.items():
         errors = np.asarray(group["force_errors"])
         results.append({"scientific_model_id": model, "weights_sha256": weights, "reference_method_sha256": method,
+            "ordered_species": list(composition), "cell_angstrom": np.asarray(cell).reshape(3, 3).tolist(),
             "geometry_count": len(group["reference"]),
             "relative_energy_measured": len(group["reference"]) >= 2, "forces_measured": True,
             "relative_energy": relative_energy_errors(group["reference"], group["prediction"]) if len(group["reference"]) >= 2 else None,
+            "ranking": ranking_diagnostics(group["reference"], group["prediction"], ks=ks,
+                energy_window_eV=energy_window_eV) if len(group["reference"]) >= 2 else None,
             "force_component_MAE_eV_A": float(np.mean(np.abs(errors))),
             "force_component_RMSE_eV_A": float(np.sqrt(np.mean(errors ** 2))),
             "force_component_count": len(errors), "force_scope": "ordered_all_atom_Cartesian_components",
@@ -461,6 +535,7 @@ def audit_model_predictions(samples, read_dft, base):
 
 
 def audit_case(case, *, policy="chon", budget=256, rmsd_limit=.75, max_displacement_limit=1.25):
+    from .coverage_assessment import DirectionVisits
     start = time.perf_counter()
     slab, molecule = load_reference(case)
     settings = SamplingOptions.from_dict({"chemistry_policy": policy, "conformers": 1,
@@ -471,6 +546,7 @@ def audit_case(case, *, policy="chon", budget=256, rmsd_limit=.75, max_displacem
     settings._generation_work = {"fit_evaluations": 0}
     from adsorption_support.sites import enumerate_periodic_sites
     sites = enumerate_periodic_sites(slab, off_symmetry=0)
+    visits = settings._direction_visits = DirectionVisits(sites)
     surface = annotate_surface_sites(slab, sites)
     raw_modes = enumerate_binding_modes(molecule, include_donor_hydrogens=policy == "chon")
     modes, molecular = apply_chemistry_policy(molecule, _graph(molecule), raw_modes, policy)
@@ -497,6 +573,7 @@ def audit_case(case, *, policy="chon", budget=256, rmsd_limit=.75, max_displacem
               "contact_status_counts": {}, "successful_repairs": 0}
     try:
         streams = pose_streams(molecule, sites, modes, settings, slab=slab)
+        visits.plan(streams)
         if not streams:
             result["status"] = "no_streams"
             return result
@@ -525,8 +602,10 @@ def audit_case(case, *, policy="chon", budget=256, rmsd_limit=.75, max_displacem
             continue
         coverage[si]["sampled"] += 1
         result["sampled"] += 1
+        visits.record("sampled", pose["site"], mode=pose["mode"], scale=pose.get("distance_scale"))
         pending.append(si)
         for variant in screen.variants(pose, case["molecular_symbols"], molecule=molecule):
+            visits.screen(pose["site"], variant)
             result["checked"] += 1
             if variant["reason"] is not None:
                 continue
@@ -539,6 +618,9 @@ def audit_case(case, *, policy="chon", budget=256, rmsd_limit=.75, max_displacem
                 best = measured
             if measured[0] <= rmsd_limit and measured[1] <= max_displacement_limit:
                 result["covered"] = True
+    for stream in streams:
+        stream["close"]()
+    result["physical_visits"] = visits.summary(raw_budget_reached=result["sampled"] >= budget)
     if np.isfinite(best[0]):
         result.update(best_rmsd=best[0], best_max_displacement=best[1])
     result["wall_seconds"] = time.perf_counter() - start

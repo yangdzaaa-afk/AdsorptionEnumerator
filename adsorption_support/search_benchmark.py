@@ -21,6 +21,12 @@ def site_candidate_audit(sites, records):
     by_site = {}
     for row in records:
         by_site.setdefault(row.get("reference_site_id"), []).append(row)
+    def coverage(values):
+        return {"sites": len(values),
+                "topologies": len({topology_key(s) for s in values}),
+                "environments": len({json.dumps(s.get("budget_group", s.get("environment")), sort_keys=True)
+                                     for s in values if s.get("budget_group", s.get("environment")) is not None})}
+
     sources = sorted({source for site in sites for source in site["sources"]})
     result = {}
     for source in sources:
@@ -28,7 +34,12 @@ def site_candidate_audit(sites, records):
         exclusive = [s for s in pool if s["sources"] == [source]]
         def summary(values):
             poses = [r for s in values for r in by_site.get(s["site_id"], [])]
-            return {"sites": len(values), "visited_sites": sum(s["site_id"] in by_site for s in values),
+            visited = [s for s in values if s["site_id"] in by_site]
+            matched = [s for s in visited if any(r.get("geometry_valid") and r.get("contact_status") == "contact_preserved"
+                                                for r in by_site[s["site_id"]])]
+            return {"sites": len(values), "visited_sites": len(visited),
+                "coverage": {"proposed": coverage(values), "sampled": coverage(visited),
+                             "target_preserved": coverage(matched)},
                 "common_probe_contact_sites": sum(site_quality(s)["common_probe_contact_directions"] > 0 for s in values),
                 "finite_range_only_sites": sum(site_quality(s)["finite_range_accessible_directions"] > 0
                     and site_quality(s)["verified_accessible_directions"] == 0 for s in values),
@@ -39,7 +50,7 @@ def site_candidate_audit(sites, records):
                 "independent_outputs": sum(bool(r.get("file")) for r in poses)}
         result[source] = {"all_contributions": summary(pool), "exclusive_contributions": summary(exclusive)}
     topologies = Counter(repr(topology_key(s)) for s in sites)
-    return {"version": "reference-site-candidate-quality-1", "sites": len(sites),
+    return {"version": "reference-site-candidate-quality-2", "sites": len(sites),
         "strict_equivalence_groups": len({s.get("exact_equivalence_id", s["site_id"]) for s in sites}),
         "same_topology_position_variants": sum(count-1 for count in topologies.values()),
         "by_source": result, "scope": "reference_site_attribution;source_counts_overlap;unvisited_are_unmeasured;no_DFT"}
