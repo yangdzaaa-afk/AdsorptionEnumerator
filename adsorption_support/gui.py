@@ -527,6 +527,7 @@ class AdsorptionApp:
         self._identity_after_id = None
         self._identity_worker = None
         self._identity_ready_key = None
+        self._generation_identity = None
         self._identity_error = None
         self.task_store = TaskStore()
         history = self.task_store.load()
@@ -661,7 +662,7 @@ class AdsorptionApp:
         self.mode_filter = tk.StringVar(root, value="全部")
         self.environment_filter = tk.StringVar(root, value="全部")
         self.result_detail = tk.StringVar(root, value="选中构型后显示预期接触关系、标记和修复来源。")
-        self.status = tk.StringVar(root, value="选择 POSCAR 并输入分子，然后开始生成。")
+        self.status = tk.StringVar(root, value="生成前请核对基底、吸附物和起点预算。")
         self.identity_text = tk.StringVar(root, value="分子身份尚未解析；输入变化后自动解析，确认显示的物种后开始生成。")
         self.input_identity = tk.StringVar(root, value="输入名称、SMILES、CAS 或选择分子文件。")
         self.surface_check_text = tk.StringVar(root, value="请选择表面文件，导入后自动检查。")
@@ -744,7 +745,7 @@ class AdsorptionApp:
         self.settings_panes = settings_panes
         self.generation_host = ttk.Frame(settings_panes.center)
         self.generation_host.pack(fill="both", expand=True)
-        self.enumeration_form, enumeration_canvas = self._scrollable(self.generation_host)
+        self.enumeration_form, enumeration_canvas = self._scrollable(self.generation_host, compact=True)
         self._form_canvases = {str(self.enumeration_tab): enumeration_canvas}
         self.root.bind("<MouseWheel>", self._scroll_form, add="+")
         self.root.bind("<Button-4>", self._scroll_form, add="+")
@@ -1156,12 +1157,13 @@ class AdsorptionApp:
 
     def _build_enumeration(self):
         from .desktop_workbench import disclosure, hint
-        from .guided_setup import _wrap
+        from .guided_setup import _wrap, arrange_generation_form
         from .workflow_controls import build
 
         frame = self.enumeration_form
         frame.columnconfigure(0, weight=1)
-        common = ttk.LabelFrame(frame, text="常用设置", padding=(10, 6))
+        frame.configure(padding=(4, 0, 6, 0))
+        common = ttk.LabelFrame(frame, text="常用设置", padding=(12, 8))
         common.grid(row=0, column=0, sticky="ew", pady=(0, 8))
         common.columnconfigure(1, weight=1)
         self.search_scope = tk.StringVar(self.root)
@@ -1186,6 +1188,9 @@ class AdsorptionApp:
         self._choice(common, 4, "conformer_policy", "构象策略", CONFORMER_POLICIES)
         self._entry(common, 5, "max_candidates", "总起点预算", width=12)
         self._entry(common, 9, "output", "结果目录", button=("更改…", self._browse_output), width=12)
+        frame = ttk.LabelFrame(frame, text="更多设置", padding=(6, 2))
+        frame.grid(row=1, column=0, sticky="ew", pady=(4, 8))
+        frame.columnconfigure(0, weight=1)
         self.workflow_controls = build(self, common, frame)
 
         contact = disclosure(frame, "位点与接触距离", row=2, column=0, sticky="ew", pady=3)
@@ -1255,6 +1260,7 @@ class AdsorptionApp:
         self._experiment_widgets["local_refinement"] = local
         from .guided_setup import build_advanced_inputs
         build_advanced_inputs(self, expert, start_row=2)
+        arrange_generation_form(common, frame)
 
     def _update_controls(self):
         periodic = self.values["pipeline"].get() in {"periodic_contact_v3", PIPELINES["periodic_contact_v3"]}
@@ -2326,9 +2332,12 @@ class AdsorptionApp:
 
     def _update_generation_inputs(self):
         surface = Path(self.values["poscar"].get()).name or "待导入"
-        molecule = self.values["adsorbate"].get() or "待输入"
-        if Path(molecule).is_absolute():
-            molecule = Path(molecule).name
+        value = self.values["adsorbate"].get().strip()
+        source = Path(value).name if Path(value).is_absolute() else value
+        drawing = re.fullmatch(r"drawing-[0-9a-f]{24,64}\.mol", source)
+        if drawing:
+            source = "来自二维绘图"
+        molecule = source or "待输入"
         editor = self._molecule_editor
         label = "查看绘图草稿" if editor.has_draft else "查看吸附物"
         if editor.saving:
@@ -2336,9 +2345,24 @@ class AdsorptionApp:
         elif self._molecule_issue():
             molecule += "\n分子身份未确认"
             label = "修正吸附物"
-        elif editor.has_draft:
-            molecule += "\n绘图草稿待使用"
-        _set_text(self.generation_inputs, f"基底\n{surface}\n\n吸附物\n{molecule}")
+        elif value and self._generation_identity and self._identity_ready_key == self._identity_key():
+            identity = self._generation_identity
+            formula = identity.get("formula") or identity.get("molecular_formula") or source
+            charge = identity.get("molecular_charge", identity.get("charge"))
+            spin = identity.get("spin_multiplicity", identity.get("molecular_multiplicity", identity.get("multiplicity")))
+            smiles = identity.get("canonical_smiles")
+            if drawing and smiles and len(smiles) <= 48:
+                source += f"\n{smiles}"
+            molecule = (f"{formula} · 已识别\n电荷 {charge if charge is not None else '未知'}"
+                        f" · 多重度 {spin if spin is not None else '未知'}\n{source}")
+            if identity.get("graph_charge_differs_from_requested_state"):
+                molecule += "\n指定电荷与分子图不同，请核对"
+        elif value and self.resolver_callback is not None:
+            molecule += "\n分子身份待确认"
+        if editor.has_draft and not editor.saving:
+            molecule += "\n绘图草稿待使用，本次不采用"
+        _set_text(self.generation_surface, surface)
+        _set_text(self.generation_inputs, molecule)
         button = self.generation_molecule_button
         if button.cget("text") != label:
             button.configure(text=label)
@@ -2365,10 +2389,12 @@ class AdsorptionApp:
         label = "自动识别" if set(kinds) == set(DEFAULTS["binding_kinds"]) else f"已选 {len(kinds)} 种方式"
         required = values.get("required_anchor_indices")
         allowed = values.get("anchors")
-        if required:
-            label += f" · 必需 {required}"
-        elif allowed not in ("heavy", "all", "", None):
-            label += f" · 允许 {allowed}，未设必需"
+        if required or allowed not in ("heavy", "all", "", None):
+            indices = re.split(r"[，,\s]+", str(required or allowed).strip())
+            atoms = "、".join(f"#{index}" for index in indices[:3])
+            if len(indices) > 3:
+                atoms += "…"
+            label += f" · {'必需' if required else '允许'}原子 {atoms}"
         _set_text(self.binding_summary, label)
         _, model_active = screening_flags(values)
         if not model_active:
@@ -2957,6 +2983,7 @@ class AdsorptionApp:
             return
         self._identity_revision += 1
         self._identity_ready_key = None
+        self._generation_identity = None
         self._confirmed_molecule_file = None
         self._identity_error = None
         self._parsed_molecule = None
@@ -2983,6 +3010,7 @@ class AdsorptionApp:
             _set_text(self.identity_text, "输入已变化，正在核对分子身份…")
             _set_text(self.input_identity, "正在识别当前分子…")
             self._identity_after_id = self.root.after(350, self._launch_identity_parse)
+        self._update_generation_inputs()
         self._refresh_start_state()
 
     def _launch_identity_parse(self):
@@ -3033,6 +3061,7 @@ class AdsorptionApp:
         if revision != self._identity_revision or key != self._identity_key() or self._closing:
             return
         self._identity_ready_key = key if error is None else None
+        self._generation_identity = None if error else identity
         self._identity_error = error
         self._confirmed_molecule_file = identity.get("source_file_identity") if identity else None
         if error:
@@ -3042,7 +3071,7 @@ class AdsorptionApp:
         else:
             if identity.get("sdf_anchors") and self.values["anchors"].get() == "heavy":
                 self.values["anchors"].set(",".join(map(str, identity["sdf_anchors"])))
-            self._update_identity(identity)
+            self._update_identity(identity, input_preview=True)
             if getattr(self, "molecule_view_visible", False):
                 self.preview_molecule_input()
         self._update_molecule_action()
@@ -3680,10 +3709,14 @@ class AdsorptionApp:
             self.log_text.see("end")
             self._log_tail_pending = False
 
-    def _update_identity(self, identity):
+    def _update_identity(self, identity, *, input_preview=False):
+        # History and worker events belong to a result. Only the current
+        # resolver response may update the identity beside the editable input.
+        update_input = input_preview or self.resolver_callback is None
         if not isinstance(identity, dict):
             self.identity_text.set(str(identity))
-            self.input_identity.set(str(identity))
+            if update_input:
+                self.input_identity.set(str(identity))
             return
 
         def first(*keys):
@@ -3697,7 +3730,8 @@ class AdsorptionApp:
         hydrogen = first("hydrogen_count")
         anchors = f"\nSDF 锚点 {identity['sdf_anchors']}" if identity.get("sdf_anchors") else ""
         warning = "\n指定电荷与分子图形式电荷不同，请核对电子态。" if identity.get("graph_charge_differs_from_requested_state") else ""
-        self.input_identity.set(f"已识别：{formula}\n电荷 {charge if charge is not None else '未知'} · 多重度 {multiplicity if multiplicity is not None else '未知'} · 氢数 {hydrogen if hydrogen is not None else '未知'}{anchors}{warning}")
+        if update_input:
+            self.input_identity.set(f"已识别：{formula}\n电荷 {charge if charge is not None else '未知'} · 多重度 {multiplicity if multiplicity is not None else '未知'} · 氢数 {hydrogen if hydrogen is not None else '未知'}{anchors}{warning}")
         self.identity_text.set(f"分子身份：{formula}；结构={structure}；氢数={hydrogen if hydrogen is not None else '未知'}；电荷={charge if charge is not None else '未知'}；多重度={multiplicity if multiplicity is not None else '未知'}；来源={source}")
 
     def _update_progress(self, done, total, stats):

@@ -23,6 +23,64 @@ def ui_settings(tmp_path):
     return base_gui.settings.__wrapped__(tmp_path)
 
 
+def test_generation_uses_only_the_current_molecular_identity(ui_root, ui_settings, tmp_path):
+    from adsorption_support.drawing_chemistry import drawing_from_source
+
+    path = str(tmp_path / ("drawing-" + "b" * 24 + ".mol"))
+    ui_settings.update(adsorbate=path, anchors="3")
+    app = gui.create_app(ui_root, lambda **kwargs: {}, ui_settings, resolver_callback=lambda *args: None)
+    revision, key = app._identity_revision, app._identity_key()
+    identity = {"formula": "CO2", "canonical_smiles": "O=C=O", "molecular_charge": 0, "spin_multiplicity": None}
+    app._accept_identity_preview(revision, key, identity, None)
+    current = app.generation_inputs.get()
+    assert "CO2" in current and "O=C=O" in current and "电荷 0" in current and "多重度 未知" in current
+    assert "drawing-" not in current and app.values["adsorbate"].get() == path
+    assert "允许原子 #3" in app.binding_summary.get()
+    assert "允许锚点 3（原子编号）" in app.effective_settings_short.get()
+    app.values["required_anchor_indices"].set("1，3")
+    assert "必需原子 #1、#3" in app.binding_summary.get()
+    app._molecule_editor.restore(drawing_from_source("smiles:[OH-]"))
+    assert current in app.generation_inputs.get() and "本次不采用" in app.generation_inputs.get()
+    app._update_identity({"formula": "H2", "molecular_charge": 1})
+    assert "CO2" in app.input_identity.get() and "CO2" in app.generation_inputs.get()
+    app.values["adsorbate"].set("name:NH3")
+    app._accept_identity_preview(revision, key, identity, None)
+    assert "CO2" not in app.generation_inputs.get() and "待确认" in app.generation_inputs.get()
+    app._accept_identity_preview(app._identity_revision, app._identity_key(),
+                                 {"formula": "H3N", "molecular_charge": 0}, None)
+    assert "H3N" in app.generation_inputs.get()
+    app.values["molecular_charge"].set("1")
+    assert "H3N" not in app.generation_inputs.get() and "电荷 0" not in app.generation_inputs.get()
+
+
+def test_generation_form_uses_short_number_fields_and_preserves_anchor_text(ui_root, ui_settings):
+    from tkinter import font
+
+    ui_settings.update(anchors="3", max_candidates=64)
+    app = gui.create_app(ui_root, lambda **kwargs: {}, ui_settings)
+    app.notebook.select(app.enumeration_tab)
+    ui_root.geometry("1280x820+16+16")
+    ui_root.deiconify()
+    ui_root.update()
+    budget = app._entries["max_candidates"]
+    assert budget.winfo_width() <= budget.winfo_reqwidth()
+    assert app._entries["max_denticity"].winfo_width() <= budget.winfo_width()
+    control = app._entries["binding_kinds"]
+    assert control.grid_info()["column"] == 3
+    header, = app.workflow_controls.master.grid_slaves(row=0)
+    assert str(gui.ttk.Style(ui_root).lookup(header.cget("style"), "anchor")) == "w"
+    header.invoke()
+    assert app.workflow_controls.grid_info()
+    header.invoke()
+    assert not app.workflow_controls.grid_info()
+    face = font.nametofont("TkDefaultFont", root=ui_root)
+    face.configure(size=-22)
+    ui_root.geometry("820x690+16+16")
+    ui_root.update()
+    assert control.winfo_width() >= face.measure(app.binding_summary.get()) + 16
+    assert app.collect_config()["options"]["max_candidates"] == 64
+
+
 def test_hypothesis_supplement_preserves_hidden_check_and_undo(ui_root, ui_settings, tmp_path):
     app = gui.create_app(ui_root, lambda **kwargs: None, ui_settings)
     result = base_gui._result(tmp_path, count=4)
@@ -280,14 +338,11 @@ def test_generation_review_and_small_trial_run_from_the_workbench(ui_root, ui_se
 
     app.values["max_candidates"].set("400")
     assert "请重新核对" in app.generation_review_text.get("1.0", "end-1c")
-    left = app.settings_panes.left.winfo_children()[0]
-    by_label = {button.cget("text"): button for button in left.winfo_children()
-                if isinstance(button, gui.ttk.Button)}
-    by_label["小规模试跑（≤100）"].invoke()
+    app.trial_button.invoke()
     base_gui._drain_until_finished(ui_root, app)
     assert requests[0]["options"]["max_candidates"] == 100
     assert app.result["output"] == result["output"]
-    by_label["恢复完整设置"].invoke()
+    app.restore_trial_button.invoke()
     assert app.collect_config()["options"]["max_candidates"] == 400
     assert app.result["output"] == result["output"]
     assert app.notebook.select() == str(app.enumeration_tab)

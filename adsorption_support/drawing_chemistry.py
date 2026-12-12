@@ -145,7 +145,8 @@ def drawing_from_molecule(molecule, *, keep_layout=False):
             "y": -position.y * 65 + 240, "charge": atom.GetFormalCharge(),
             "radicals": atom.GetNumRadicalElectrons(),
             "isotope": atom.GetIsotope(),
-            "hydrogens": atom.GetNumExplicitHs() if atom.GetNoImplicit() else -1,
+            # RDKit's aromatic [nH] may have an explicit hydrogen with NoImplicit off.
+            "hydrogens": atom.GetNumExplicitHs() if atom.GetNoImplicit() or atom.GetNumExplicitHs() else -1,
             "map": atom.GetAtomMapNum() or atom.GetIdx() + 1})
     for bond in molecule.GetBonds():
         result["bonds"].append({"i": bond.GetBeginAtomIdx(), "j": bond.GetEndAtomIdx(),
@@ -202,25 +203,181 @@ def validate_clipboard_drawing(drawing):
     return drawing
 
 
-def align_ring(template, drawing, bond_index):
-    """Fit a ring on a compatible bond. Keep the existing atoms and bond."""
-    bond = drawing["bonds"][bond_index]
+def sketch_summary(drawing):
+    """Compute display data on the worker, keeping atom indices and the editable graph intact."""
+    graph = graph_from_drawing(drawing, connected=False)
+    display = Chem.Mol(graph)
+    Chem.Kekulize(display, clearAromaticFlags=True)
+    return {"formula": rdMolDescriptors.CalcMolFormula(graph),
+            "charge": Chem.GetFormalCharge(graph), "fragments": len(Chem.GetMolFrags(graph)),
+            "display_orders": [int(display.GetBondBetweenAtoms(b["i"], b["j"]).GetBondTypeAsDouble())
+                               for b in drawing["bonds"]],
+            "ring_atoms": [list(indices) for indices in graph.GetRingInfo().AtomRings()]}
+
+
+def _xy(atom):
+    return atom["x"], atom["y"]
+
+
+def _side(a, b, point):
+    return (b[0] - a[0]) * (point[1] - a[1]) - (b[1] - a[1]) * (point[0] - a[0])
+
+
+def _near_segment(point, a, b, tolerance):
+    dx, dy = b[0] - a[0], b[1] - a[1]
+    t = ((point[0] - a[0]) * dx + (point[1] - a[1]) * dy) / max(1e-12, dx * dx + dy * dy)
+    t = min(1., max(0., t))
+    return math.hypot(point[0] - a[0] - t * dx, point[1] - a[1] - t * dy) < tolerance
+
+
+def _inside_cycle(point, vertices, bonds):
+    """A closed path around the point crosses its rightward ray an odd number of times.
+
+    Check parity around cycles, not across all bonds. Branches and internal
+    shared edges of fused rings would otherwise change the result.
+    """
+    if len(bonds) < 3:
+        return False
+    links = [[] for _ in vertices]
+    for edge in bonds:
+        i, j = edge["i"], edge["j"]
+        a, b = vertices[i], vertices[j]
+        crossing = ((a[1] > point[1]) != (b[1] > point[1])
+                    and _side(a, b, point) * (b[1] - a[1]) > 0)
+        links[i].append((j, crossing))
+        links[j].append((i, crossing))
+    parity = {}
+    for start in range(len(vertices)):
+        if start in parity:
+            continue
+        parity[start] = False
+        stack = [start]
+        while stack:
+            i = stack.pop()
+            for j, crossing in links[i]:
+                value = parity[i] ^ crossing
+                if j not in parity:
+                    parity[j] = value
+                    stack.append(j)
+                elif parity[j] != value:
+                    return True
+    return False
+
+
+def check_ring_space(template, drawing, points, shared=None):
+    """Reject overlapping atoms, buried labels and crossing strokes without chemistry work."""
+    shared = shared or {}
+    edges = [(points[b["i"]], points[b["j"]]) for b in template["bonds"]]
+    tolerance = .32 * min(math.dist(a, b) for a, b in edges)
+    if tolerance < 1e-6:
+        raise ValueError("环边太短，无法放置。")
+    new = [p for i, p in enumerate(points) if i not in shared]
+    old = [_xy(a) for a in drawing["atoms"]]
+    xmin, xmax = min(x for x, _ in points) - tolerance, max(x for x, _ in points) + tolerance
+    ymin, ymax = min(y for _, y in points) - tolerance, max(y for _, y in points) + tolerance
+    for index, p in enumerate(old):
+        if index in shared.values() or not (xmin <= p[0] <= xmax and ymin <= p[1] <= ymax):
+            continue
+        if any(_near_segment(p, a, b, tolerance) for a, b in edges):
+            raise ValueError("环与已有原子重叠，请换一条外侧边或移到空白处。")
+        if _inside_cycle(p, points, template["bonds"]):
+            raise ValueError("环内已有原子，请换一条外侧边或移到空白处。")
+    for edge in drawing["bonds"]:
+        a, b = old[edge["i"]], old[edge["j"]]
+        if (max(a[0], b[0]) < xmin or min(a[0], b[0]) > xmax or
+                max(a[1], b[1]) < ymin or min(a[1], b[1]) > ymax):
+            continue
+        if any(_near_segment(p, a, b, tolerance) for p in new):
+            raise ValueError("环与已有键重叠，请换一条外侧边或移到空白处。")
+        if any(_side(a, b, c) * _side(a, b, d) < 0 and _side(c, d, a) * _side(c, d, b) < 0
+               for c, d in edges):
+            raise ValueError("环与已有键交叉，请换一条外侧边或移到空白处。")
+    if new and _inside_cycle(new[0], old, drawing["bonds"]):
+        raise ValueError("新环落在已有环内，请沿外侧边并环或移到空白处。")
+
+
+def _aromatic_template(template):
+    bonds = template["bonds"]
+    if all(b["order"] == 1.5 for b in bonds):
+        return True
+    # Also accept the alternating form of the six-membered and fused templates.
+    doubles = [b[k] for b in bonds if b["order"] == 2 for k in ("i", "j")]
+    return (len(template["atoms"]) in (6, 10) and len(bonds) in (6, 11)
+            and sorted(doubles) == list(range(len(template["atoms"]))))
+
+
+def _fusion_edge(drawing, bond, aromatic):
+    """Protect the shared atoms and locate sides already occupied by a ring."""
+    i, j = bond["i"], bond["j"]
     atoms = drawing["atoms"]
+    a, b = _xy(atoms[i]), _xy(atoms[j])
+    if math.dist(a, b) < 1e-6:
+        raise ValueError("键的两个端点重合，请先分开原子。")
+    if bond.get("stereo") or bond.get("bond_stereo") not in (None, "STEREONONE"):
+        raise ValueError("请避开指定了立体方向的键。")
+    if any(atoms[k]["symbol"] != "C" for k in (i, j)):
+        raise ValueError("请选择两个碳原子之间的边，并环不会替换杂原子。")
+    neighbors = [{} for _ in atoms]
+    for edge in drawing["bonds"]:
+        u, v = edge["i"], edge["j"]
+        neighbors[u][v] = neighbors[v][u] = edge["order"]
+    # A cycle must leave and return on the same side of this edge. A second
+    # path through a neighboring ring alone does not make this edge shared.
+    occupied = set()
+    for start in neighbors[i].keys() - {j}:
+        side = _side(a, b, _xy(atoms[start])) > 0
+        seen, stack = {i, j, start}, [start]
+        while stack:
+            vertex = stack.pop()
+            if j in neighbors[vertex] and (_side(a, b, _xy(atoms[vertex])) > 0) == side:
+                occupied.add(side)
+                break
+            for other in neighbors[vertex].keys() - seen:
+                seen.add(other)
+                stack.append(other)
+    if len(occupied) == 2:
+        raise ValueError("这条键已被两个环共用，请选择外侧边。")
+    for k in (i, j):
+        atom = atoms[k]
+        if atom.get("charge") or atom.get("radicals"):
+            raise ValueError("请避开带电或有自由基的共享原子。")
+        valence = sum(neighbors[k].values()) + max(0, atom.get("hydrogens", -1))
+        if valence > 3 or (aromatic and len(neighbors[k]) > 2):
+            raise ValueError(f"原子 #{k + 1} 已无可用价键，请选择没有取代基的外侧边。")
+        if aromatic and not (bond["order"] in (1.5, 2) or
+                             (bond["order"] == 1 and occupied and 2 in neighbors[k].values())):
+            raise ValueError("请沿芳香键、双键或交替单双键环的外侧边并环。")
+    return occupied
+
+
+def align_ring(template, drawing, bond_index, *, pointer=None, explain=False):
+    """Preview using only the sketch topology and coordinates, never an RDKit conversion."""
+    try:
+        return _align_ring(template, drawing, bond_index, pointer)
+    except ValueError:
+        if explain:
+            raise
+        return None
+
+
+def _align_ring(template, drawing, bond_index, pointer):
+    bond = drawing["bonds"][bond_index]
+    aromatic = _aromatic_template(template)
+    occupied = _fusion_edge(drawing, bond, aromatic)
+    atoms, template_atoms = drawing["atoms"], template["atoms"]
     first, second = atoms[bond["i"]], atoms[bond["j"]]
     dx, dy = second["x"] - first["x"], second["y"] - first["y"]
-    template_atoms = template["atoms"]
-    if bond.get("stereo") or math.hypot(dx, dy) < 1e-6:
-        return None
-    targets = first["symbol"], second["symbol"]
+    preferred = _side(_xy(first), _xy(second), pointer) if pointer is not None else 0
     candidates = []
+    degree = [0] * len(template_atoms)
+    for edge in template["bonds"]:
+        degree[edge["i"]] += 1
+        degree[edge["j"]] += 1
     for edge in template["bonds"]:
         i, j = edge["i"], edge["j"]
-        if edge["order"] != bond["order"]:
+        if not aromatic and edge["order"] != bond["order"]:
             continue
-        symbols = template_atoms[i]["symbol"], template_atoms[j]["symbol"]
-        if symbols == targets[::-1]:
-            i, j = j, i
-        elif symbols != targets:
+        if any(degree[k] != 2 or template_atoms[k]["symbol"] != "C" for k in (i, j)):
             continue
         a, b = template_atoms[i], template_atoms[j]
         sx, sy = b["x"] - a["x"], b["y"] - a["y"]
@@ -235,21 +392,67 @@ def align_ring(template, drawing, bond_index):
                 across = sign * (y * sx - x * sy) / length_sq
                 points.append((first["x"] + along * dx - across * dy,
                                first["y"] + along * dy + across * dx))
+            points[i], points[j] = _xy(first), _xy(second)
+            side = sum(_side(points[i], points[j], p) for p in points)
+            if (side > 0) in occupied:
+                continue
             clearance = min((math.hypot(x - atom["x"], y - atom["y"])
                              for index, (x, y) in enumerate(points) if index not in (i, j)
                              for atom in atoms if atom is not first and atom is not second), default=float("inf"))
-            candidates.append((clearance, points, {i: bond["i"], j: bond["j"]}))
-    if not candidates:
-        return None
-    clearance, points, shared = max(candidates, key=lambda item: item[0])
-    if clearance < 0.32 * math.hypot(dx, dy):
-        return None
-    return points, shared
+            candidates.append((side * preferred > 0, round(clearance, 6), points, {i: bond["i"], j: bond["j"]}))
+    reason = "模板与此边的元素或键级不相容，请换一条外侧边。"
+    for _, _, points, shared in sorted(candidates, key=lambda item: item[:2], reverse=True):
+        try:
+            check_ring_space(template, drawing, points, shared)
+            return points, shared
+        except ValueError as exc:
+            reason = str(exc)
+    raise ValueError(reason)
+
+
+def _fusion_orders(drawing, fragment, shared):
+    """Assign only the new bonds. The original shared edge keeps its drawn order."""
+    if len(shared) != 2 or len(set(shared.values())) != 2:
+        raise ValueError("并环需要一条完整的共享边。")
+    target = next((b for b in drawing["bonds"] if {b["i"], b["j"]} == set(shared.values())), None)
+    origin = next((b for b in fragment["bonds"] if {b["i"], b["j"]} == set(shared)), None)
+    if target is None or origin is None:
+        raise ValueError("找不到所选共享边。")
+    aromatic = _aromatic_template(fragment)
+    _fusion_edge(drawing, target, aromatic)
+    if any(fragment["atoms"][i]["symbol"] != "C" for i in shared):
+        raise ValueError("不能将杂原子替换成共享碳原子。")
+    if any(math.dist(_xy(fragment["atoms"][i]), _xy(drawing["atoms"][j])) > 1e-6 for i, j in shared.items()):
+        raise ValueError("共享边位置已变化，请重新选择并环位置。")
+    if not aromatic and origin["order"] != target["order"]:
+        raise ValueError("两个环的共享边键级不相容。")
+    check_ring_space(fragment, drawing, [_xy(a) for a in fragment["atoms"]], shared)
+    if not aromatic:
+        return [b["order"] for b in fragment["bonds"]]
+    if target["order"] == 1.5:
+        return [1.5] * len(fragment["bonds"])
+    # Both shared carbons already participate in a double bond, including
+    # when the selected edge itself is single in a Kekulé drawing. Match the
+    # remaining pi sites only. The built-in templates have at most ten atoms.
+    remaining = {i for i, atom in enumerate(fragment["atoms"]) if i not in shared
+                 and (atom["symbol"] == "C" or (atom["symbol"] == "N" and atom.get("hydrogens", -1) <= 0))}
+    orders = [1] * len(fragment["bonds"])
+    while remaining:
+        pairs = [(index, b["i"], b["j"]) for index, b in enumerate(fragment["bonds"])
+                 if b["i"] in remaining and b["j"] in remaining]
+        endpoints = [k for _, i, j in pairs for k in (i, j)]
+        if set(endpoints) != remaining:
+            raise ValueError("此边无法保留原有键级并完成并环，请选另一条边。")
+        index, i, j = min(pairs, key=lambda p: min(endpoints.count(p[1]), endpoints.count(p[2])))
+        orders[index] = 2
+        remaining.difference_update((i, j))
+    return orders
 
 
 def merge_drawings(drawing, fragment, *, shared=None):
     """Append a fragment while remapping its graph indices and preserving existing identities."""
     shared = shared or {}
+    orders = _fusion_orders(drawing, fragment, shared) if shared else [b["order"] for b in fragment["bonds"]]
     merged = deepcopy(drawing)
     atoms = merged["atoms"]
     index_map = dict(shared)
@@ -260,11 +463,11 @@ def merge_drawings(drawing, fragment, *, shared=None):
         index_map[index] = len(atoms)
         atoms.append({**atom, "map": next_map})
         next_map += 1
-    for bond in fragment["bonds"]:
+    for bond, order in zip(fragment["bonds"], orders, strict=True):
         i, j = bond["i"], bond["j"]
         if i in shared and j in shared:
             continue
-        merged["bonds"].append({**bond, "i": index_map[i], "j": index_map[j],
+        merged["bonds"].append({**bond, "i": index_map[i], "j": index_map[j], "order": order,
                                 "stereo_atoms": [index_map[a] for a in bond.get("stereo_atoms", [])]})
     merged["anchors"] = list(dict.fromkeys([*merged["anchors"], *(index_map[i] for i in fragment["anchors"])]))
     return merged

@@ -45,8 +45,9 @@ def effective_text(values, origin, *, compact=False):
     fit = "未设上限" if fit in ("", None) else str(fit)
     if compact:
         allowed = values.get("anchors") or "heavy"
-        allowed = {"heavy": "重原子", "all": "全部原子"}.get(str(allowed), str(allowed))
-        required = values.get("required_anchor_indices") or "无"
+        allowed = {"heavy": "重原子", "all": "全部原子"}.get(str(allowed), f"{allowed}（原子编号）")
+        required = values.get("required_anchor_indices")
+        required = f"{required}（原子编号）" if required else "无"
         return (f"总起点预算 {values.get('max_candidates') or '未填写'}\n拟合评价 {fit}\n"
                 f"允许锚点 {allowed}\n必需锚点 {required}\n"
                 f"SOAP {'开' if soap else '关'} · ML {'开' if model else '关'}\n"

@@ -248,15 +248,83 @@ def build_advanced_inputs(app, parent, start_row=4):
     return frame
 
 
+def arrange_generation_form(common, advanced):
+    """Pair the existing labelled controls where both values fit comfortably."""
+    from tkinter import font
+
+    ttk.Style(common).configure("Generation.TButton", anchor="w", padding=(6, 5))
+
+    def align_sections(parent):
+        for child in parent.winfo_children():
+            if hasattr(child, "reveal"):
+                for button in parent.grid_slaves(row=0):
+                    button.configure(style="Generation.TButton")
+            if isinstance(child, ttk.Frame):
+                align_sections(child)
+            elif isinstance(child, ttk.Entry) and int(child.cget("width")) <= 10:
+                child.grid_configure(sticky="w")
+
+    align_sections(advanced)
+    for group in advanced.winfo_children()[:-1]:
+        ttk.Separator(group).grid(row=2, column=0, sticky="ew")
+
+    # Capture the original single-column arrangement once, including the
+    # model controls created by workflow_controls.build.
+    fields = {row: (common.grid_slaves(row=row, column=0)[0], common.grid_slaves(row=row, column=1)[0])
+              for row in (1, 2, 3, 4, 5, 6, 7, 9)}
+    fields[1][1].configure(style="Generation.TButton")
+    fields[3][1].grid_configure(sticky="w")
+    budget = fields[5][1]
+    budget.columnconfigure(0, weight=0)
+    budget.columnconfigure(1, weight=1)
+    note = _wrap(ttk.Label(budget, text="所有位点共用，限制尝试的原始起点数。", wraplength=200))
+    note.grid(row=0, column=1, sticky="ew", padx=(12, 0))
+    goal, = common.grid_slaves(row=0)
+    normal = font.nametofont("TkDefaultFont", root=common)
+    layout = None
+
+    def arrange(event):
+        nonlocal layout
+        unit = normal.measure("原")
+        wide = event.width >= 44 * unit + 76
+        stacked = event.width < 20 * unit + 54
+        if layout == (wide, stacked):
+            return
+        layout = wide, stacked
+        common.columnconfigure(3, weight=int(wide))
+        goal.grid_configure(columnspan=4 if wide else 2)
+        for index, (label, control) in fields.items():
+            right = wide and index in (2, 4, 7)
+            row = index * 2 if stacked else index - int(right)
+            col = 2 if right else 0
+            span = 3 if wide and index in (5, 9) else 1
+            label.grid_configure(row=row, column=col, columnspan=2 if stacked else 1,
+                                 padx=(18 if right else 0, 10), pady=(6, 0) if stacked else 3)
+            control.grid_configure(row=row + int(stacked), column=0 if stacked else col + 1,
+                                   columnspan=2 if stacked else span)
+        if wide:
+            note.grid()
+        else:
+            note.grid_remove()
+
+    common.bind("<Configure>", arrange, add="+")
+
+
 def build_generation_sidebars(app, left, right):
-    left = ttk.Frame(left, padding=(0, 0, 6, 0))
-    left.pack(fill="both", expand=True)
+    left, canvas = app._scrollable(left, compact=True)
+    canvas.configure(height=1, width=1)
+    left.configure(padding=(0, 0, 6, 0))
     inputs = ttk.LabelFrame(left, text="任务输入", padding=8)
     inputs.pack(fill="x", pady=(0, 10))
+    app.generation_surface = tk.StringVar(app.root)
+    ttk.Label(inputs, text="基底", font="TkHeadingFont").pack(anchor="w")
+    _wrap(ttk.Label(inputs, textvariable=app.generation_surface, wraplength=180), minimum=100).pack(fill="x")
+    ttk.Button(inputs, text="查看位点", command=app.analyze_substrate_sites).pack(fill="x", pady=(2, 6))
+    ttk.Separator(inputs).pack(fill="x", pady=(0, 8))
+    ttk.Label(inputs, text="本次吸附物", font="TkHeadingFont").pack(anchor="w")
     app.generation_inputs = tk.StringVar(app.root)
     _wrap(ttk.Label(inputs, textvariable=app.generation_inputs, wraplength=180, justify="left"), minimum=100).pack(
-        fill="x", pady=(0, 6))
-    ttk.Button(inputs, text="查看基底与位点", command=app.analyze_substrate_sites).pack(fill="x", pady=2)
+        fill="x", pady=(3, 2))
     app.generation_molecule_button = ttk.Button(inputs, text="查看吸附物", command=app._show_generation_molecule)
     app.generation_molecule_button.pack(fill="x", pady=2)
     recent = ttk.LabelFrame(left, text="最近结果", padding=8)
@@ -264,8 +332,10 @@ def build_generation_sidebars(app, left, right):
     app.recent_combo = ttk.Combobox(recent, state="readonly", width=14)
     app.recent_combo.pack(fill="x")
     app.recent_combo.bind("<<ComboboxSelected>>", app.open_recent)
-    ttk.Button(left, text="小规模试跑（≤100）", command=app.start_small_trial).pack(fill="x", pady=(8, 0))
-    ttk.Button(left, text="恢复完整设置", command=app.restore_full_settings).pack(fill="x", pady=(4, 0))
+    app.trial_button = ttk.Button(left, text="试跑 ≤100 起点", command=app.start_small_trial)
+    app.trial_button.pack(fill="x", pady=(8, 0))
+    app.restore_trial_button = ttk.Button(left, text="恢复完整设置", command=app.restore_full_settings)
+    app.restore_trial_button.pack(fill="x", pady=(4, 0))
     sidebar = ttk.Frame(right, padding=(8, 0, 0, 0))
     sidebar.pack(fill="both", expand=True)
     review = app.generation_review = ttk.Frame(sidebar)
@@ -278,7 +348,7 @@ def build_generation_sidebars(app, left, right):
     _wrap(ttk.Label(summary, textvariable=app.effective_settings_short, wraplength=185, justify="left"), minimum=100).pack(fill="x")
     app.generation_model = tk.StringVar(app.root)
     _wrap(ttk.Label(summary, textvariable=app.generation_model, wraplength=185, justify="left"), minimum=100).pack(fill="x", pady=6)
-    app.generation_review_button = ttk.Button(right, text="核对位点与预算", command=app.show_generation_summary)
+    app.generation_review_button = ttk.Button(right, text="位点与预算", command=app.show_generation_summary)
     app.generation_review_button.pack(fill="x", pady=(6, 0))
     for label, callback in (("比较设置", app.show_setting_changes), ("复制 CLI", app.copy_cli)):
         ttk.Button(right, text=label, command=callback).pack(fill="x", pady=(6, 0))
