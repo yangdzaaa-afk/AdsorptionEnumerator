@@ -35,6 +35,7 @@ from .result_selection import (
 )
 from .task_store import (TaskStore, atomic_json, cli_command, compare_settings,
                          SETTINGS_VERSION, TASK_SETTINGS_VERSION)
+from .tasks import make_task_item, task_result_status, valid_task_item
 from .result_catalog import VIEWS, CATEGORIES, in_category, decoded, screening_summary, view_rows
 from .workflow import screening_plan_text, workflow_text
 from .contact_distances import POLICIES as DISTANCE_POLICIES, prior_text, resolve_distance_policy
@@ -515,6 +516,8 @@ class AdsorptionApp:
         history = self.task_store.load()
         desktop = history.get("desktop")
         self._desktop_session = desktop if defaults is None and isinstance(desktop, dict) else {}
+        single = self._desktop_session.get("single_task")
+        self._single_task = single if valid_task_item(single, "single") else None
         self._form_scrolls = []
         self._input_contexts = {}
         settings = dict(DEFAULTS)
@@ -907,6 +910,7 @@ class AdsorptionApp:
                 "queue_record": queue_result.get("queue_record"),
                 "queue_selection": queue_selection[0] if queue_selection else None,
                 "queue_visible": bool(queue_inputs and self._queue_host.winfo_manager()),
+                "single_task": self._single_task,
                 "surface_camera": self.input_preview.get_state(), "molecule_camera": self.molecule_preview.get_state(),
                 "site_filter": panel.filter.get(), "site_view": panel.view_mode.get(),
                 **panel.desktop_draft(getattr(self, "_site_catalog_to_restore", None))}
@@ -960,7 +964,8 @@ class AdsorptionApp:
             panel.prepare()
             record = saved.get("queue_record")
             if isinstance(record, str) and record:
-                panel.restore_record(record, saved.get("queue_selection"))
+                panel.restore_record(record)
+            panel.restore_selection(saved.get("queue_selection"))
             if not saved.get("queue_visible"):
                 self._show_generation_settings()
             if type(page) is int and 0 <= page < len(tabs):
@@ -2036,7 +2041,7 @@ class AdsorptionApp:
                                on_running=self._queue_running_changed,
                                settings_provider=self._settings_snapshot)
             panel.pack(fill="both", expand=True)
-            panel.show_single(getattr(self, "_single_task", None))
+            panel.show_single(self._single_task)
             self._queue_panel = panel
             self._queue_host = host
             self._queue_panels.append(panel)
@@ -2081,10 +2086,8 @@ class AdsorptionApp:
         settings = getattr(self, "_submitted_settings", None)
         if not settings or self._task_kind != "generate":
             return
-        from .task_store import default_task_name
-        self._single_task = {"index": "single", "name": default_task_name(settings), "input": settings["adsorbate"],
-                             "poscar": settings["poscar"], "settings": settings, "status": status,
-                             "output": (result or {}).get("output"), "error": error}
+        self._single_task = make_task_item("single", settings, status=status)
+        self._single_task.update(output=(result or {}).get("output"), error=error)
         panel = getattr(self, "_queue_panel", None)
         if panel is not None and not panel._closed:
             panel.show_single(self._single_task)
@@ -3193,6 +3196,8 @@ class AdsorptionApp:
             self._browser_save_id = None
 
     def _queue_browser_save(self):
+        if self._closing:
+            return
         self._cancel_browser_save()
         self._browser_save_id = self.root.after(300, self._save_browser_state)
 
@@ -3594,10 +3599,8 @@ class AdsorptionApp:
         self.category_filter.set(state.get("category_filter", "全部类别"))
         stats = result.get("stats") or {}
         self._update_progress(stats.get("attempted", 0), stats.get("estimated_total", 0), stats)
-        cancelled = cancelled or stats.get("status") == "cancelled"
-        backend_status = result.get("backend", {}).get("status")
-        task_status = "cancelled" if cancelled else "backend_incomplete" if backend_status in {
-            "failed", "completed_with_errors", "completed_with_model_skips"} else stats.get("status", "completed")
+        task_status = task_result_status(result, cancelled=cancelled)
+        cancelled = task_status == "cancelled"
         self._record_single_task(task_status, result=result)
         count = len(result.get("files", []))
         if cancelled:
@@ -3633,7 +3636,8 @@ class AdsorptionApp:
         current_file = state.get("current_file")
         current = next((index for index, row in enumerate(rows) if row.get("file") == current_file), None)
         self._show_page(int(state.get("page", 0)), preferred_index=current)
-        if state.get("comparison_open") and self._reference_index is not None and self._current_index is not None:
+        if (not self._closing and state.get("comparison_open") and self._reference_index is not None
+                and self._current_index is not None):
             self.show_reference()
         if state.get("scroll_fraction") is not None:
             self.tree.yview_moveto(float(state["scroll_fraction"]))
@@ -4516,6 +4520,7 @@ class AdsorptionApp:
             self._queue_close_wait_id = None
         desktop = getattr(self, "_closing_desktop", None)
         if desktop is not None:
+            desktop["single_task"] = self._single_task
             output = self.result.get("output") if self.result else None
             if output != desktop["result"]:
                 desktop["result"] = output
@@ -4610,9 +4615,10 @@ class AdsorptionApp:
                 self.atom_text.set("点击结构原子查看 POSCAR 编号和分子内编号。")
                 self._update_comparison()
                 self.preview_title.set(f"#{row.get('display_id', index + 1)} · {row.get('structure_state', 'original')} · {row.get('surface_side', '')}")
-                if self._preview_after_id is not None:
-                    self.root.after_cancel(self._preview_after_id)
-                self._preview_after_id = self.root.after(80, self._load_selected_preview)
+                if not self._closing:
+                    if self._preview_after_id is not None:
+                        self.root.after_cancel(self._preview_after_id)
+                    self._preview_after_id = self.root.after(80, self._load_selected_preview)
                 self._queue_browser_save()
 
     def _load_selected_preview(self):

@@ -15,6 +15,29 @@ from .task_store import atomic_json, default_task_name, file_label, reuse_settin
 QUEUE_VERSION = "adsorption-queue-1"
 
 
+def make_task_item(index, settings, *, name=None, status="pending"):
+    return {"index": index, "name": str(name or default_task_name(settings)),
+            "input": str(settings.get("adsorbate", "")), "poscar": str(settings.get("poscar", "")),
+            "status": status, "settings": settings, "output": None, "error": None}
+
+
+def valid_task_item(item, index):
+    return (isinstance(item, dict) and type(item.get("index")) is type(index) and item["index"] == index
+            and isinstance(item.get("settings"), dict)
+            and all(isinstance(item.get(field), str) for field in ("name", "input", "poscar", "status"))
+            and all(item.get(field) is None or isinstance(item[field], str) for field in ("output", "error")))
+
+
+def task_result_status(result, *, cancelled=False):
+    status = (result.get("stats") or {}).get("status", "completed")
+    backend_status = (result.get("backend") or {}).get("status")
+    if cancelled or "cancelled" in (status, backend_status):
+        return "cancelled"
+    if backend_status in {"failed", "completed_with_errors", "completed_with_model_skips"}:
+        return "backend_incomplete"
+    return status
+
+
 def load_queue_record(path):
     """Read the completed queue state saved by the current task format."""
     path = Path(path).expanduser().resolve(strict=True)
@@ -24,10 +47,7 @@ def load_queue_record(path):
             or not isinstance(record.get("items"), list) or not record["items"]):
         raise ValueError("队列记录缺少当前格式的完成状态。")
     for index, item in enumerate(record["items"], start=1):
-        if (not isinstance(item, dict) or type(item.get("index")) is not int or item["index"] != index
-                or not isinstance(item.get("settings"), dict)
-                or not all(isinstance(item.get(field), str) for field in ("name", "input", "poscar", "status"))
-                or not all(item.get(field) is None or isinstance(item[field], str) for field in ("output", "error"))):
+        if not valid_task_item(item, index):
             raise ValueError(f"队列记录的第 {index} 项无效。")
     return {**record, "queue_record": str(path)}
 
@@ -66,9 +86,7 @@ def run_queue(inputs, settings, generate_callback, *, cancel_event=None, on_upda
                 config[key] = entry[key]
         name = str(entry.get("name") or default_task_name(config))
         config["output"] = str(directory / f"{index:03d}_{file_label(name)}")
-        record["items"].append({"index": index, "name": name, "input": str(config.get("adsorbate", "")),
-                                "poscar": str(config.get("poscar", "")), "status": "pending",
-                                "output": None, "error": None, "settings": config})
+        record["items"].append(make_task_item(index, config, name=name))
     path = directory / "queue.json"
 
     def publish(item=None):
@@ -89,13 +107,8 @@ def run_queue(inputs, settings, generate_callback, *, cancel_event=None, on_upda
             config.pop(key, None)
         try:
             result = generate_callback(**config, cancel_event=cancel_event)
-            status = result.get("stats", {}).get("status", "completed")
-            backend_status = result.get("backend", {}).get("status")
-            if backend_status in {"failed", "completed_with_errors", "completed_with_model_skips"}:
-                status = "backend_incomplete"
-            elif backend_status == "cancelled":
-                status = "cancelled"
-            item.update(status=status, output=result.get("output"), result=result)
+            backend_status = (result.get("backend") or {}).get("status")
+            item.update(status=task_result_status(result), output=result.get("output"), result=result)
             if backend_status is not None:
                 item["backend_status"] = backend_status
         except Exception as error:

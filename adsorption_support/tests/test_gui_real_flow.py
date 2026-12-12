@@ -243,6 +243,76 @@ def test_close_stops_real_queue_and_restores_completed_and_waiting_items(tmp_pat
             root = None
 
 
+def test_closing_a_single_task_restores_its_partial_run_in_the_queue(tmp_path):
+    script = Path(__file__).resolve().parents[2] / "adsorption-C.py"
+    spec = importlib.util.spec_from_file_location("adsorption_single_task_restore", script)
+    program = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(program)
+    defaults = dict(gui.DEFAULTS, poscar=str(script.parent / "adsorption_support/examples/POSCAR_Cu111"),
+                    adsorbate="smiles:[OH]", molecular_multiplicity=2, output=str(tmp_path / "runs"),
+                    conformers=1, budget_per_stratum=6, off_symmetry=0, max_candidates=48,
+                    max_denticity=1, distance_scales=(1.,), make_plot=False)
+    first_candidate = threading.Event()
+    errors = []
+
+    def generate(**request):
+        report_progress = request["progress"]
+
+        def progress(done, total, stats):
+            report_progress(done, total, stats)
+            if total and 0 < done < total and stats.get("accepted") and not first_candidate.is_set():
+                first_candidate.set()
+                assert request["cancel_event"].wait(10), "Closing must stop the active generation task"
+
+        return program.generate(**{**request, "progress": progress})
+
+    def launch(guard, settings=None):
+        try:
+            root = gui.tk.Tk()
+        except gui.tk.TclError as error:
+            pytest.skip(f"Tk display unavailable: {error}")
+        root.withdraw()
+        guard.attach(root)
+        root.report_callback_exception = lambda _kind, error, _tb: errors.append(str(error))
+        return root, gui.create_app(root, generate, settings)
+
+    with MainThreadGC() as guard:
+        root, app = launch(guard, defaults)
+        try:
+            wait_for(root, lambda: str(app.start_button.cget("state")) == "normal")
+            app.start()
+            wait_for(root, first_candidate.is_set)
+            panel = app.open_queue()
+            assert panel.items["single"]["status"] == "running"
+            panel.tree.selection_set("single")
+        finally:
+            app.close()
+            wait_for(root, lambda: app._destroyed)
+        output = app.result["output"]
+        assert app.result["files"] and app.result["stats"]["status"] == "cancelled"
+        assert app._preview_after_id is None
+        record = app.task_store.load()["desktop"]["single_task"]
+        assert record["output"] == output and record["status"] == "cancelled"
+        root = app = None
+
+        root, app = launch(guard)
+        try:
+            wait_for(root, lambda: app.result and not app._selection_busy)
+            panel = app.open_queue()
+            assert panel.items["single"] == record and panel.tree.selection() == ("single",)
+            assert panel.tree.cget("displaycolumns")[:2] == ("number", "status")
+            assert panel.tree.set("single", "number") == "单项"
+            assert "disabled" not in panel.open_button.state()
+            panel.open_button.invoke()
+            wait_for(root, lambda: not app._selection_busy)
+            assert app.result["output"] == output and app.result["files"]
+            assert app._run_metadata["identity"]["spin_multiplicity"] == 2
+            assert not errors, errors
+        finally:
+            app.close()
+            wait_for(root, lambda: app._destroyed)
+
+
 def test_real_site_workspace_reuses_viewport_and_generates_exact_clicked_site(tmp_path):
     pytest.importorskip("vtkmodules")
     script = Path(__file__).resolve().parents[2] / "adsorption-C.py"
