@@ -103,7 +103,7 @@ def test_late_surface_checks_cannot_authorize_a_different_input(tmp_path):
 def test_start_button_requires_the_current_surface_to_pass(state):
     app = SimpleNamespace(resolver_callback=None, values={"adsorbate": Value("name:CO2")},
                           _surface_generation_state=lambda: (state, state),
-                          _can_accept_drop=lambda: True,
+                          _can_accept_drop=lambda: True, _molecule_issue=lambda: None,
                           _molecule_editor=SimpleNamespace(saving=False),
                           surface_check_text=Value(""), start_button=Mock(),
                           running=False, _selection_busy=False, _closing=False)
@@ -113,9 +113,7 @@ def test_start_button_requires_the_current_surface_to_pass(state):
 
 @pytest.mark.parametrize("state", ["pending", "error"])
 def test_start_cannot_bypass_preflight_by_invoking_callback_directly(state):
-    app = SimpleNamespace(values={"adsorbate": Value("name:CO2")}, resolver_callback=None,
-                          running=False, _selection_busy=False, _closing=False,
-                          _molecule_editor=SimpleNamespace(saving=False),
+    app = SimpleNamespace(_can_start_generation=lambda: True,
                           collect_config=lambda: {}, _surface_generation_state=lambda: (state, "check me"),
                           basic_tab="basic", notebook=Mock(), status=Value(""),
                           _queue_surface_preview=Mock(), _begin_task=Mock())

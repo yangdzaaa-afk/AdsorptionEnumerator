@@ -62,7 +62,7 @@ def test_trial_start_passes_actual_snapshot_and_original_settings_separately():
     calls = []
     summary = []
     app = SimpleNamespace(
-        running=False, _selection_busy=False, _closing=False, resolver_callback=None,
+        _can_start_generation=lambda: True,
         collect_config=lambda: full, _settings_snapshot=lambda: snapshot,
         summary_text=SimpleNamespace(set=summary.append),
         _begin_task=lambda actual, **kwargs: calls.append((actual, kwargs)),

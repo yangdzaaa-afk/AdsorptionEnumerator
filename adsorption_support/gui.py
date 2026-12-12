@@ -159,6 +159,9 @@ def zero_result_recovery(stats, message=""):
     return "distance_scales", f"主要记录为{dict(STAT_LABELS).get(dominant, dominant)} {counts[dominant]:,} 次；先检查目标接触距离与结合原子。"
 
 
+CO_CHOICE = "请明确 CO 的含义。一氧化碳用 name:CO，甲醇用 smiles:CO。"
+
+
 class InputError(ValueError):
     """用户可在界面中直接修正的参数错误。"""
 
@@ -202,6 +205,8 @@ def parse_settings(values: dict) -> dict:
         if not text:
             raise InputError(field, f"请填写{label}。")
         config[field] = str(Path(text).expanduser()) if field != "adsorbate" else text
+    if config["adsorbate"].casefold() == "co":
+        raise InputError("adsorbate", CO_CHOICE)
     if not Path(config["poscar"]).is_file():
         raise InputError("poscar", f"POSCAR 文件不存在：{config['poscar']}")
     if Path(config["output"]).exists() and not Path(config["output"]).is_dir():
@@ -512,6 +517,7 @@ class AdsorptionApp:
         self._identity_after_id = None
         self._identity_worker = None
         self._identity_ready_key = None
+        self._identity_error = None
         self.task_store = TaskStore()
         history = self.task_store.load()
         desktop = history.get("desktop")
@@ -812,6 +818,8 @@ class AdsorptionApp:
             return "核对化学身份", editor.check
         if not self.values["adsorbate"].get().strip():
             return "输入吸附物", self._focus_molecule_input
+        if self._molecule_issue():
+            return "修正吸附物", self._focus_molecule_input
         return "生成设置 →", self._open_generation_settings
 
     def _update_molecule_action(self):
@@ -838,7 +846,9 @@ class AdsorptionApp:
 
     def _show_generation_molecule(self):
         self.notebook.select(self.basic_tab)
-        if self._molecule_editor.has_draft:
+        if self._molecule_issue():
+            self._focus_molecule_input()
+        elif self._molecule_editor.has_draft:
             self.show_drawing()
 
     def _build_toolbar(self, parent):
@@ -1922,10 +1932,7 @@ class AdsorptionApp:
         self.root.after(100, poll)
 
     def start_small_trial(self):
-        if self.running or self._selection_busy or self._closing:
-            return
-        if self.resolver_callback is not None and self._identity_ready_key != self._identity_key():
-            self.status.set("请先等待分子身份解析完成，再运行小规模试跑。")
+        if not self._can_start_generation():
             return
         try:
             full_config = self.collect_config()
@@ -2279,13 +2286,16 @@ class AdsorptionApp:
         if Path(molecule).is_absolute():
             molecule = Path(molecule).name
         editor = self._molecule_editor
+        label = "查看绘图草稿" if editor.has_draft else "查看吸附物"
         if editor.saving:
             molecule = "正在从绘图生成三维…"
+        elif self._molecule_issue():
+            molecule += "\n分子身份未确认"
+            label = "修正吸附物"
         elif editor.has_draft:
             molecule += "\n绘图草稿待使用"
         _set_text(self.generation_inputs, f"基底\n{surface}\n\n吸附物\n{molecule}")
         button = self.generation_molecule_button
-        label = "查看绘图草稿" if editor.has_draft else "查看吸附物"
         if button.cget("text") != label:
             button.configure(text=label)
 
@@ -2779,10 +2789,21 @@ class AdsorptionApp:
         self._surface_worker = threading.Thread(target=work, daemon=True, name="adsorption-surface-preview")
         self._surface_worker.start()
 
+    def _show_missing_molecule(self):
+        if self._molecule_issue():
+            self.molecule_status.set("分子身份未确认。")
+            self._clear_input_preview("请先核对左侧的吸附物输入。", "molecule")
+        else:
+            self.molecule_status.set("输入分子后可在三维结构上点选锚点。")
+            self._clear_input_preview("输入或绘制分子后，在这里核对三维结构和锚点。", "molecule")
+
     def preview_molecule_input(self):
         if self._closing:
             return
         self.show_molecule_view()
+        if self._molecule_issue() or not self.values["adsorbate"].get().strip():
+            self._show_missing_molecule()
+            return
         if getattr(self, "_molecule_loaded_key", None) == self._identity_key() and self._input_contexts.get("molecule"):
             return
         self._input_requested_kind = "molecule"
@@ -2857,6 +2878,11 @@ class AdsorptionApp:
         return tuple(self.values[field].get() for field in
                      ("adsorbate", "offline", "seed", "molecular_charge", "molecular_multiplicity"))
 
+    def _molecule_issue(self):
+        if self.values["adsorbate"].get().strip().casefold() == "co":
+            return CO_CHOICE
+        return self._identity_error
+
     def _refresh_start_state(self):
         ready = self.resolver_callback is None or self._identity_ready_key == self._identity_key()
         state, message = self._surface_generation_state()
@@ -2865,8 +2891,7 @@ class AdsorptionApp:
         if hasattr(self, "surface_check_label"):
             self.surface_check_label.configure(foreground="#B42318" if state == "error" else "")
         molecule = self.values["adsorbate"].get().strip()
-        ambiguous = molecule.casefold() == "co"
-        can_start = ready and surface_ready and molecule and not ambiguous and not self._molecule_editor.saving
+        can_start = ready and surface_ready and molecule and not self._molecule_issue() and not self._molecule_editor.saving
         self.start_button.configure(state="normal" if can_start and self._can_accept_drop() else "disabled")
 
     def _queue_identity_parse(self, *_args):
@@ -2874,6 +2899,7 @@ class AdsorptionApp:
             return
         self._identity_revision += 1
         self._identity_ready_key = None
+        self._identity_error = None
         self._parsed_molecule = None
         self._input_requested_kind = "molecule"
         self._input_preview_request = None
@@ -2881,21 +2907,22 @@ class AdsorptionApp:
         if self._molecule_after_id is not None:
             self.root.after_cancel(self._molecule_after_id)
             self._molecule_after_id = None
-        has_input = bool(self.values["adsorbate"].get().strip())
-        self._clear_input_preview("正在核对分子身份…" if has_input else "输入或绘制分子后，在这里核对三维结构和锚点。")
-        _set_text(self.identity_text, "输入已变化，正在核对分子身份…" if has_input else "等待输入或绘制分子。")
-        _set_text(self.input_identity, "正在识别当前分子…" if has_input else "输入名称、SMILES、CAS 或选择分子文件。")
         from .guided_setup import refresh_input_context
         refresh_input_context(self)
-        if not has_input:
-            if self._identity_after_id is not None:
-                self.root.after_cancel(self._identity_after_id)
-                self._identity_after_id = None
-            self._refresh_start_state()
-            return
         if self._identity_after_id is not None:
             self.root.after_cancel(self._identity_after_id)
-        self._identity_after_id = self.root.after(350, self._launch_identity_parse)
+            self._identity_after_id = None
+        issue = self._molecule_issue()
+        if issue or not self.values["adsorbate"].get().strip():
+            self._show_missing_molecule()
+            _set_text(self.identity_text, issue or "等待输入或绘制分子。")
+            _set_text(self.input_identity, "CO 有两种解释，请在下方选择本次物种。" if issue
+                      else "输入名称、SMILES、CAS 或选择分子文件。")
+        else:
+            self._clear_input_preview("正在核对分子身份…", "molecule")
+            _set_text(self.identity_text, "输入已变化，正在核对分子身份…")
+            _set_text(self.input_identity, "正在识别当前分子…")
+            self._identity_after_id = self.root.after(350, self._launch_identity_parse)
         self._refresh_start_state()
 
     def _launch_identity_parse(self):
@@ -2945,31 +2972,37 @@ class AdsorptionApp:
         if revision != self._identity_revision or key != self._identity_key() or self._closing:
             return
         self._identity_ready_key = key if error is None else None
+        self._identity_error = error
         if error:
             self.identity_text.set(f"分子身份解析失败：{error}")
             self.input_identity.set(f"未能识别：{error}")
+            self._show_missing_molecule()
         else:
             self._update_identity(identity)
-            if str(key[0]).strip().casefold() == "co":
-                self.input_identity.set("CO 有两种解释，请在下方选择本次物种。")
             if getattr(self, "molecule_view_visible", False):
                 self.preview_molecule_input()
+        self._update_molecule_action()
+        self._update_generation_inputs()
         self._refresh_start_state()
 
-    def start(self):
-        if getattr(self, "_queue_running", False):
-            return
-        if self.running or self._selection_busy or self._closing:
-            return
+    def _can_start_generation(self):
+        if not self._can_accept_drop():
+            return False
         if self._molecule_editor.saving:
             self.status.set("正在从绘图生成三维吸附物，请等待完成。")
-            return
-        if self.values["adsorbate"].get().strip().casefold() == "co":
-            self.notebook.select(self.basic_tab)
-            self.status.set("请先选择“一氧化碳 CO”或“SMILES：甲醇 CH₃OH”，再生成。")
-            return
+            return False
+        issue = self._molecule_issue()
+        if issue or not self.values["adsorbate"].get().strip():
+            self._show_generation_molecule()
+            self.status.set(issue or "请先输入吸附物或使用绘图生成三维分子。")
+            return False
         if self.resolver_callback is not None and self._identity_ready_key != self._identity_key():
             self.status.set("请等待当前输入的分子身份解析完成，再核对物种后开始。")
+            return False
+        return True
+
+    def start(self):
+        if not self._can_start_generation():
             return
         try:
             config = self.collect_config()

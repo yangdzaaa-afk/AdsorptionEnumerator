@@ -358,6 +358,47 @@ def test_ambiguous_co_requires_explicit_species_choice_before_generation(tk_root
     assert str(app.start_button.cget("state")) == "normal"
 
 
+def test_trial_and_queue_also_require_a_species_for_co(tk_root, settings):
+    app = gui.create_app(tk_root, Mock(), settings, resolver_callback=Mock())
+    app._begin_task = Mock()
+    app.values["adsorbate"].set("CO")
+    app.preview_molecule_input()
+    assert app._identity_after_id is None
+    assert "两种解释" in app.input_identity.get()
+    assert "正在" not in app.molecule_preview.message
+    app.start_small_trial()
+    app._begin_task.assert_not_called()
+    assert "name:CO" in app.status.get() and "smiles:CO" in app.status.get()
+    with pytest.raises(gui.InputError, match="name:CO"):
+        app._generate_queued(**app._settings_snapshot())
+    app.generate_callback.assert_not_called()
+    for text in ("name:CO", "smiles:CO"):
+        assert gui.parse_settings(dict(settings, adsorbate=text))["adsorbate"] == text
+
+
+def test_failed_molecule_has_a_repair_action_even_after_changing_tabs(tk_root, settings):
+    app = gui.create_app(tk_root, Mock(), settings, resolver_callback=Mock())
+    app.values["adsorbate"].set("O₂⁻")
+    app.notebook.select(app.enumeration_tab)
+    revision, key = app._identity_revision, app._identity_key()
+    app._accept_identity_preview(revision, key, None, "无法确认完整分子")
+    assert "disabled" in app.start_button.state()
+    assert "分子身份未确认" in app.generation_inputs.get()
+    assert app.generation_molecule_button.cget("text") == "修正吸附物"
+    app.generation_molecule_button.invoke()
+    assert app.notebook.select() == str(app.basic_tab)
+    assert app.next_molecule_button.cget("text") == "修正吸附物"
+    app.preview_molecule_input()
+    assert "正在" not in app.molecule_preview.message
+    app.start_small_trial()
+    assert "无法确认完整分子" in app.status.get()
+    app.values["adsorbate"].set("[OH-]")
+    app._accept_identity_preview(revision, key, None, "过时的错误")
+    assert "分子身份未确认" not in app.generation_inputs.get()
+    assert app.generation_molecule_button.cget("text") == "查看吸附物"
+    assert app.next_molecule_button.cget("text") == "生成设置 →"
+
+
 def test_clean_launch_starts_with_file_choice_and_no_assumed_molecule(tk_root, settings, tmp_path, monkeypatch):
     empty = tmp_path / "empty"
     empty.mkdir()
