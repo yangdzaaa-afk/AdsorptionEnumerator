@@ -10,6 +10,32 @@ from rdkit import Chem
 
 OXYGEN_REFERENCE = "https://www.nist.gov/pml/diatomic-spectral-database/diatomic-spectral-database-3s-ground-state-molecules"
 
+# Only unambiguous, built-in formulas with atom counts. Never translate a
+# subscript into a SMILES ring closure or guess a charge from a suffix.
+FORMULA_SMILES = {
+    "co2": "O=C=O", "h2o": "O", "nh3": "N", "ch4": "C",
+    "o2": "O=O", "n2": "N#N", "h2": "[H][H]", "ch3": "[CH3]",
+}
+_SUBSCRIPTS = str.maketrans("₀₁₂₃₄₅₆₇₈₉", "0123456789")
+
+
+def normalize_known_formula(value: str) -> str:
+    plain = value.translate(_SUBSCRIPTS)
+    return plain if plain.casefold() in FORMULA_SMILES else value
+
+
+def parse_smiles(value: str):
+    """Require a single SMILES record, not a valid prefix followed by a name."""
+    # RDKit can stop at non-ASCII bytes and line breaks even with parseName off.
+    if not value or not value.isascii() or any(c in value for c in "\r\n\x00"):
+        return None
+    # With CXSMILES enabled RDKit also ignores text after the closing pipe.
+    if "|" in value and (value.count("|") != 2 or not value.rstrip().endswith("|")):
+        return None
+    params = Chem.SmilesParserParams()
+    params.parseName = False
+    return Chem.MolFromSmiles(value, params)
+
 
 def with_identity(molecule, source, *, charge=None, multiplicity=None):
     source = dict(source)
@@ -20,7 +46,7 @@ def with_identity(molecule, source, *, charge=None, multiplicity=None):
     if block:
         graph = Chem.MolFromMolBlock(block, removeHs=False)
     elif smiles:
-        graph = Chem.MolFromSmiles(smiles)
+        graph = parse_smiles(smiles)
     graph_charge = Chem.GetFormalCharge(graph) if graph is not None else None
     canonical = Chem.MolToSmiles(graph, isomericSmiles=True) if graph is not None else None
     identity = deepcopy(previous) if previous else {

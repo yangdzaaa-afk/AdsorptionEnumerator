@@ -26,7 +26,7 @@ from matplotlib import pyplot as plt
 from pymatgen.core import Molecule, Structure
 
 from adsorption_support.geometry import SamplingOptions, surface_frame
-from adsorption_support.identity import with_identity
+from adsorption_support.identity import FORMULA_SMILES, normalize_known_formula, parse_smiles, with_identity
 
 
 SITE_TYPES = ("ontop", "bridge", "hollow")
@@ -34,19 +34,20 @@ DEFAULT_REPEAT = (1, 1, 1)
 DEFAULT_SEED = 0xF00D
 
 ALIASES = {
-    "co2": "O=C=O", "二氧化碳": "O=C=O", "carbon dioxide": "O=C=O",
+    **FORMULA_SMILES,
+    "二氧化碳": "O=C=O", "carbon dioxide": "O=C=O",
     "124-38-9": "O=C=O", "co": "[C-]#[O+]", "一氧化碳": "[C-]#[O+]",
     "carbon monoxide": "[C-]#[O+]", "630-08-0": "[C-]#[O+]",
-    "水": "O", "water": "O", "h2o": "O", "7732-18-5": "O",
-    "氨": "N", "氨气": "N", "ammonia": "N", "nh3": "N", "7664-41-7": "N",
-    "甲烷": "C", "methane": "C", "ch4": "C", "74-82-8": "C",
-    "氧气": "O=O", "oxygen": "O=O", "o2": "O=O", "7782-44-7": "O=O",
-    "氮气": "N#N", "nitrogen": "N#N", "n2": "N#N", "7727-37-9": "N#N",
-    "氢气": "[H][H]", "hydrogen": "[H][H]", "h2": "[H][H]", "1333-74-0": "[H][H]",
+    "水": "O", "water": "O", "7732-18-5": "O",
+    "氨": "N", "氨气": "N", "ammonia": "N", "7664-41-7": "N",
+    "甲烷": "C", "methane": "C", "74-82-8": "C",
+    "氧气": "O=O", "oxygen": "O=O", "7782-44-7": "O=O",
+    "氮气": "N#N", "nitrogen": "N#N", "7727-37-9": "N#N",
+    "氢气": "[H][H]", "hydrogen": "[H][H]", "1333-74-0": "[H][H]",
     "c": "[C]", "碳原子": "[C]", "carbon atom": "[C]",
     "o": "[O]", "氧原子": "[O]", "oxygen atom": "[O]",
     "oh": "[OH]", "羟基": "[OH]", "hydroxyl": "[OH]",
-    "ch3": "[CH3]", "甲基": "[CH3]", "methyl": "[CH3]",
+    "甲基": "[CH3]", "methyl": "[CH3]",
     "cho": "[CH]=O", "甲酰基": "[CH]=O", "formyl": "[CH]=O",
     "cooh": "[C](=O)O", "羧基": "[C](=O)O", "carboxyl": "[C](=O)O",
 }
@@ -87,7 +88,7 @@ def rdkit_modules():
 
 def molecule_from_smiles(smiles: str, seed: int = DEFAULT_SEED, optimize: bool = True) -> Molecule:
     Chem, AllChem = rdkit_modules()
-    mol = Chem.MolFromSmiles(smiles)
+    mol = parse_smiles(smiles)
     if mol is None:
         raise InputError(f"不是有效的 SMILES：{smiles}")
     mol = Chem.AddHs(mol)
@@ -226,6 +227,10 @@ def resolve(value: str, cache_path: Path, offline: bool = False,
                               "source": str(path.resolve()), "smiles": None})
     if component is not None:
         raise InputError(f"找不到待选择组分的 CIF：{path}")
+    if kind in ("", "name"):
+        lookup = normalize_known_formula(lookup)
+    if re.search(r"[₀-₉⁺⁻₊₋−\r\n\x00]", lookup):
+        raise InputError("无法确认完整分子，请使用明确的 SMILES 或绘制分子并核对电荷。")
     cache = read_json(cache_path)
     # SMILES is case-sensitive and explicit kinds must not poison each other.
     cache_key = f"v2:{kind or 'auto'}:{lookup if kind in ('', 'smiles') else key(lookup)}"
@@ -257,8 +262,8 @@ def resolve(value: str, cache_path: Path, offline: bool = False,
     else:
         # A valid SMILES wins over an ambiguous formula/name. The one-letter
         # Element symbols identify atoms; use smiles:C for CH4.
-        Chem, _ = rdkit_modules()
-        parsed = None if k == "c" else Chem.MolFromSmiles(lookup)
+        rdkit_modules()
+        parsed = None if k == "c" else parse_smiles(lookup)
         if parsed is not None:
             smiles, meta["resolved_as"], meta["source"] = lookup, "smiles", "RDKit"
         else:

@@ -57,6 +57,37 @@ def test_ambiguous_co_echoes_resolved_formula_and_graph(program, tmp_path):
     assert program.formula(carbon_monoxide) == "CO"
 
 
+@pytest.mark.parametrize("value, formula, graph", [
+    ("CO₂", "CO2", "O=C=O"), ("name:CO₂", "CO2", "O=C=O"),
+    ("O₂", "O2", "O=O"), ("N₂", "N2", "N#N"), ("H₂O", "H2O", "O"),
+    ("NH₃", "H3N", "N"), ("CH₄", "CH4", "C"), ("CH₃", "CH3", "[CH3]"), ("H₂", "H2", "[H][H]"),
+])
+def test_subscript_formula_keeps_the_complete_species(program, tmp_path, value, formula, graph):
+    cache = tmp_path / "cache.json"
+    cache.write_text(json.dumps({"v2:auto:CO₂": {"smiles": "CO"}}), encoding="utf-8")
+    for _ in range(2):
+        molecule, source = program.resolve(value, cache, offline=True, optimize=False)
+        assert program.formula(molecule) == formula
+        assert source["input"] == value and source["identity"]["canonical_smiles"] == graph
+        if value == "O₂":
+            assert source["identity"]["spin_multiplicity"] == 3
+
+
+@pytest.mark.parametrize("value", [
+    "O₂⁻", "O⁻", "CO₂⁺", "CO₉", "smiles:CO₂", "smiles:O −", "CO\nC", "CO 2", "smiles:CO |$C;O$| extra",
+])
+def test_partial_smiles_cannot_silently_change_identity(program, tmp_path, value):
+    with pytest.raises(program.InputError):
+        program.resolve(value, tmp_path / "cache.json", offline=True, optimize=False)
+
+
+def test_explicit_smiles_keeps_charges_and_cxsmiles_annotations(program, tmp_path):
+    for smiles, canonical in [("[OH-]", "[OH-]"), ("CO |$C;O$|", "CO"), ("C1CC1", "C1CC1")]:
+        _, source = program.resolve("smiles:" + smiles, tmp_path / "cache.json", offline=True, optimize=False)
+        assert source["smiles"] == smiles
+        assert source["identity"]["canonical_smiles"] == canonical
+
+
 def test_all_failed_repairs_are_evaluated_and_recorded():
     slab = Structure(Lattice(np.diag([.5, 6., 20.])), ["Ni"], [[0, 0, 5]], coords_are_cartesian=True)
     screen = ContactScreen(slab, SamplingOptions())

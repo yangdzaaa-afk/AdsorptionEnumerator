@@ -39,6 +39,16 @@ def test_round_trip_preserves_charge_radicals_stereo_and_formula(smiles, tmp_pat
     assert payload["drawing"] == drawing
 
 
+@pytest.mark.parametrize("reader", [drawing_from_source, drawing_from_clipboard])
+def test_drawing_text_never_parses_only_the_ascii_prefix(reader):
+    for text in ("CO₂", "CO2"):
+        assert unmap_smiles(graph_from_drawing(reader(text))) == "O=C=O"
+    for text in ("smiles:CO₂", "CO₂⁻", "O⁻", "CO\nC"):
+        with pytest.raises(ValueError):
+            reader(text)
+    assert unmap_smiles(graph_from_drawing(reader("smiles:CO"))) == "CO"
+
+
 def test_explicit_zero_hydrogens_does_not_turn_intermediate_into_parent():
     drawing = {"atoms": [{"symbol": "N", "x": 0, "y": 0, "radicals": 2, "hydrogens": 1}],
                "bonds": [], "anchors": [0]}

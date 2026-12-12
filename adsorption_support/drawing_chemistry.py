@@ -15,6 +15,8 @@ import json
 from rdkit import Chem
 from rdkit.Chem import AllChem, rdMolDescriptors
 
+from .identity import FORMULA_SMILES, normalize_known_formula, parse_smiles, with_identity
+
 
 SPIN_MULTIPLICITY_PROPERTY = "AdsorptionSpinMultiplicity"
 
@@ -91,14 +93,19 @@ def graph_from_drawing(drawing, *, connected=True):
     return molecule
 
 
+def _graph_from_text(value):
+    if value.casefold().startswith("smiles:"):
+        return parse_smiles(value[7:].strip())
+    formula = normalize_known_formula(value).casefold()
+    return parse_smiles(FORMULA_SMILES.get(formula, value))
+
+
 def drawing_from_source(value):
     """Import graph identity and stereochemistry, then lay it out in 2D."""
     value = value.strip()
-    if value.lower().startswith("smiles:"):
-        value = value[7:]
     try:
         path = Path(value).expanduser()
-        local = path.is_file()
+        local = not value.casefold().startswith("smiles:") and path.is_file()
     except (OSError, ValueError):
         local = False
     if local:
@@ -110,7 +117,7 @@ def drawing_from_source(value):
         else:
             molecule = Chem.MolFromMolFile(str(path), removeHs=False)
     else:
-        molecule = Chem.MolFromSmiles(value)
+        molecule = _graph_from_text(value)
     if molecule is None:
         raise ValueError("无法读取；请输入明确的 SMILES 或选择 MOL/SDF 文件。")
     return drawing_from_molecule(molecule)
@@ -176,8 +183,7 @@ def drawing_from_clipboard(text):
         else:
             molecule = Chem.MolFromMolBlock(text, removeHs=False)
     else:
-        source = text.strip()
-        molecule = Chem.MolFromSmiles(source[7:] if source.casefold().startswith("smiles:") else source)
+        molecule = _graph_from_text(text.strip())
     if molecule is None or not molecule.GetNumAtoms():
         raise ValueError("剪贴板中没有可用的单分子 MOL、SDF 或 SMILES。")
     return validate_clipboard_drawing(drawing_from_molecule(molecule, keep_layout=True))
@@ -296,8 +302,6 @@ def _declared_multiplicity(value, graph):
     if multiplicity < 1:
         raise ValueError(error_message)
     from pymatgen.core import Molecule
-
-    from .identity import with_identity
 
     carrier = Molecule([atom.GetSymbol() for atom in graph.GetAtoms()],
                        graph.GetConformer().GetPositions(), charge=Chem.GetFormalCharge(graph))
