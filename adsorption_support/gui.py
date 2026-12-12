@@ -909,11 +909,7 @@ class AdsorptionApp:
                 "queue_visible": bool(queue_inputs and self._queue_host.winfo_manager()),
                 "surface_camera": self.input_preview.get_state(), "molecule_camera": self.molecule_preview.get_state(),
                 "site_filter": panel.filter.get(), "site_view": panel.view_mode.get(),
-                "site_page": panel.page, "site_active_id": panel.active_site,
-                "site_view_catalog": panel.result["path"] if panel.result else None,
-                "site_scope_pending": panel.scope_pending, "site_draft_mode": panel.selection_mode.get(),
-                "site_draft_sampling": panel.sampling_policy.get(),
-                "site_draft_ids": sorted(panel.selected_ids), "site_source": self.values["poscar"].get()}
+                **panel.desktop_draft(getattr(self, "_site_catalog_to_restore", None))}
 
     def _restore_desktop_session(self):
         if self._closing:
@@ -940,19 +936,7 @@ class AdsorptionApp:
         if saved.get("site_source") == self.values["poscar"].get():
             catalog = saved.get("site_view_catalog") or self.values["site_catalog"].get()
             if isinstance(catalog, str) and catalog:
-                self._site_catalog_to_restore = (self._surface_input_key(), catalog)
-            active = saved.get("site_active_id")
-            if isinstance(active, str):
-                panel.active_site = active
-            site_page = saved.get("site_page")
-            if type(site_page) is int and site_page >= 0:
-                panel.page = site_page
-            panel.selected_ids.update(saved.get("site_draft_ids", []))
-            if saved.get("site_draft_mode") in panel.selection_modes.values():
-                panel.selection_mode.set(saved["site_draft_mode"])
-            if saved.get("site_draft_sampling") in panel.sampling_policies.values():
-                panel.sampling_policy.set(saved["site_draft_sampling"])
-            panel.scope_pending = bool(saved.get("site_scope_pending", False))
+                self._site_catalog_to_restore = (self._surface_input_key(), catalog, saved)
         editor = self._molecule_editor
         drawing = saved.get("drawing")
         if isinstance(drawing, dict) and not editor.busy:
@@ -2705,8 +2689,10 @@ class AdsorptionApp:
         restored = getattr(self, "_site_catalog_to_restore", None)
         self._site_catalog_to_restore = None
         if restored is not None and restored[0] == source_key:
-            panel.open_catalog(restored[1])
+            panel.open_catalog(restored[1], desktop=restored[2])
         else:
+            if panel.result and panel.source_key != source_key:
+                panel.invalidate(clear_applied=True)
             panel.analyze()
 
     def show_surface_diagnostics(self):

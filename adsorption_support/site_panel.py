@@ -62,6 +62,7 @@ class SitePanel:
         self.scope_pending = False
         self.undo_stack, self.redo_stack = [], []
         self.active_site = None
+        self._desktop_resume = None
         self._site_camera_keys = set()
         self.view_mode = tk.StringVar(self.window, value="完整位点")
         self.manual_atoms = []
@@ -175,6 +176,7 @@ class SitePanel:
                               ("选中所有严格组代表", self.select_representatives)):
             ttk.Button(view, text=label, command=action).pack(fill="x", pady=2)
         manual = disclosure(right, "添加手动位点", row=3, column=0, sticky="ew", pady=(5, 0))
+        self.manual_options = manual
         ttk.Checkbutton(manual, text="点选基底原子", variable=self.manual_mode).grid(row=0, column=0, columnspan=2, sticky="w")
         for row, label, variable in ((1, "位移 / Å", self.manual_offset), (2, "方向", self.manual_normal)):
             ttk.Label(manual, text=label).grid(row=row, column=0, sticky="w")
@@ -224,6 +226,73 @@ class SitePanel:
             self._site_camera_keys.update(cameras)
         self.preview.restore_state(state)
 
+    def desktop_draft(self, pending=None):
+        draft = {"site_page": self.page, "site_active_id": self.active_site,
+                 "site_manual_draft": self._manual_draft(),
+                 "site_view_catalog": self.result["path"] if self.result else None,
+                 "site_scope_pending": self.scope_pending, "site_draft_mode": self.selection_mode.get(),
+                 "site_draft_sampling": self.sampling_policy.get(), "site_draft_ids": sorted(self.selected_ids),
+                 "site_source": self.app.values["poscar"].get()}
+        resume = self._desktop_resume or pending
+        if self.result is None and resume is not None and not self.cancel.is_set():
+            source_key, _, saved = resume
+            if source_key == self.app._surface_input_key():
+                return {key: saved.get(key, value) for key, value in draft.items()}
+        return draft
+
+    def _manual_draft(self):
+        if self.result is None:
+            return None
+        return {"catalog_sha256": self.result["catalog"]["content_sha256"],
+                "atoms": deepcopy(self.manual_atoms), "offset": self.manual_offset.get(),
+                "normal": self.manual_normal.get(), "picking": self.manual_mode.get(),
+                "visible": bool(self.manual_options.winfo_manager())}
+
+    def _restore_desktop_draft(self, saved):
+        active = saved.get("site_active_id")
+        if isinstance(active, str):
+            self.active_site = active
+        page = saved.get("site_page")
+        if type(page) is int and page >= 0:
+            self.page = page
+        ids = saved.get("site_draft_ids")
+        if isinstance(ids, list):
+            self.selected_ids.update(site_id for site_id in ids if isinstance(site_id, str))
+        if saved.get("site_draft_mode") in self.selection_modes.values():
+            self.selection_mode.set(saved["site_draft_mode"])
+        if saved.get("site_draft_sampling") in self.sampling_policies.values():
+            self.sampling_policy.set(saved["site_draft_sampling"])
+        self.scope_pending = saved.get("site_scope_pending") is True
+        self._restore_manual_draft(saved.get("site_manual_draft"))
+
+    def _restore_manual_draft(self, draft):
+        payload = self.result["catalog"]
+        if not isinstance(draft, dict) or draft.get("catalog_sha256") != payload["content_sha256"]:
+            return
+        atoms, offset, normal = draft.get("atoms"), draft.get("offset"), draft.get("normal")
+        if not isinstance(atoms, list) or len(atoms) > 8 or not isinstance(offset, str) or not isinstance(normal, str):
+            return
+        size = len(payload["structure"]["sites"])
+        pbc = payload["structure"]["lattice"]["pbc"]
+        endpoints = set()
+        for atom in atoms:
+            if not isinstance(atom, dict):
+                return
+            index, image = atom.get("index"), atom.get("image")
+            if (type(index) is not int or not 0 <= index < size or not isinstance(image, list)
+                    or len(image) != 3 or any(type(value) is not int for value in image)
+                    or image[2] or any(value and not periodic for value, periodic in zip(image, pbc))):
+                return
+            endpoints.add((index, tuple(image)))
+        if len(endpoints) != len(atoms):
+            return
+        self.manual_atoms = [{"index": atom["index"], "image": atom["image"][:]} for atom in atoms]
+        self.manual_offset.set(offset)
+        self.manual_normal.set(normal)
+        self.manual_mode.set(draft.get("picking") is True)
+        self.manual_options.reveal(self.manual_mode.get() or draft.get("visible") is True)
+        self._show_manual_endpoints()
+
     def mount_preview(self, *, reload=False):
         if self.closed:
             return
@@ -272,7 +341,7 @@ class SitePanel:
         self.selected_ids.clear()
         self.scope_pending = False
         self.manual_atoms.clear()
-        self.manual_text.set("未选端点")
+        self._show_manual_endpoints()
         self.undo_stack.clear()
         self.redo_stack.clear()
         self.library.set("尚未分析")
@@ -397,7 +466,7 @@ class SitePanel:
         if path:
             self.open_catalog(path)
 
-    def open_catalog(self, path):
+    def open_catalog(self, path, *, desktop=None):
         if self.busy:
             return
         values = deepcopy(self.app._settings_snapshot())
@@ -415,6 +484,7 @@ class SitePanel:
                     "input_mapping": mapping, "preview": write_preview(payload, directory)}
         self.requested_values = values
         self.source_key = self.app._surface_input_key()
+        self._desktop_resume = (self.source_key, path, desktop) if desktop is not None else None
         self.start_work(load)
 
     def save(self):
@@ -436,21 +506,29 @@ class SitePanel:
         except queue.Empty:
             pass
         else:
+            resume, self._desktop_resume = self._desktop_resume, None
             self.busy = False
             self.run_button.configure(state="normal")
             self.cancel_button.configure(state="disabled")
             for widget in self.engine_widgets:
                 widget.configure(state="normal")
-            if error:
-                self.status.set("位点分析未完成：" + error)
-                self.refresh_actions()
-            elif self.source_key != self.app._surface_input_key() or not self.matches_settings(self.app._settings_snapshot()):
+            if self.source_key != self.app._surface_input_key() or not self.matches_settings(self.app._settings_snapshot()):
                 self.invalidate()
                 self.status.set("基底或分析设置已变化，已忽略旧结果，请重新分析。")
+            elif error:
+                if resume is not None and not self.cancel.is_set():
+                    self.invalidate(clear_applied=True)
+                    self.analyze()
+                    self.app.status.set(f"原位点库无法恢复。{error}")
+                    return
+                self.status.set("位点分析未完成：" + error)
+                self.refresh_actions()
             elif not self.cancel.is_set():
                 self.result = result
                 payload = result["catalog"]
                 self.rows = payload["sites"]
+                if resume is not None:
+                    self._restore_desktop_draft(resume[2])
                 table_font = font.nametofont("TkDefaultFont", root=self.window)
                 sources = {"+".join(site["sources"]) for site in self.rows}
                 source_width = max(92, max(map(table_font.measure, sources), default=0) + 14)
@@ -588,6 +666,9 @@ class SitePanel:
             self.manual_atoms.remove(record)
         elif len(self.manual_atoms) < 8:
             self.manual_atoms.append(record)
+        self._show_manual_endpoints()
+
+    def _show_manual_endpoints(self):
         endpoints = "\n".join(f"原子 #{a['index'] + 1} · 镜像 {tuple(a['image'])}" for a in self.manual_atoms)
         self.manual_text.set(f"端点（默认取几何中心）\n{endpoints}" if endpoints else "未选端点")
 

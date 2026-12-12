@@ -365,10 +365,12 @@ def test_real_site_workspace_reuses_viewport_and_generates_exact_clicked_site(tm
 
 def test_relaunch_restores_manual_site_draft_equivalence_group_and_camera(tmp_path, monkeypatch):
     pytest.importorskip("vtkmodules")
+    from pymatgen.io.vasp.inputs import Poscar
     from adsorption_support import task_store
 
     monkeypatch.setattr(task_store, "default_store_path", lambda: tmp_path / "task-history.json")
-    surface = Path(__file__).resolve().parents[1] / "examples/POSCAR_Cu111"
+    surface = tmp_path / "POSCAR"
+    shutil.copyfile(Path(__file__).resolve().parents[1] / "examples/POSCAR_Cu111", surface)
     defaults = dict(gui.DEFAULTS, poscar=str(surface), adsorbate="", off_symmetry=0)
     errors = []
 
@@ -406,6 +408,19 @@ def test_relaunch_restores_manual_site_draft_equivalence_group_and_camera(tmp_pa
             wait_for(root, lambda: camera(view) != initial and not view._request_pending)
             saved_camera = camera(view)
             assert panel.scope_pending
+            panel.manual_mode.set(True)
+            panel.collect_atom({"poscar_index": 10, "image": [1, 0, 0]})
+            panel.manual_offset.set("0,0,0.16")
+            panel.manual_normal.set("0,0,1")
+        finally:
+            app.close()
+            wait_for(root, lambda: app._destroyed)
+        root = app = None
+
+        root, app = create(guard)
+        try:
+            root.update_idletasks()
+            assert app._site_panel.result is None
         finally:
             app.close()
             wait_for(root, lambda: app._destroyed)
@@ -422,11 +437,33 @@ def test_relaunch_restores_manual_site_draft_equivalence_group_and_camera(tmp_pa
                          "group": panel.view_mode.get() == "当前等价组" and view._last_frame_info["site_visible_count"] == 1,
                          "camera": camera(view) == saved_camera}
             assert all(recovered.values()), (recovered, saved_camera, camera(view))
+            assert panel.manual_atoms == [{"index": 8, "image": [0, 0, 0]}, {"index": 9, "image": [1, 0, 0]}]
+            assert panel.manual_offset.get() == "0,0,0.16"
+            assert panel.manual_normal.get() == "0,0,1"
+            assert panel.manual_mode.get()
+            assert "原子 #10 · 镜像 (1, 0, 0)" in panel.manual_text.get()
             view._image.write(str(tmp_path / "restored-manual-site.png"), format="png")
             app.notebook.select(app.enumeration_tab)
             wait_for(root, lambda: not panel.scope_pending)
             assert app.values["site_catalog"].get() == catalog
             assert app.values["selected_site_ids"].get() == manual
+            assert not errors, errors
+        finally:
+            app.close()
+            wait_for(root, lambda: app._destroyed)
+        root = app = None
+
+        slab = Poscar.from_file(surface).structure
+        slab.translate_sites([9], [0.02, 0, 0], frac_coords=True, to_unit_cell=True)
+        Poscar(slab).write_file(surface)
+        root, app = create(guard)
+        try:
+            panel = app._site_panel
+            wait_for(root, lambda: panel.result and not panel.busy)
+            assert panel.result["path"] != catalog
+            assert not panel.manual_atoms and not panel.manual_mode.get()
+            assert not panel.selected_ids and not app.values["site_catalog"].get()
+            assert "原位点库无法恢复" in app.status.get()
             assert not errors, errors
         finally:
             app.close()
