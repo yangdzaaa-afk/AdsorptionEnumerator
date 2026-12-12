@@ -21,6 +21,7 @@ from vtkmodules.util.numpy_support import numpy_to_vtk, vtk_to_numpy
 from vtkmodules.vtkRenderingCore import (
     vtkBillboardTextActor3D,
     vtkRenderWindow,
+    vtkTextRenderer,
     vtkWindowToImageFilter,
 )
 import vtkmodules.vtkRenderingFreeType  # noqa: F401 -- register text rendering
@@ -206,6 +207,7 @@ class MolecularRenderer:
         labels.extend((item["index"], np.array(item["coordinate"]),
                        f"{self.symbols[item['index']]} {item['index'] + 1} "
                        + str(tuple(item["image"]))) for item in self.image_label_records)
+        self._molecule_labels = {}
         for index, coordinate, caption in labels:
             radius = self._atom_radius(index)
             label = vtkBillboardTextActor3D()
@@ -221,6 +223,53 @@ class MolecularRenderer:
             text.SetJustificationToCentered()
             label.PickableOff()
             self.renderer.AddActor(label)
+            if len(self.adsorbate) == len(self.coords) and not self.image_spheres:
+                self._molecule_labels[index] = label
+
+    def position_molecule_labels(self):
+        """Place input atom numbers in screen pixels for the current parallel camera."""
+        if not self._molecule_labels:
+            return
+        size = np.asarray(self.window.GetSize())
+        scale = size[1] / (2 * self.renderer.GetActiveCamera().GetParallelScale())
+        points = {}
+        obstacles = []
+        for index in self._molecule_labels:
+            self.renderer.SetWorldPoint(*self.coords[index], 1.)
+            self.renderer.WorldToDisplay()
+            points[index] = np.array(self.renderer.GetDisplayPoint()[:2])
+            radius = self.draw_radii[index] * scale
+            obstacles.append((*points[index], radius, radius))
+        for bond in self.scene.get("bonds", []):
+            i, j = bond["i"], bond["j"]
+            if i in points and j in points:
+                for fraction in (.25, .5, .75):
+                    point = points[i] + fraction * (points[j] - points[i])
+                    obstacles.append((*point, .16 * scale, .16 * scale))
+
+        # Prefer a cardinal direction, then try staggered labels around
+        # crowded rings. Reserve earlier labels, giving anchors priority.
+        sides = np.array([[0, 1], [1, 0], [-1, 0], [0, -1],
+                          [.6, 1], [-.6, 1], [.6, -1], [-.6, -1],
+                          [1, .6], [1, -.6], [-1, .6], [-1, -.6]])
+        # Each row stores center x/y and half-width/height in display pixels.
+        boxes = np.empty((len(obstacles) + len(points), 4))
+        boxes[:len(obstacles)] = obstacles
+        for count, (index, label) in enumerate(self._molecule_labels.items(), len(obstacles)):
+            text = label.GetTextProperty()
+            text.SetVerticalJustificationToCentered()
+            bounds = [0] * 4
+            vtkTextRenderer.GetInstance().GetBoundingBox(text, label.GetInput(), bounds, self.window.GetDPI())
+            half = np.array([bounds[1] - bounds[0] + 1, bounds[3] - bounds[2] + 1]) / 2
+            offsets = np.rint((half + self.draw_radii[index] * scale + 5) * sides).astype(int)
+            centers = points[index] + offsets
+            edge = (np.minimum(centers, size - centers) - half).min(axis=1)
+            gaps = np.abs(centers[:, None] - boxes[:count, :2]) - half - boxes[:count, 2:]
+            clearance = np.minimum(edge, gaps.max(axis=2).min(axis=1))
+            best = np.argmax(np.minimum(clearance, 3))
+            boxes[count] = (*centers[best], *half)
+            label.SetPosition(*self.coords[index])
+            label.SetDisplayOffset(*offsets[best])
 
     def _draw_contacts(self):
         visible = set(self.visible_indices)

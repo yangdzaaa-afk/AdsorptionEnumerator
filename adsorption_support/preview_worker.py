@@ -387,6 +387,7 @@ def _run(output_dir):
         drawing.window.SetSize(width, height)
         drawing.set_interaction_quality(interacting)
         drawing.renderer.ResetCameraClippingRange()
+        drawing.position_molecule_labels()
         drawing.window.Render()
         frame_number += 1
         path = directory / f"frame-{frame_number:08d}.png"

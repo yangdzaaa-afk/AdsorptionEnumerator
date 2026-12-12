@@ -39,6 +39,43 @@ def simple_scene():
     }
 
 
+def test_molecule_numbers_avoid_projected_double_bonds_after_rotation_and_zoom():
+    scene = simple_scene()
+    scene.update(coords=[[0, 0, 1.16], [0, 0, 0], [0, 0, -1.16]],
+                 symbols=["O", "C", "O"], adsorbate_indices=[0, 1, 2], anchor_indices=[],
+                 bonds=[{"i": 0, "j": 1, "order": 2}, {"i": 1, "j": 2, "order": 2}],
+                 contacts=[], radii=scene["radii"][3:], colors=scene["colors"][3:])
+    drawing = MolecularRenderer(scene)
+    try:
+        drawing.window.SetOffScreenRendering(True)
+        drawing.window.SetSize(432, 324)
+        drawing.show_cell = False
+        drawing.show_labels = True
+        drawing.rebuild()
+        drawing.focus("whole", "side")
+        camera = drawing.renderer.GetActiveCamera()
+        for axis in (0, 1):
+            if axis:
+                camera.Roll(90)
+                camera.Zoom(1.2)
+                drawing.window.SetSize(278, 236)
+            drawing.position_molecule_labels()
+            drawing.window.Render()
+            labels = {prop.GetInput(): prop for prop in drawing.renderer.GetViewProps()
+                      if prop.IsA("vtkBillboardTextActor3D")}
+            radius = drawing.draw_radii[1] * drawing.window.GetSize()[1] / (2 * camera.GetParallelScale())
+            assert abs(labels["C 2"].GetDisplayOffset()[axis]) > radius + 6
+            for index, symbol in enumerate(scene["symbols"]):
+                actor = labels[f"{symbol} {index + 1}"]
+                assert not actor.GetPickable()
+                drawing.renderer.SetWorldPoint(*scene["coords"][index], 1.)
+                drawing.renderer.WorldToDisplay()
+                x, y, _ = drawing.renderer.GetDisplayPoint()
+                assert drawing.pick(x, y) == index
+    finally:
+        drawing.window.Finalize()
+
+
 def test_site_markers_support_direct_pick_and_projected_box_without_changing_coordinates():
     scene = simple_scene()
     scene["site_markers"] = [{"site_id": "s1", "site_type": "ontop", "coordinate": [0, 0, 7],
