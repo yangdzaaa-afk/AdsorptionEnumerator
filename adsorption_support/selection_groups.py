@@ -16,7 +16,7 @@ from .descriptors import soap_distance
 from .geometry import surface_frame
 
 
-GROUPING_VERSION = "observed-pose-groups-1.1"
+GROUPING_VERSION = "observed-pose-groups-1.2"
 DEFAULTS = {"soap_distance": .08, "height_angstrom": .35, "angle_degrees": 15.,
             "internal_angstrom": .15, "energy_window_eV": .5}
 
@@ -180,7 +180,8 @@ def multimodel_plan(candidates, features, tables, limit, exploration_fraction, *
                 if kwargs.get("cancel_event") is not None and kwargs["cancel_event"].is_set():
                     raise InterruptedError("预测未知构型分组已取消。")
                 rep = group["index"]
-                geometry = geometry_difference(row, candidates[rep], base["thresholds"], kwargs.get("permutations"))
+                geometry = geometry_difference(row, candidates[rep], base["thresholds"], kwargs.get("permutations"),
+                                               prefer_target_contacts=kwargs.get("prefer_target_contacts", True))
                 if geometry is not None:
                     distance = soap_distance(features[i], features[rep])
                     if distance <= base["thresholds"]["soap_distance"]+1e-10:
@@ -444,11 +445,19 @@ def internal_difference(first, second, permutations):
     return best
 
 
-def geometry_difference(first, second, thresholds, permutations):
+def geometry_difference(first, second, thresholds, permutations, *, prefer_target_contacts=True):
     from .contact_quality import fields
-    if fields(first)["contact_status"] != fields(second)["contact_status"]:
+    if prefer_target_contacts and fields(first)["contact_status"] != fields(second)["contact_status"]:
         return None
     a, b = first.get("geometry_summary", {}), second.get("geometry_summary", {})
+    if not prefer_target_contacts:
+        # Only admitted endpoints in one run share the graph, cell, model
+        # and energy reference. Never merge unknowns into a measured group.
+        energies = [row.get("energy_eV") for row in (first, second)]
+        if (any(e is None or not math.isfinite(e) for e in energies)
+                or abs(energies[0] - energies[1]) > thresholds["energy_window_eV"] + 1e-10
+                or a.get("partner_signature") != b.get("partner_signature")):
+            return None
     if a.get("side", "top") != b.get("side", "top") or a.get("kind") != b.get("kind"):
         return None
     if a.get("contact_signature") != b.get("contact_signature"):
@@ -485,7 +494,8 @@ def grouped_plan(candidates, features, limit, exploration_fraction, *, threshold
             rep = group["index"]
             if np.linalg.norm(mean-means[gi]) > settings["soap_distance"]+1e-10:
                 continue
-            geometry = geometry_difference(candidates[i], candidates[rep], settings, permutations)
+            geometry = geometry_difference(candidates[i], candidates[rep], settings, permutations,
+                                           prefer_target_contacts=prefer_target_contacts)
             if geometry is None:
                 continue
             distance = soap_distance(feature, features[rep])

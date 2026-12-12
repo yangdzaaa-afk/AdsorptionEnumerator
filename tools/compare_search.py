@@ -26,7 +26,7 @@ sys.path.insert(0, str(ROOT))
 
 CASES = (("Cu111-water", "Cu", "O"), ("Cu111-carbon-dioxide", "Cu", "O=C=O"),
          ("Ag111-pyridine", "Ag", "n1ccccc1"))
-STRATEGIES = ("stratified", "adaptive", "structural", "local", "archive", "multiscale-shallow", "multiscale", "internal", "constrained", "sites", "regions", "sites-regions")
+STRATEGIES = ("stratified", "depth", "adaptive", "structural", "local", "archive", "multiscale-shallow", "multiscale", "internal", "constrained", "sites", "regions", "sites-regions")
 
 
 def case_configuration(case, strategy, budget):
@@ -42,10 +42,11 @@ def case_configuration(case, strategy, budget):
     physical = {"conformers": 1, "off_symmetry": 0, "max_denticity": 1,
                 "binding_kinds": ["single", "free"], "distance_policy": "auto", "distance_scales": [1.],
                 "budget_per_stratum": max(64, budget), "free_orientations": 16, **supplied}
-    stable = {"stratified", "sites", "regions", "sites-regions"}
+    stable = {"stratified", "depth", "sites", "regions", "sites-regions"}
     policy = {"search_strategy": "stratified" if strategy in stable else "adaptive",
               "novelty_policy": "retention" if strategy in stable | {"adaptive"} else "structural",
-              "site_sampling_policy": "representative_first_v1" if strategy in {"sites", "sites-regions"} else "all",
+              "site_sampling_policy": ("depth_v1" if strategy == "depth" else
+                                       "representative_first_v1" if strategy in {"sites", "sites-regions"} else "all"),
               "direction_budget_policy": "regions_v1" if strategy in {"regions", "sites-regions"} else "individual",
               "local_refinement": strategy in {"local", "multiscale-shallow", "multiscale"},
               "novelty_archive": "stratified" if strategy in {"archive", "multiscale-shallow", "multiscale"} else "bounded",

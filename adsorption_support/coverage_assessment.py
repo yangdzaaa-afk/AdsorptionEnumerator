@@ -5,7 +5,7 @@ from collections import Counter, defaultdict
 from .contact_quality import LABELS, fields
 
 
-VERSION = "search-coverage-audit-5"
+VERSION = "search-coverage-audit-6"
 
 
 def direction_key(site):
@@ -28,14 +28,25 @@ def search_outcome(*, checked, applicable, attempted, sampled, counts):
     return "no_geometric_proposal" if attempted else "not_visited"
 
 
+def contact_topology(edges):
+    """Labeled partners with relative images, invariant to whole-cell translation."""
+    labels = sorted((int(e["molecule_index"]), int(e["surface_index"]),
+                     tuple(int(x) for x in e.get("image", (0, 0, 0)))) for e in edges)
+    if not labels:
+        return ()
+    origin = labels[0][2]
+    return tuple((i, j, tuple(x-y for x, y in zip(image, origin, strict=True))) for i, j, image in labels)
+
+
 class DirectionVisits:
-    """Shared production/audit observations, bounded by the physical catalog.
+    """Shared observations bounded by the catalog and actual raw draws.
 
     Beginning a generator, receiving a scheduled raw pose, and omitting a
     proven equivalent seed are distinct events. No equivalent-site expansion
     is inferred from budget groups, approximate classes or a sampled branch.
     """
-    def __init__(self, sites):
+    def __init__(self, sites, *, distinguish_patterns=False):
+        self.distinguish_patterns = distinguish_patterns
         self.planned = {direction_key({**site, "reference_direction_index": i})
                         for site in sites for i, _ in enumerate(site.get("normals", [site.get("normal")]))}
         self.applicable, self.events = set(), defaultdict(Counter)
@@ -48,18 +59,53 @@ class DirectionVisits:
                               for s in sites if s.get("exact_equivalence_id") is not None}
         self.sampled_classes = set()
         self.direction_modes = set()
+        self.branches = Counter()
+        self.topologies = set()
+        self.verified_topologies = set()
+        self.orientations = set()
+        self.draws = 0
 
     @staticmethod
     def _mode_key(mode):
-        return mode["kind"], tuple(mode["anchors"]), mode.get("interaction_type", "chemical")
+        base = mode["kind"], tuple(mode["anchors"]), mode.get("interaction_type", "chemical")
+        if mode["kind"] in {"pair", "triple", "ring"}:
+            return (*base, mode.get("contact_pattern") or mode.get("requested_contact_pattern"),
+                    mode.get("ring_face") or mode.get("requested_ring_face"))
+        return base
+
+    def observe(self, pose, conformer_id=0):
+        """One actual draw. Partners and transforms describe the proposal, not bonds."""
+        site, mode, scale = pose["site"], pose["mode"], pose.get("distance_scale")
+        self.record("sampled", site, mode=mode, scale=scale)
+        key = direction_key(site)
+        branch = (key, self._mode_key(mode), conformer_id, scale)
+        self.branches[branch] += 1
+        topology = contact_topology(pose["contacts"])
+        if topology:
+            self.topologies.add(topology)
+        orientation = pose.get("orientation") or {}
+        rotation = orientation.get("quaternion_xyzw")
+        if rotation is not None:
+            self.orientations.add((branch, topology, tuple(round(float(x), 8) for x in rotation)))
+
+    def depth_rank(self, site, mode, conformer_id, scale):
+        key = direction_key(site)
+        events = self.events.get(key, {})
+        branch = (key, self._mode_key(mode), conformer_id, scale)
+        return (self.branches[branch], not events.get("contact_preserved"), self.site_draws[key[0]])
+
+    def _priority_key(self, mode_key):
+        # The default rotation allocates by anchor family. More detailed
+        # observations must not silently change its visit order.
+        return mode_key if self.distinguish_patterns else mode_key[:3]
 
     def direction_priority(self, site, mode):
         key = direction_key(site)
         if not self.events.get(key, {}).get("sampled"):
             return 0
-        return 2 if (key, self._mode_key(mode)) in self.direction_modes else 1
+        return 2 if (key, self._priority_key(self._mode_key(mode))) in self.direction_modes else 1
 
-    def site_order(self, sites, mode, cancel=None):
+    def site_order(self, sites, mode, cancel=None, *, depth=None):
         """Defer repeats within a stratum without consuming another stratum's poses.
 
         Recheck the shared ledger after each yield. Only actual draws advance
@@ -67,6 +113,17 @@ class DirectionVisits:
         sites and unstarted strata is built, and every member remains eligible.
         """
         opened = set()
+        # At a bounded fraction of stream starts, revisit a productive site
+        # for a new combination before spending another grant on a fresh site.
+        if depth is not None and self.draws % 3 == 2:
+            candidates = ((self.depth_rank(site, mode, *depth), i) for i, site in enumerate(sites))
+            for rank, i in candidates:
+                if cancel is not None and cancel.is_set():
+                    raise InterruptedError("位点生成已取消。")
+                if rank[0] == 0 and not rank[1]:
+                    opened.add(i)
+                    yield sites[i]
+                    break
         # A strict class precedes its additional sites. Once every site
         # has been tried, revisit first for a new direction or binding mode.
         for phase in ("class", "site", "direction", "mode", "remaining"):
@@ -94,8 +151,7 @@ class DirectionVisits:
         for stream in streams:
             self.applicable.update(stream.get("physical_directions", ()))
             mode = stream.get("mode", {})
-            self.planned_modes.add((mode.get("kind"), tuple(mode.get("anchors", ())),
-                                    mode.get("interaction_type", "chemical")))
+            self.planned_modes.add(self._mode_key({"kind": None, "anchors": (), **mode}))
             self.planned_patterns.add(mode.get("requested_contact_pattern", mode.get("contact_pattern")))
             self.planned_scales.add(stream.get("distance_scale"))
 
@@ -103,13 +159,14 @@ class DirectionVisits:
         key = direction_key(site)
         self.events[key][event] += 1
         if event == "sampled":
+            self.draws += 1
             self.site_draws[key[0]] += 1
             if key[0] in self.exact_classes:
                 self.sampled_classes.add(self.exact_classes[key[0]])
             if mode is not None:
                 mode_key = self._mode_key(mode)
                 self.modes[mode_key] += 1
-                self.direction_modes.add((key, mode_key))
+                self.direction_modes.add((key, self._priority_key(mode_key)))
                 self.patterns[mode.get("contact_pattern")] += 1
             self.scales[scale] += 1
         if proof is not None and len(self.witnesses[key]) < 4:
@@ -123,6 +180,8 @@ class DirectionVisits:
         status = fields(variant["metrics"])["contact_status"]
         self.record("geometry_valid", site)
         self.record(status, site)
+        if status == "contact_preserved" and variant.get("contacts"):
+            self.verified_topologies.add(contact_topology(variant["contacts"]))
         if status != "contact_preserved":
             self.record("geometry_only", site)
 
@@ -154,6 +213,12 @@ class DirectionVisits:
         sampled = {key for key in self.planned if self.events[key]["sampled"]}
         planned_sites, sampled_sites = {k[0] for k in self.planned}, {k[0] for k in sampled}
         return {"planned_site_count": len(planned_sites), "sampled_site_count": len(sampled_sites),
+            "local_depth": {"sampled_direction_mode_conformer_scale_count": len(self.branches),
+                "revisited_branch_count": sum(n > 1 for n in self.branches.values()),
+                "target_partner_topology_count": len(self.topologies),
+                "preserved_partner_topology_count_before_deduplication": len(self.verified_topologies),
+                "rigid_branch_orientation_count": len(self.orientations),
+                "scope": "raw_proposals_not_verified_contacts_or_independent_basins"},
             "sampled_direction_mode_count": len(self.direction_modes),
             "sampled_exact_class_count": len(self.sampled_classes) if self.exact_classes else None,
             "planned_exact_class_count": len(set(self.exact_classes.values())) if self.exact_classes else None,
@@ -171,6 +236,7 @@ class DirectionVisits:
                 "sampled": [{"pattern": k, "count": v} for k,v in sorted(self.patterns.items(), key=str)]},
             "distance_scales": {"planned": sorted(self.planned_scales, key=str), "sampled": sorted(self.scales, key=str)},
             "sampled_binding_modes": [{"kind": k[0], "anchors": list(k[1]), "interaction_type": k[2],
+                                       **({"contact_pattern": k[3], "ring_face": k[4]} if len(k) > 3 else {}),
                                        "count": n} for k,n in sorted(self.modes.items(), key=str)],
             "sampled_distance_scales": [{"scale": k, "count": v} for k,v in sorted(self.scales.items(), key=str)],
             "interpretation": "physical_reference_site_directions;not_contact_partner_coverage_or_DFT_basins"}

@@ -94,7 +94,7 @@ def audit_case(case, metadata, molecule, slab, *, budget=12, seed=17, conformers
         for rank, site in enumerate(audit_order(candidates)):
             started = time.perf_counter()
             counts, mode_visits, scale_visits = Counter(), Counter(), Counter()
-            visits = DirectionVisits([site])
+            visits = DirectionVisits([site], distinguish_patterns=options.site_sampling_policy == "depth_v1")
             options._direction_visits = visits
             actual, streams, allocations = 0, [], []
             before = dict(options._generation_work)
@@ -124,7 +124,7 @@ def audit_case(case, metadata, molecule, slab, *, budget=12, seed=17, conformers
                     if coverage[index]["sampled"] < coverage[index]["allocation"]:
                         pending.append(index)
                     actual += 1
-                    visits.record("sampled", pose["site"], mode=pose["mode"], scale=pose.get("distance_scale"))
+                    visits.observe(pose, stream["conformer"].properties.get("conformer_id", 0))
                     mode_visits[pose["mode"]["kind"]] += 1
                     scale_visits[str(pose.get("distance_scale"))] += 1
                     for variant in screen.final_variants(pose, symbols, molecule=stream["conformer"], export_screen=export):

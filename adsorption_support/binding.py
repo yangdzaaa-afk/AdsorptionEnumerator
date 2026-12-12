@@ -1230,7 +1230,11 @@ def _lazy_site_poses(conformer, sites, mode, options, rng, atoms, tree, periodic
 
     try:
         visits = _option(options, "_direction_visits", None)
-        order = visits.site_order(sites, mode, cancel) if visits is not None else sites
+        depth = None
+        if visits is not None and _option(options, "site_sampling_policy", "all") == "depth_v1":
+            depth = (conformer.properties.get("conformer_id", 0), _option(options, "distance_scales", (1.,))[0])
+        order = visits.site_order(sites, mode, cancel, depth=depth) if visits is not None else sites
+        first_draws = 0
         for site_rank, site in enumerate(order):
             check()
             site_options = copy(options)
@@ -1254,23 +1258,38 @@ def _lazy_site_poses(conformer, sites, mode, options, rng, atoms, tree, periodic
             except StopIteration:
                 generator.close()
                 continue
-            active.append(generator)
+            active.append((generator, first["site"] if depth is not None else None))
             diagnostics["active"] = len(active)
             diagnostics["peak_active"] = max(diagnostics["peak_active"], len(active))
             yield first
+            first_draws += 1
+            # No speculative draws or fitting. Resume one open generator
+            # after two successful openings, then return to the global order.
+            if depth is not None and first_draws % 2 == 0:
+                window = list(islice(active, 4))
+                chosen = min(window, key=lambda pair: visits.depth_rank(pair[1], mode, *depth))
+                active.remove(chosen)
+                try:
+                    extra = next(chosen[0])
+                except StopIteration:
+                    chosen[0].close()
+                    diagnostics["active"] = len(active)
+                else:
+                    active.append((chosen[0], extra["site"]))
+                    yield extra
         while active:
             check()
-            generator = active.popleft()
+            generator, _ = active.popleft()
             try:
                 pose = next(generator)
             except StopIteration:
                 generator.close()
                 diagnostics["active"] = len(active)
                 continue
-            active.append(generator)
+            active.append((generator, None))
             yield pose
     finally:
-        for generator in active:
+        for generator, _ in active:
             generator.close()
         diagnostics["active"] = 0
 

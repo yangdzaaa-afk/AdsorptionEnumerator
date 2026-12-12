@@ -407,7 +407,7 @@ def parser() -> argparse.ArgumentParser:
     p.add_argument("--site-catalog", help="复用独立基底位点库；核对结构、周期拓扑、参数和算法版本")
     p.add_argument("--site-ids", dest="selected_site_ids", nargs="+",  help="仅使用位点库中选定的位点身份")
     p.add_argument("--site-selection-mode", choices=("reference", "pool", "combination"))
-    p.add_argument("--site-sampling-policy", choices=("all", "representative_first_v1"))
+    p.add_argument("--site-sampling-policy", choices=("all", "representative_first_v1", "depth_v1"))
     p.add_argument("--direction-budget-policy", choices=("individual", "regions_v1"))
     p.add_argument("--site-combinations", type=json.loads,  help="明确的多齿位点组合 JSON 数组")
     p.add_argument("--terminal-hydrogen-rotations", type=int, choices=(0, 2, 3, 4, 6),

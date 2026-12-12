@@ -206,6 +206,38 @@ def test_secondary_pool_reaches_a_distinct_geometry_outside_the_primary_prefix()
     assert _secondary_pool(rows[::-1], 6, [3], None) == result
 
 
+def test_secondary_winner_outside_initial_descriptors_can_use_a_slot_without_growing_pool():
+    from adsorption_support.staged_screening import _secondary_pool, _reviewed_ids
+    from adsorption_support.tests.test_selection_groups import row
+    rows = [row(i, float(i)) for i in range(5)]
+    rows[-1]["energy_eV"] = None
+    initial = [0, 1, 2, 3]
+    channels = []
+    review = _secondary_pool(rows, 2, [], None, descriptor_ids=initial, channels=channels)
+    assert [r["candidate_id"] for r in review] == [0, 4]
+    assert channels[1]["channel"] == "outside_geometry"
+    tables = [[dict(rows[0], status="evaluated")],
+              [dict(rows[4], status="evaluated", energy_eV=-1.), dict(rows[3], status="failed")]]
+    assert _reviewed_ids(initial, [2], tables, 3) == [0, 4, 2]
+    assert _reviewed_ids(initial, [2], tables, 1) == [0]
+
+
+@pytest.mark.usefixtures("requires_real_soap")
+def test_staged_review_reaches_outside_descriptors_but_caps_selected_soap(tmp_path):
+    result = geometric_run(tmp_path / "source")
+    config = {**settings(), "relaxation_budget": 2, "descriptor_budget": 2,
+              "models": [*settings()["models"], {"kind": "mace", "path": "different-model"}]}
+    record = refine_result(result["output"], config, calculator_factory=stable_model)
+    assert record["status"] == "completed", record.get("error")
+    audit = record["secondary_pool"]
+    assert audit["eligible_geometries"] > 2
+    assert audit["outside_ids"] and len(audit["ordered_candidate_ids"]) <= 6
+    assert set(audit["outside_ids"]).isdisjoint(audit["initial_descriptor_ids"])
+    assert len(audit["final_descriptor_ids"]) <= 2
+    assert any(r["status"] == "evaluated" and r["candidate_id"] in audit["outside_ids"]
+               for r in audit["review_tables"][0])
+
+
 def test_energy_first_only_for_admitted_unrestricted_endpoints():
     from adsorption_support.geometry import SamplingOptions
     from adsorption_support.staged_screening import _global_endpoint_search

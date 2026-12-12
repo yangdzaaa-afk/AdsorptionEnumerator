@@ -145,21 +145,47 @@ class ReferenceMatcher:
         permutations, self.mapping_info = graph_permutations(molecule)
         self.permutations = list(dict.fromkeys(tuple(permutation[i] for i in self.heavy) for permutation in permutations))
 
-    def distance(self, coords):
-        best = (float("inf"), float("inf"))
+    def _measurements(self, transformed, radius):
+        """For each mapping the centroid minimizes RMSD over common images.
+
+        Every threshold hit has centroid error <= RMSD. If two images can
+        fit in that ball, test all of them, including non-nearest images.
+        """
+        cell = self.slab.lattice
         target = self.reference[self.heavy]
-        reference_fraction = self.slab.lattice.get_fractional_coords(target[0])
-        for rotation, translation in self.operations:
+        delta = transformed[list(self.permutations[0])].mean(axis=0) - target.mean(axis=0)
+        frac = cell.get_fractional_coords(delta)
+        _, nearest = cell.get_distance_and_image(np.zeros(3), frac)
+        images = [nearest]
+        if radius and 2 * radius * np.linalg.norm(cell.inv_matrix, axis=0).max() >= 1:
+            for _, _, _, image in cell.get_points_in_sphere([frac], np.zeros(3), radius):
+                if not np.array_equal(image, nearest):
+                    images.append(image)
+        for permutation in self.permutations:
+            diff = target - transformed[list(permutation)]
+            for shift in images:
+                distance = np.linalg.norm(diff - shift @ cell.matrix, axis=1)
+                yield (float(np.sqrt(np.mean(distance ** 2))), float(distance.max())), permutation, shift
+
+    def geometry_evidence(self, coords, *, rmsd_limit=.75, max_displacement_limit=1.25):
+        limits = np.asarray([rmsd_limit, max_displacement_limit])
+        if not np.isfinite(limits).all() or limits.min() < 0:
+            raise ValueError("几何匹配阈值必须为有限非负值。")
+        best, match = (float("inf"), float("inf")), None
+        for index, (rotation, translation) in enumerate(self.operations):
             transformed = np.asarray(coords) @ rotation.T + translation
-            for permutation in self.permutations:
-                chosen = transformed[list(permutation)]
-                _, shift = self.slab.lattice.get_distance_and_image(
-                    reference_fraction, self.slab.lattice.get_fractional_coords(chosen[0]))
-                distance = np.linalg.norm(target - chosen - shift @ self.slab.lattice.matrix, axis=1)
-                value = (float(np.sqrt(np.mean(distance ** 2))), float(distance.max()))
-                if value < best:
-                    best = value
-        return best
+            for value, permutation, image in self._measurements(transformed, min(limits)):
+                best = min(value, best)
+                if match is None and value[0] <= rmsd_limit and value[1] <= max_displacement_limit:
+                    match = {"rmsd_A": value[0], "maximum_displacement_A": value[1],
+                             "operation_index": index, "permutation": list(permutation), "image": image.tolist()}
+        return best, match
+
+    def distance(self, coords):
+        return self.geometry_evidence(coords, rmsd_limit=0.)[0]
+
+    def match_geometry(self, coords, **limits):
+        return self.geometry_evidence(coords, **limits)[1]
 
     def matches_interface(self, coords, substrate_coords, reference_substrate_coords, *,
                           rmsd_limit=.2, max_displacement_limit=.35, substrate_limit=.15):
@@ -171,17 +197,21 @@ class ReferenceMatcher:
         This is an operational endpoint grouping, not a basin stability proof.
         """
         cell = self.slab.lattice
-        species = np.array([str(site.specie) for site in self.slab])
+        limits = np.asarray([rmsd_limit, max_displacement_limit, substrate_limit])
+        if not np.isfinite(limits).all() or limits.min() < 0:
+            raise ValueError("界面匹配阈值必须为有限非负值。")
+        groups = {}
+        for i, site in enumerate(self.slab):
+            key = str(site.specie), tuple(site.properties.get("selective_dynamics", (True,) * 3))
+            groups.setdefault(key, []).append(i)
         reference_substrate_coords = np.asarray(reference_substrate_coords, dtype=float)
         substrate_coords = np.asarray(substrate_coords, dtype=float)
         if substrate_coords.shape != reference_substrate_coords.shape or substrate_coords.shape != (len(self.slab), 3):
             raise ValueError("DFT 基底原子映射与洁净 slab 不一致。")
-        target = self.reference[self.heavy]
-        for rotation, translation in self.operations:
+        for index, (rotation, translation) in enumerate(self.operations):
             transformed_substrate = substrate_coords @ rotation.T + translation
             surface_max = 0.
-            for element in set(species):
-                indices = np.flatnonzero(species == element)
+            for indices in groups.values():
                 distances = cell.get_all_distances(cell.get_fractional_coords(reference_substrate_coords[indices]),
                                                     cell.get_fractional_coords(transformed_substrate[indices]))
                 # A feasible threshold assignment, rather than minimum sum
@@ -191,14 +221,10 @@ class ReferenceMatcher:
             if surface_max > substrate_limit:
                 continue
             transformed = np.asarray(coords) @ rotation.T + translation
-            for permutation in self.permutations:
-                chosen = transformed[list(permutation)]
-                _, shift = cell.get_distance_and_image(cell.get_fractional_coords(target[0]),
-                                                       cell.get_fractional_coords(chosen[0]))
-                distance = np.linalg.norm(target - chosen - shift @ cell.matrix, axis=1)
-                rmsd, maximum = float(np.sqrt(np.mean(distance ** 2))), float(distance.max())
+            for (rmsd, maximum), permutation, image in self._measurements(transformed, min(rmsd_limit, max_displacement_limit)):
                 if rmsd <= rmsd_limit and maximum <= max_displacement_limit:
                     return {"rmsd_A": rmsd, "maximum_displacement_A": maximum,
+                            "operation_index": index, "permutation": list(permutation), "image": image.tolist(),
                             "substrate_maximum_displacement_A": surface_max}
         return None
 
@@ -304,6 +330,8 @@ def audit_dft_results(path, *, ks=(5, 10, 20), energy_window_eV=.25):
         for i, matcher in enumerate(matchers):
             if matcher is None:
                 continue
+            if not matcher.mapping_info["exhaustive"]:
+                reasons.append("参考分子图置换未穷尽，无法排除盆地重复或漏配。")
             for j in range(i):
                 other = reference_endpoints[j]
                 if other is not None and matcher.matches_interface(other[1].cart_coords, other[0], reference_endpoints[i][0]):
@@ -534,11 +562,13 @@ def audit_model_predictions(samples, read_dft, base, *, ks=(5, 10, 20), energy_w
             "automatically_changes_model_applicability": False}
 
 
-def audit_case(case, *, policy="chon", budget=256, rmsd_limit=.75, max_displacement_limit=1.25):
+def audit_case(case, *, policy="chon", budget=256, rmsd_limit=.75, max_displacement_limit=1.25,
+               site_sampling_policy="all"):
     from .coverage_assessment import DirectionVisits
     start = time.perf_counter()
     slab, molecule = load_reference(case)
     settings = SamplingOptions.from_dict({"chemistry_policy": policy, "conformers": 1,
+                                         "site_sampling_policy": site_sampling_policy,
                                          "distance_scales": [1.], "off_symmetry": 0,
                                          "free_orientations": 4, "budget_per_stratum": 16,
                                          "azimuths": [0, 90, 180, 270], "tilts": [0, 45, 90, 135, 180],
@@ -546,7 +576,8 @@ def audit_case(case, *, policy="chon", budget=256, rmsd_limit=.75, max_displacem
     settings._generation_work = {"fit_evaluations": 0}
     from adsorption_support.sites import enumerate_periodic_sites
     sites = enumerate_periodic_sites(slab, off_symmetry=0)
-    visits = settings._direction_visits = DirectionVisits(sites)
+    visits = settings._direction_visits = DirectionVisits(
+        sites, distinguish_patterns=settings.site_sampling_policy == "depth_v1")
     surface = annotate_surface_sites(slab, sites)
     raw_modes = enumerate_binding_modes(molecule, include_donor_hydrogens=policy == "chon")
     modes, molecular = apply_chemistry_policy(molecule, _graph(molecule), raw_modes, policy)
@@ -583,6 +614,7 @@ def audit_case(case, *, policy="chon", budget=256, rmsd_limit=.75, max_displacem
         result["wall_seconds"] = time.perf_counter() - start
         return result
     matcher = ReferenceMatcher(slab, molecule)
+    result["molecular_mapping"] = matcher.mapping_info
     pending = deque(range(len(streams)))
     coverage = [{"allocation": allocation, "sampled": 0, "generator_exhausted": False} for allocation in allocations]
     best = (float("inf"), float("inf"))
@@ -602,7 +634,7 @@ def audit_case(case, *, policy="chon", budget=256, rmsd_limit=.75, max_displacem
             continue
         coverage[si]["sampled"] += 1
         result["sampled"] += 1
-        visits.record("sampled", pose["site"], mode=pose["mode"], scale=pose.get("distance_scale"))
+        visits.observe(pose)
         pending.append(si)
         for variant in screen.variants(pose, case["molecular_symbols"], molecule=molecule):
             visits.screen(pose["site"], variant)
@@ -613,25 +645,31 @@ def audit_case(case, *, policy="chon", budget=256, rmsd_limit=.75, max_displacem
             status = variant["metrics"]["contact_status"]
             result["contact_status_counts"][status] = result["contact_status_counts"].get(status, 0) + 1
             result["successful_repairs"] += bool(variant.get("repair") and variant["repair"].get("success"))
-            measured = matcher.distance(variant["coords"])
+            measured, match = matcher.geometry_evidence(variant["coords"], rmsd_limit=rmsd_limit,
+                                                        max_displacement_limit=max_displacement_limit)
             if measured < best:
                 best = measured
-            if measured[0] <= rmsd_limit and measured[1] <= max_displacement_limit:
+            if match is not None:
+                result.setdefault("matching_witness", {**match, "checked_variant": result["checked"]})
                 result["covered"] = True
     for stream in streams:
         stream["close"]()
     result["physical_visits"] = visits.summary(raw_budget_reached=result["sampled"] >= budget)
+    if not result["covered"] and not matcher.mapping_info["exhaustive"]:
+        result.update(status="incomplete_mapping", covered=None)
     if np.isfinite(best[0]):
         result.update(best_rmsd=best[0], best_max_displacement=best[1])
     result["wall_seconds"] = time.perf_counter() - start
     return result
 
 
-def audit_references(path=DEFAULT_REFERENCES, *, budgets=(256,), policies=("geometry", "chon"), split=None):
+def audit_references(path=DEFAULT_REFERENCES, *, budgets=(256,), policies=("geometry", "chon"), split=None,
+                     site_sampling_policy="all"):
     raw = _canonical_reference_bytes(path)
     source = json.loads(raw)
     cases = [case for case in source["cases"] if split is None or case["split"] == split]
-    results = [audit_case(case, policy=policy, budget=budget) for budget in budgets for policy in policies for case in cases]
+    results = [audit_case(case, policy=policy, budget=budget, site_sampling_policy=site_sampling_policy)
+               for budget in budgets for policy in policies for case in cases]
     summaries = []
     for budget in budgets:
         for policy in policies:
@@ -639,7 +677,8 @@ def audit_references(path=DEFAULT_REFERENCES, *, budgets=(256,), policies=("geom
             completed = [row for row in group if row["status"] == "completed"]
             summaries.append({"budget": budget, "policy": policy, "reference_count": len(group),
                               "reference_filter_rejections": sum(row["reference_filter_reason"] is not None for row in group),
-                              "geometry_coverage_count": sum(row["covered"] for row in completed),
+                              "geometry_coverage_count": (None if any(row["covered"] is None for row in group)
+                                                          else sum(row["covered"] for row in completed)),
                               "geometry_coverage_denominator": len(group),
                               "status_counts": dict(Counter(row["status"] for row in group))})
     split_summaries = []
@@ -649,7 +688,8 @@ def audit_references(path=DEFAULT_REFERENCES, *, budgets=(256,), policies=("geom
                 group = [r for r in results if (r["split"], r["budget"], r["policy"]) == (split_name, budget, policy)]
                 split_summaries.append({"split": split_name, "budget": budget, "policy": policy,
                     "declared_cases": len(group), "completed": sum(r["status"] == "completed" for r in group),
-                    "geometry_covered": sum(r["covered"] for r in group),
+                    "geometry_covered": (None if any(r["covered"] is None for r in group)
+                                         else sum(r["covered"] for r in group)),
                     "actual_draws": sum(r["sampled"] for r in group),
                     "fit_evaluations": sum(r["generation_work"]["fit_evaluations"] for r in group),
                     "wall_seconds": sum(r.get("wall_seconds", 0.) for r in group)})

@@ -20,6 +20,63 @@ def sites(count=1, directions=1):
         for i in range(count)]
 
 
+def test_depth_interleaves_another_orientation_before_all_equivalent_positions():
+    pool = sites(6)
+    for site in pool:
+        site.update(environment="terrace", exact_equivalence_id=0)
+    audit = DirectionVisits(pool)
+    options = SamplingOptions(site_sampling_policy="depth_v1", distance_scales=(1.,), chemistry_policy="geometry")
+    options._direction_visits = audit
+    molecule = Molecule(["O", "N"], [[0, 0, 0], [0, 0, 1.2]])
+    stream, = binding.pose_streams(molecule, pool, [{"kind": "single", "anchors": (0,)}], options)
+    poses = []
+    for _ in range(3):
+        pose = next(stream["generator"])
+        poses.append(pose)
+        audit.observe(pose)
+    assert len({direction_key(p["site"]) for p in poses}) == 2
+    assert any(p["tilt"] != poses[0]["tilt"] for p in poses[1:])
+    assert len({direction_key(p["site"]) for p in stream["generator"]}) == 6
+    stream["close"]()
+
+
+def test_observing_patterns_only_changes_rotation_in_depth_experiment():
+    site, = sites()
+    mode = {"kind": "pair", "anchors": (0, 1), "contact_pattern": "cross_center"}
+    other = dict(mode, contact_pattern="chelate_same_center")
+    for detailed, expected in ((False, 2), (True, 1)):
+        audit = DirectionVisits([site], distinguish_patterns=detailed)
+        audit.record("sampled", site, mode=mode)
+        assert audit.direction_priority(site, mode) == 2
+        assert audit.direction_priority(site, other) == expected
+
+
+def test_depth_tracks_cross_boundary_partners_patterns_faces_and_scales():
+    from adsorption_support.coverage_assessment import contact_topology
+    site, = sites()
+    audit = DirectionVisits([site])
+    a = {"molecule_index": 0, "surface_index": 5, "image": [0, 0, 0]}
+    b = {"molecule_index": 1, "surface_index": 5, "image": [1, 0, 0]}
+    assert contact_topology([a, b]) == contact_topology([dict(b, image=[0, 0, 0]), dict(a, image=[-1, 0, 0])])
+    pose = {"site": site, "mode": {"kind": "pair", "contact_pattern": "cross_center", "anchors": (0, 1)},
+            "distance_scale": 1., "contacts": [a, b]}
+    audit.observe(pose)
+    audit.observe(dict(pose, contacts=[a, dict(b, image=[0, 0, 0])],
+                       mode=dict(pose["mode"], contact_pattern="chelate_same_center")))
+    audit.observe(dict(pose, distance_scale=1.15))
+    audit.observe(pose, conformer_id=1)
+    for face in (-1, 1):
+        audit.observe(dict(pose, mode={"kind": "ring", "anchors": (0, 1), "ring_face": face}))
+    result = audit.summary()["local_depth"]
+    assert result["sampled_direction_mode_conformer_scale_count"] == 6
+    assert result["target_partner_topology_count"] == 2
+    assert result["preserved_partner_topology_count_before_deduplication"] == 0
+    modes = audit.summary()["sampled_binding_modes"]
+    assert {m["ring_face"] for m in modes if m["kind"] == "ring"} == {-1, 1}
+    assert {m["contact_pattern"] for m in modes if m["kind"] == "pair"} == {
+        "cross_center", "chelate_same_center"}
+
+
 def test_budget_moves_only_spare_depth_and_counts_each_site_once():
     streams = [{"environment": env, "physical_directions": [(f"{env}{i}", j)
                 for i in range(n) for j in range(3)]} for env, n in (("rare", 1), ("large", 8)) for _ in range(2)]

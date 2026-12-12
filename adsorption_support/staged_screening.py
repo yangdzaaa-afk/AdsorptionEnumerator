@@ -4,6 +4,7 @@ Originals and earlier rounds are immutable. A stopped round is resumed only
 when all inputs, model weights and scientific settings still match.
 """
 
+from collections import defaultdict
 from dataclasses import replace
 from datetime import datetime, timezone
 import hashlib
@@ -29,7 +30,7 @@ from .equivalence import graph_permutations
 from .models import LocalModelCalculator
 from .provenance import package_versions
 from .runtime_budget import current_budget, resource_limited, ModelEvaluationBudget
-from .selection_groups import geometry_plan, search_plan, pose_summary, training_pool_ids
+from .selection_groups import geometry_plan, search_plan, pose_summary
 from .single_point import accepted_rows, safe_source, scoring_atoms, screen_single_points
 from .task_store import atomic_json
 
@@ -93,20 +94,67 @@ def input_identity(run, metadata, settings, injected=False):
     return hashlib.sha256(encoded).hexdigest()
 
 
-def _secondary_pool(rows, limit, exploration_ids, cancel_event):
-    """Interleave model minima with score-blind coverage before a shared call cap."""
+def _partner_signature(contacts, roles, slab):
+    """Incidence at actual molecular and periodic substrate atoms, independent of their numbering."""
+    anchors, centers = defaultdict(list), defaultdict(list)
+    for edge in contacts:
+        i, j = edge["molecule_index"], edge["surface_index"]
+        image = tuple(edge.get("image", (0, 0, 0)))
+        element = str(slab[j].specie)
+        anchors[i].append(element)
+        centers[j, image].append(roles[i])
+    return {"anchors": sorted((roles[i], sorted(elements)) for i, elements in anchors.items()),
+            "centers": sorted((str(slab[j].specie), sorted(indices)) for (j, _), indices in centers.items())}
+
+
+def _secondary_pool(rows, limit, exploration_ids, cancel_event, *, descriptor_ids=(), channels=None):
+    """Select cheaply over all eligible geometries before materializing SOAP."""
     by_id = {r["candidate_id"]: r for r in rows}
-    selected = {cid: by_id[cid] for cid in exploration_ids if cid in by_id}
-    primary = sorted(rows, key=lambda row: (row["energy_eV"], row["candidate_id"]))
-    coverage = geometry_plan(rows, limit, "structure_search", cancel_event=cancel_event)
-    for low, index in zip(primary, coverage["indices"]):
-        for row in (low, rows[index]):
-            if len(selected) >= limit:
+    selected = {}
+    def add(row, source):
+        cid = row["candidate_id"]
+        if cid not in selected and len(selected) < limit:
+            selected[cid] = row
+            if channels is not None:
+                channels.append({"candidate_id": cid, "channel": source})
+    for cid in exploration_ids:
+        if cid in by_id:
+            add(by_id[cid], "independent")
+    known = [r for r in rows if r.get("energy_eV") is not None and math.isfinite(r["energy_eV"])]
+    primary = sorted(known, key=lambda row: (row["energy_eV"], row["candidate_id"]))
+    descriptor_ids = set(descriptor_ids)
+    outside = [row for row in rows if row["candidate_id"] not in descriptor_ids]
+    def geometry(pool):
+        if pool:
+            plan = geometry_plan(pool, limit, "structure_search", cancel_event=cancel_event)
+            for i in plan["indices"]:
+                yield pool[i]
+    # A tight evaluation budget truncates this ordered list. Interleave from
+    # the start, including geometries never scored by the primary model.
+    feeds = [("primary", iter(primary)), ("outside_geometry", geometry(outside)),
+             ("geometry", geometry(rows))]
+    while len(selected) < min(limit, len(rows)):
+        before = len(selected)
+        for source, feed in feeds:
+            if len(selected) == limit:
                 break
-            selected[row["candidate_id"]] = row
-        if len(selected) >= limit:
+            for row in feed:
+                if row["candidate_id"] not in selected:
+                    add(row, source)
+                    break
+        if len(selected) == before:
             break
-    return list(selected.values())[:limit]
+    return list(selected.values())
+
+
+def _reviewed_ids(initial, independent, tables, cap):
+    """Admit eligible model winners before filling remaining descriptor slots."""
+    winners = []
+    for table in tables:
+        valid = [r for r in table if r["status"] == "evaluated" and math.isfinite(r["energy_eV"])]
+        if valid:
+            winners.append(min(valid, key=lambda r: (r["energy_eV"], r["candidate_id"]))["candidate_id"])
+    return list(dict.fromkeys([*winners, *independent, *initial]))[:cap]
 
 
 def _global_endpoint_search(sampling, admission):
@@ -356,28 +404,43 @@ def screen_relax(run, settings, *, cancel_event=None, log=None, calculator_facto
             publish()
             score_by_id = {r["candidate_id"]: r for r in scored["candidates"] if r["geometry_valid"]}
             reps = [g["representative_candidate_id"] for g in scored["final_selection"]["groups"]]
-            independent = sorted(training_pool_ids([row for row in score_by_id.values()],
-                max(1, math.ceil(settings.relaxation_budget * settings.bypass_fraction)))) if settings.bypass_fraction else []
+            eligible = list(score_by_id.values())
+            # Reuse the score-blind draw made before primary evaluation.
+            exploration_count = math.ceil(settings.relaxation_budget * settings.bypass_fraction)
+            independent = [cid for cid in scored["independent_exploration_ids"] if cid in score_by_id][:exploration_count]
             reps = list(dict.fromkeys([*independent, *reps, *scored.get("descriptor_candidate_ids", [])]))[:settings.descriptor_budget]
-            pool = [{**originals[cid], "energy_eV": score_by_id[cid].get("energy_eV", math.inf),
-                     "contact_class": score_by_id[cid]["contact_class"],
-                     "geometry_summary": score_by_id[cid]["geometry_summary"]} for cid in reps]
-            # Keep the existing evaluation ceiling, but sample beyond the
-            # primary order. The descriptor cap and upstream exclusions remain.
-            tables = [[{"candidate_id": r["candidate_id"], "energy_eV": r["energy_eV"], "status": "evaluated"}
-                       for r in pool if math.isfinite(r["energy_eV"])]]
+            def candidate(cid):
+                score = score_by_id[cid]
+                energy = score.get("energy_eV")
+                return {**originals[cid], "energy_eV": energy if energy is not None else math.inf,
+                        "contact_class": score["contact_class"], "geometry_summary": score["geometry_summary"]}
+            primary = [{"candidate_id": cid, "energy_eV": score["energy_eV"], "status": "evaluated"}
+                       for cid, score in score_by_id.items()
+                       if score.get("energy_eV") is not None and math.isfinite(score["energy_eV"])]
             second_pass = []
             if len(settings.models) > 1:
-                second_pass = _secondary_pool(pool, 3 * settings.relaxation_budget, independent, cancel_event)
+                channels = []
+                review = _secondary_pool(eligible, 3 * settings.relaxation_budget, independent,
+                                         cancel_event, descriptor_ids=reps, channels=channels)
+                second_pass = [candidate(r["candidate_id"]) for r in review]
+                initial = set(reps)
                 record["secondary_pool"] = {
-                    "policy": "primary_and_geometry_interleaved", "eligible_geometries": len(score_by_id),
-                    "descriptor_pool_size": len(pool), "limit": 3 * settings.relaxation_budget,
+                    "policy": "all_valid_geometry_interleaved", "eligible_geometries": len(score_by_id),
+                    "descriptor_pool_size": len(reps), "initial_descriptor_ids": reps, "channels": channels,
+                    "outside_ids": [r["candidate_id"] for r in second_pass if r["candidate_id"] not in initial],
+                    "limit": 3 * settings.relaxation_budget,
                     "ordered_candidate_ids": [r["candidate_id"] for r in second_pass]}
             extra, models, calls = secondary_scores(run, second_pass,
                 settings.models[1:], metadata, factory, check_cancel, evaluation_budget=evaluation_budget)
             record["models"] = scored["models"] + models
             record["secondary_evaluations"] = record.get("secondary_evaluations", 0) + sum(model.get("single_point_force_evaluations", 0) for model in models)
-            tables.extend(extra)
+            if extra:
+                reps = _reviewed_ids(reps, independent, [primary, *extra], settings.descriptor_budget)
+                record["secondary_pool"]["final_descriptor_ids"] = reps
+                record["secondary_pool"]["review_tables"] = extra
+            pool = [candidate(cid) for cid in reps]
+            admitted_ids = set(reps)
+            tables = [[r for r in table if r["candidate_id"] in admitted_ids] for table in [primary, *extra]]
             with FeatureStore(directory) as features:
                 interface_features(slab, symbols, pool, feature_store=features, cancel_event=cancel_event, **settings.soap)
                 selected, agreement = shortlist(pool, features, tables, settings.relaxation_budget, exploration_ids=independent)
@@ -475,8 +538,9 @@ def screen_relax(run, settings, *, cancel_event=None, log=None, calculator_facto
             row = {**item["endpoint"], "energy_eV": item["energy_eV"]}
             surface = Structure(slab.lattice, slab.species, row["slab_coords"], coords_are_cartesian=True)
             row["geometry_summary"] = pose_summary(row["coords"], surface, symbols, row.get("surface_side", "top"))
-            row["geometry_summary"]["contact_signature"] = sorted(set(
-                (roles[e["molecule_index"]], str(slab[e["surface_index"]].specie)) for e in item["actual_contacts"]))
+            row["geometry_summary"]["contact_signature"] = sorted(
+                (roles[e["molecule_index"]], str(slab[e["surface_index"]].specie)) for e in item["actual_contacts"])
+            row["geometry_summary"]["partner_signature"] = _partner_signature(item["actual_contacts"], roles, slab)
             item["geometry_summary"] = row["geometry_summary"]
             endpoints.append(row)
         if endpoints:

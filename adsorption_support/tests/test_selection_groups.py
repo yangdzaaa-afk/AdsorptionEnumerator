@@ -20,6 +20,35 @@ def row(cid, energy=0., angle=0., height=2.):
                                 "height_angstrom":height,"side":"top"}}
 
 
+def test_global_endpoints_group_by_current_geometry_not_contact_history():
+    rows = [dict(row(i, .02*i), status="evaluated", contact_status=state)
+            for i, state in enumerate(("contact_lost", "contact_preserved"))]
+    for r in rows:
+        r["geometry_summary"]["contact_signature"] = [(0, "Ag"), (0, "Ag")]
+    features = [feature(0), feature(0)]
+    assert len(grouped_plan(rows, features, 2, 0.)["groups"]) == 2
+    result = grouped_plan(rows, features, 2, 0., prefer_target_contacts=False)
+    assert result["indices"] == [0]
+    assert result["groups"][0]["member_count"] == 2
+    assert rows[0]["contact_status"] == "contact_lost"
+    rows[1]["energy_eV"] = 1.
+    assert len(grouped_plan(rows, features, 2, 0., prefer_target_contacts=False)["groups"]) == 2
+    rows[1]["energy_eV"] = .02
+    rows[1]["geometry_summary"]["contact_signature"].pop()
+    assert len(grouped_plan(rows, features, 2, 0., prefer_target_contacts=False)["groups"]) == 2
+
+
+def test_actual_partner_signature_distinguishes_chelate_from_two_periodic_centers():
+    from adsorption_support.staged_screening import _partner_signature
+    slab = Structure(Lattice.cubic(4), ["Ag"], [[0, 0, 0]])
+    a = {"molecule_index": 0, "surface_index": 0, "image": [0, 0, 0]}
+    b = dict(a, molecule_index=1)
+    shared = _partner_signature([a, b], [1, 1], slab)
+    distinct = _partner_signature([a, dict(b, image=[1, 0, 0])], [1, 1], slab)
+    assert shared != distinct
+    assert distinct == _partner_signature([b, dict(a, image=[-1, 0, 0])], [1, 1], slab)
+
+
 def test_same_geometry_is_identical_despite_changed_expected_contact_count():
     pytest.importorskip("dscribe")
     slab=Structure(Lattice.orthorhombic(8,8,20),["Ag","Ag"],[[.25,.5,.3],[.75,.5,.3]])

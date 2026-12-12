@@ -182,8 +182,8 @@ class SamplingOptions:
         result.site_combinations = tuple(tuple(group) for group in result.site_combinations)
         if result.site_selection_mode == "combination" and (not result.selected_site_ids or not result.site_combinations):
             raise ValueError("指定组合需要位点库、已选位点和明确的多齿组合。")
-        if result.site_sampling_policy not in {"all", "representative_first_v1"}:
-            raise ValueError("site_sampling_policy 必须为 all 或 representative_first_v1。")
+        if result.site_sampling_policy not in {"all", "representative_first_v1", "depth_v1"}:
+            raise ValueError("site_sampling_policy 必须为 all、representative_first_v1 或 depth_v1。")
         if (isinstance(result.constrained_internal_samples, bool) or not isinstance(result.constrained_internal_samples, int)
                 or not 0 <= result.constrained_internal_samples <= 8):
             raise ValueError("constrained_internal_samples 必须为 0–8 的整数。")

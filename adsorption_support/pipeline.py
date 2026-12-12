@@ -418,7 +418,7 @@ def generate_periodic(poscar, adsorbate, output, *, sampling, site_types, repeat
             "scope": "pair_triple_torsion_fits_and_free_clearance_cancellation;not_all_single_contact_solves" +
                      (";includes_constrained_embedding_attempts_and_molecular_energy_gradient_evaluations" if sampling.constrained_internal_samples else "")}
     sampling._generation_work = work
-    direction_visits = DirectionVisits(sites)
+    direction_visits = DirectionVisits(sites, distinguish_patterns=sampling.site_sampling_policy == "depth_v1")
     sampling._direction_visits = direction_visits
     preparation_start, preparation_cpu = time.perf_counter(), time.process_time()
     preparation_peak_before = peak_rss_bytes()
@@ -599,7 +599,7 @@ def generate_periodic(poscar, adsorbate, output, *, sampling, site_types, repeat
             sampled_id = stats["sampled"]
             conformer = streams[si]["conformer"]
             site = pose["site"]
-            direction_visits.record("sampled", site, mode=pose["mode"], scale=pose.get("distance_scale"))
+            direction_visits.observe(pose, conformer.properties.get("conformer_id", 0))
             current["observed_sites"].add((site["site_type"], site["site_index"], site.get("side", "top")))
             current["observed_approaches"].add(pose.get("approach_label", repr(pose["normal"])))
             current["observed_scales"].add(pose.get("distance_scale"))

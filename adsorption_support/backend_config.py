@@ -11,7 +11,7 @@ from pathlib import Path
 RESEARCH_GOALS = {"structure_search": "较优吸附构型搜索", "training_data": "势函数训练数据准备"}
 SCREENING_STRATEGIES = {"geometry": "纯几何", "geometry_ml": "几何预选后 ML", "full_ml": "全库 ML"}
 TRAINING_OUTPUTS = {"all": "全部有效构型", "representative": "代表性选样", "custom": "自定义数量"}
-STAGED_SCREENING_VERSION = "staged-interface-screening-1.3"
+STAGED_SCREENING_VERSION = "staged-interface-screening-1.4"
 RESUMABLE_SCREENING_STATUSES = {"running", "cancelled", "failed"}
 
 
