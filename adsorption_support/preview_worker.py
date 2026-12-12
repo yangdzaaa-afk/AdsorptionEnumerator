@@ -175,6 +175,16 @@ def _bounded_size(value, interacting=False, *, remote=None):
     return max(1, round(width * scale)), max(1, round(height * scale))
 
 
+def _pointer_position(request, size, suffix=""):
+    """Map a point from the displayed Tk frame to the current VTK window."""
+    width, height = size
+    frame_width, frame_height = request.get("frame_size", size)
+    # The camera preserves vertical scale across resizes. Horizontal offsets
+    # from the centre must therefore scale with height, even if width is fixed.
+    offset = (float(request["x" + suffix]) - .5) * frame_width
+    return width / 2 + offset * height / frame_height, (1 - float(request["y" + suffix])) * height
+
+
 def _apply_camera_command(drawing, request, viewport_size=None):
     import numpy as np
 
@@ -535,9 +545,7 @@ def _run(output_dir):
                     send({"event": "site_projection", "revision": revision, "request_id": request_id, "points": points})
             elif operation == "pick":
                 if drawing is not None and revision == active_revision:
-                    width, height = drawing.window.GetSize()
-                    x = float(request["x"]) * width
-                    y = (1 - float(request["y"])) * height
+                    x, y = _pointer_position(request, drawing.window.GetSize())
                     site_id = None if request.get("target") == "atom" else drawing.pick_site(x, y)
                     if site_id is not None:
                         send({"event": "site", "revision": revision, "request_id": request_id, "site_id": site_id})
@@ -556,9 +564,9 @@ def _run(output_dir):
                           "request_id": request_id, "atom": atom})
             elif operation == "box_sites":
                 if drawing is not None and revision == active_revision:
-                    width, height = drawing.window.GetSize()
-                    site_ids = drawing.sites_in_box(request["x0"] * width, (1 - request["y0"]) * height,
-                                                   request["x1"] * width, (1 - request["y1"]) * height)
+                    size = drawing.window.GetSize()
+                    site_ids = drawing.sites_in_box(*_pointer_position(request, size, "0"),
+                                                  *_pointer_position(request, size, "1"))
                     send({"event": "sites", "revision": revision, "request_id": request_id, "site_ids": site_ids})
             elif operation == "highlight_contact":
                 if drawing is not None and revision == active_revision:

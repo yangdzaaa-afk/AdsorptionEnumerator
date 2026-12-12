@@ -157,6 +157,12 @@ def test_worker_renders_and_restores_camera_for_same_surface_key(tmp_path,remote
         assert picked["atom"]["molecule_index"] == 1
         assert picked["atom"]["role"] == "adsorbate"
         assert picked["atom"]["image"] == [0, 0, 0]
+        # Tk can still be showing the previous frame while VTK processes a resize.
+        request({"op": "size", "request_id": 81, "revision": 3, "size": [720, 144]})
+        during_resize = request({"op": "pick", "request_id": 82, "revision": 3,
+                                 "x": x, "y": y, "frame_size": [480, 360]}, "atom")
+        assert during_resize["atom"] == picked["atom"]
+        request({"op": "size", "request_id": 83, "revision": 3, "size": [480, 360]})
         contact_frame = request({"op": "highlight_contact", "request_id": 9, "revision": 3,
                                  "contact": {"molecule_poscar_index": 5, "surface_poscar_index": 1,
                                              "image": [0, 0, 0]}})

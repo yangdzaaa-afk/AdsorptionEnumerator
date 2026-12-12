@@ -701,9 +701,11 @@ class EmbeddedPreview(ttk.Frame):
             left, top = self._image_position
             x, y = (event.x - left) / width, (event.y - top) / height
             if dragged and box_drag:
-                self._send("box_sites", x0=(start_x - left) / width, y0=(start_y - top) / height, x1=x, y1=y)
+                self._send("box_sites", frame_size=(width, height),
+                           x0=(start_x - left) / width, y0=(start_y - top) / height, x1=x, y1=y)
             elif not dragged and not box_drag:
-                self._send("pick", x=x, y=y, target="atom" if self.site_pick_mode == "atom" else "site")
+                self._send("pick", frame_size=(width, height), x=x, y=y,
+                           target="atom" if self.site_pick_mode == "atom" else "site")
         self._start_position = None
         self._last_position = None
         if self._motion_job is not None:

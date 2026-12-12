@@ -160,7 +160,8 @@ def run(evidence, work, *, record=False, large_text=False):
 
         def canvas_size(view):
             wait_for(root, lambda: view._image is not None and not view._message_visible
-                     and not view._request_pending and view._image.width() <= view.canvas.winfo_width()
+                     and view._resize_job is None and not view._request_pending
+                     and view._image.width() <= view.canvas.winfo_width()
                      and view._image.height() <= view.canvas.winfo_height())
             return [view.canvas.winfo_width(), view.canvas.winfo_height()]
 
@@ -208,6 +209,7 @@ def run(evidence, work, *, record=False, large_text=False):
             camera_before = view.get_state()["cameras"].get(view.get_state()["camera_key"])
             view.choose_view("top")
             wait_for(root, lambda: view.get_state()["cameras"].get(view.get_state()["camera_key"]) != camera_before)
+            canvas_size(view)
             view._projected_sites = None
             view._send("site_projection")
             wait_for(root, lambda: view._projected_sites is not None)
@@ -230,6 +232,7 @@ def run(evidence, work, *, record=False, large_text=False):
                 assert button.winfo_viewable() and button.winfo_width() >= button.winfo_reqwidth(), button.cget("text")
             assert view.focus_button.cget("text") == "聚焦位点" and view.focus_button.winfo_viewable()
             view.focus_button.invoke()
+            canvas_size(view)
             view._projected_sites = None
             view._send("site_projection")
             wait_for(root, lambda: view._projected_sites is not None)
