@@ -160,7 +160,7 @@ class SitePanel:
         properties.columnconfigure(0, weight=1)
         _wrap(ttk.Label(properties, textvariable=self.detail, wraplength=205, justify="left"), minimum=85).grid(
             row=0, column=0, sticky="ew")
-        self.evidence = disclosure(properties, "环境与接近证据", row=1, column=0, sticky="ew", pady=(3, 0))
+        self.evidence = disclosure(properties, "环境与探针", row=1, column=0, sticky="ew", pady=(3, 0))
         _wrap(ttk.Label(self.evidence, textvariable=self.evidence_text, wraplength=185, justify="left"), minimum=65).pack(fill="x")
         self.evidence.master.grid_remove()
 

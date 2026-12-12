@@ -3341,12 +3341,15 @@ class AdsorptionApp:
             self.events.put(("done", (result, rows, cancel_event.is_set())))
         except Exception as exc:
             field = None
+            message = str(exc)
             if isinstance(exc, OSError) and isinstance(exc.filename, (str, bytes)) and config.get("output"):
                 failed = Path(os.path.realpath(os.fsdecode(exc.filename)))
                 output = Path(os.path.realpath(Path(config["output"]).expanduser()))
                 if failed.is_relative_to(output) or output.is_relative_to(failed):
                     field = "output"
-            self.events.put(("error", (str(exc), traceback.format_exc(), cancel_event.is_set(), field)))
+                    if isinstance(exc, (FileExistsError, NotADirectoryError)) and output.is_relative_to(failed):
+                        message = "输出路径被已有文件占用，请另选文件夹。"
+            self.events.put(("error", (message, traceback.format_exc(), cancel_event.is_set(), field)))
 
     def _poll(self):
         latest_progress = None
@@ -3721,7 +3724,7 @@ class AdsorptionApp:
             if not self.result:
                 self.result_text.set("任务已停止；详细记录见运行日志。")
         else:
-            self.status.set(f"生成失败：{message}")
+            self.status.set("生成失败，详细信息见任务日志。" if field == "output" else f"生成失败：{message}")
             self.progress_text.set(f"生成失败{retained}")
             if not self.result:
                 self.result_text.set("请修正设置后重新生成。")

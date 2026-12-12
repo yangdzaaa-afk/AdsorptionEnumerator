@@ -2,10 +2,27 @@
 
 from pathlib import Path
 import queue
+import threading
 from types import SimpleNamespace
 from unittest.mock import Mock
 
 from adsorption_support import gui
+
+
+def test_output_parent_is_a_file_keeps_path_in_log_and_explains_recovery(tmp_path):
+    barrier = tmp_path / "已有文件"
+    barrier.touch()
+    output = barrier / "results"
+    app = SimpleNamespace(events=queue.SimpleQueue())
+
+    def generate(**kwargs):
+        Path(kwargs["output"]).mkdir(parents=True)
+
+    gui.AdsorptionApp._work(app, {"output": str(output)}, threading.Event(), callback=generate)
+    event, (message, detail, cancelled, field) = app.events.get_nowait()
+    assert event == "error" and not cancelled and field == "output"
+    assert "已有文件" in detail
+    assert "文件夹" in message and str(tmp_path) not in message
 
 
 def test_queue_normalizes_editor_settings_before_calling_real_generator(tmp_path):

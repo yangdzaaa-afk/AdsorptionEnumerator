@@ -551,9 +551,18 @@ def test_compact_toolbars_keep_workbench_menu_and_ring_templates_visible(tk_root
         for button in (*app.toolbar_buttons.values(), menu_button, *editor.ring_buttons.values()):
             assert button.winfo_viewable(), button.cget("text")
             assert button.winfo_width() >= button.winfo_reqwidth(), button.cget("text")
-            x = button.winfo_rootx() + button.winfo_width() // 2
-            y = button.winfo_rooty() + button.winfo_height() // 2
-            assert tk_root.winfo_containing(x, y) is button, button.cget("text")
+            # A hosted Windows desktop can return no window for screen coordinates.
+            # Check the actual Tk stacking order, including the sibling row frames.
+            parent = button.master
+            assert 0 <= button.winfo_x() <= parent.winfo_width() - button.winfo_width()
+            assert 0 <= button.winfo_y() <= parent.winfo_height() - button.winfo_height()
+            siblings = parent.winfo_children()
+            x = button.winfo_x() + button.winfo_width() // 2
+            y = button.winfo_y() + button.winfo_height() // 2
+            for other in siblings[siblings.index(button) + 1:]:
+                if other.winfo_ismapped():
+                    assert not (other.winfo_x() <= x < other.winfo_x() + other.winfo_width()
+                                and other.winfo_y() <= y < other.winfo_y() + other.winfo_height()), button.cget("text")
     editor.status.set("电荷 -1，锚点 [1]\n" + "C" * 300)
     tk_root.update()
     assert editor.status_text.yview()[1] < 1

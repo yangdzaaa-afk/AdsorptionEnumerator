@@ -499,6 +499,9 @@ def run(evidence, work, *, record=False, large_text=False):
                 assert {key: variable.get() for key, variable in app.stats_text.items()} == previous_counts
                 assert "已有结果" in app.progress_text.get()
                 assert app.recovery_button.cget("text") == "更改输出目录", app.recovery_text.get()
+                assert "文件夹" in app.recovery_text.get(), app.recovery_text.get()
+                assert blocked not in app.status.get()
+                viewport_sizes["compact_output_recovery"] = canvas_size(app.embedded_preview)
                 capture("09-recovery")
                 app.recovery_button.invoke()
                 assert app.notebook.select() == str(app.enumeration_tab)

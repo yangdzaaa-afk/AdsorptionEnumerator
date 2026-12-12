@@ -12,7 +12,7 @@ from pathlib import Path
 import queue
 import threading
 import tkinter as tk
-from tkinter import filedialog, ttk
+from tkinter import filedialog, font, ttk
 
 
 TOOLS = (("画键", "绘制原子和键"), ("选择/移动", "框选或移动"), ("删除", "删除原子或键"), ("吸附锚点", "标记吸附锚点"))
@@ -127,7 +127,8 @@ class MoleculeEditor:
         self.multiplicity_entry.pack(side="left")
         from .desktop_workbench import hint
         hint(self.multiplicity_entry, "正整数。留空时沿用分子来源信息。")
-        self.canvas = tk.Canvas(box, background="white", highlightthickness=1,
+        drawing_area = ttk.Frame(box)
+        self.canvas = tk.Canvas(drawing_area, background="white", highlightthickness=1,
                                 highlightbackground="#CBD5E1", takefocus=True,
                                 scrollregion=(-12000, -12000, 12000, 12000), confine=False)
         self.canvas.xview_moveto(0.5)
@@ -158,13 +159,14 @@ class MoleculeEditor:
         imported.pack(fill="x")
         ttk.Button(imported, text="到画布", command=lambda: self.import_graph(self.import_text.get())).pack(side="left")
         ttk.Button(imported, text="选文件…", command=self.browse).pack(side="left", padx=(4, 0))
-        self._build_status(box)
+        self._build_status(drawing_area)
         if not self.hosted:
             self.check_button = ttk.Button(right, text="核对化学身份", command=self.check, state="disabled")
             self.check_button.pack(anchor="w", pady=(4, 4))
             self.accept_button = ttk.Button(right, style="Primary.TButton", text="生成三维并使用", command=self.accept, state="disabled")
             self.accept_button.pack(anchor="w")
             self.window.protocol("WM_DELETE_WINDOW", self.close)
+        drawing_area.pack(fill="both", expand=True)
         self.canvas.pack(fill="both", expand=True)
         self.timer_host = parent
         self.poll_id = None
@@ -187,11 +189,15 @@ class MoleculeEditor:
         scroll = ttk.Scrollbar(status, orient="vertical", command=text.yview)
         text.configure(yscrollcommand=scroll.set)
         text.pack(side="left", fill="x", expand=True)
+        status_font = font.nametofont("TkDefaultFont", root=box)
 
         def resize(_event=None):
             lines = (text.count("1.0", "end-1c", "displaylines") or (0,))[0] + 1
-            text.configure(height=min(4, lines))
-            if lines > 4:
+            # Reserve room to draw after the toolbars have wrapped.
+            available = box.winfo_height() - 120 - 10
+            capacity = max(1, min(4, available // status_font.metrics("linespace")))
+            text.configure(height=min(capacity, lines))
+            if lines > capacity:
                 scroll.pack(side="right", fill="y")
             else:
                 scroll.pack_forget()
@@ -205,6 +211,7 @@ class MoleculeEditor:
             resize()
 
         self.status.trace_add("write", refresh)
+        box.bind("<Configure>", resize)
         text.bind("<Configure>", resize)
         refresh()
 
