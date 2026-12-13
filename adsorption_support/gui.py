@@ -4015,9 +4015,12 @@ class AdsorptionApp:
             self.progress_text.set(f"已完成 · 保留 {count:,} 个构型")
         if active and not cancelled and active.get("recommended_count"):
             self.progress_text.set(f"推荐 {active['recommended_count']} 个 · 候选库 {stats.get('accepted', count):,} 个")
+        outside_support = pose and not pose.get("coordination_review", {}).get("within_bounds", True)
         if pose and self._run_metadata.get("exported_selection"):
-            self.progress_text.set(f"CO 位姿实验 · 已导出 {count} 份 · 能量与力待标注")
-        elif pose and not pose.get("coordination_review", {}).get("within_bounds", True):
+            # A manual subset can omit the original without changing the advice.
+            caution = "金属配位超出参考范围，原建议为保留原位 · " if outside_support else ""
+            self.progress_text.set(f"CO 位姿实验 · 已导出 {count} 份 · {caution}能量与力待标注")
+        elif outside_support:
             self.progress_text.set("CO 位姿实验 · 金属配位超出参考范围，建议保留原位 · 仍可手动勾选")
         elif pose:
             self.progress_text.set(f"CO 位姿实验 · 邻例提示「{_pose_label(pose.get('suggestion'))}」 · 请手动勾选 · 能量与力待标注")

@@ -162,6 +162,83 @@ def test_offline_generate_pick_five_export_move_and_reopen(tmp_path, monkeypatch
             root = None
 
 
+def test_real_co_review_preserves_low_coordination_warning_after_manual_export(tmp_path, monkeypatch):
+    pytest.importorskip("vtkmodules")
+    from ase.build import fcc111
+    from ase.io import write
+
+    script = Path(__file__).resolve().parents[2] / "adsorption-C.py"
+    spec = importlib.util.spec_from_file_location("adsorption_co_desktop", script)
+    program = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(program)
+    # A low-coordination top site, and deliberately O before C in the input.
+    surface = tmp_path / "POSCAR"
+    slab = fcc111("Cu", (3, 3, 3), a=3.61, vacuum=8)
+    del slab[[19, 21, 23]]
+    write(surface, slab, format="vasp", direct=True)
+    molecule = "smiles:[O+]#[C-]"
+    result = program.generate(
+        surface, molecule, tmp_path, offline=True, make_plot=False, site_types=["ontop"],
+        options={"conformers": 1, "off_symmetry": 0, "free_orientations": 0, "max_denticity": 1,
+                 "binding_kinds": ["single"], "distance_scales": [1.], "azimuths": [0], "tilts": [15.],
+                 "rolls": [0], "budget_per_stratum": 2, "surface_region_indices": [21],
+                 "anchors": "2", "required_anchor_indices": [2]},
+        backend={"site_backends": ["native"], "postprocess": False})
+    defaults = dict(gui.DEFAULTS, poscar=str(surface), adsorbate=molecule, output=str(tmp_path), offline=True)
+    errors = []
+    with MainThreadGC() as guard:
+        try:
+            root = gui.tk.Tk()
+        except gui.tk.TclError as error:
+            pytest.skip(f"Tk display unavailable: {error}")
+        guard.attach(root)
+        root.geometry("820x690+0+0")
+        root.report_callback_exception = lambda *args: errors.append(str(args))
+        monkeypatch.setattr(gui.messagebox, "showerror", lambda *args, **kwargs: errors.append(str(args)))
+        app = gui.create_app(root, program.generate, defaults, resolver_callback=program.resolve)
+
+        def task(path, callback):
+            monkeypatch.setattr(gui.filedialog, "askdirectory", lambda **kwargs: str(path))
+            callback()
+            wait_for(root, lambda: not app._selection_busy)
+            assert not errors
+
+        try:
+            root.update()
+            task(result["output"], app.open_existing)
+            index = next(i for i, row in enumerate(app._result_rows) if json.loads(row["approach_direction"])[2] > .99)
+            app._show_page(0, preferred_index=index)
+            original = Path(result["output"]) / app._result_rows[index]["file"]
+            before = original.read_bytes()
+            assert [site.species_string for site in Structure.from_file(original)[-2:]] == ["O", "C"]
+            task(tmp_path, app.pose_button.invoke)
+            pose = app._run_metadata["pose_comparison"]
+            assert pose["environment"]["support_count"] == 12 and pose["coordination_review"]["mean"] == 6
+            assert pose["suggestion"] == "original" and "超出参考范围" in app.progress_text.get()
+            assert {row["pose_variant"] for row in app._result_rows} == {"original", "translation", "rotation", "joint"}
+            assert not app._checked_files
+            turn = next(i for i, row in enumerate(app._result_rows) if row["pose_variant"] == "rotation")
+            app._show_page(0, preferred_index=turn)
+            left, right = app._reference_previews
+            wait_for(root, lambda: right._candidate.get("pose_variant") == "rotation" and all(
+                p._image is not None and not p._request_pending and p._resize_job is None for p in (left, right)))
+            assert left._cameras[left._camera_key] == right._cameras[right._camera_key]
+            assert "15.000000" in app.pose_differences.get() and "C–Cu #21" in app.pose_differences.get()
+            app._browser_key("space")
+            app.note_text.set("人工选择仅转动")
+            task(tmp_path, app.export_selected_button.invoke)
+            manifest, = tmp_path.glob("*/selection.json")
+            item, = json.loads(manifest.read_text(encoding="utf-8"))["candidates"]
+            assert item["pose_variant"] == "rotation" and item["pose_suggested"] is False
+            task(manifest.parent, app.open_existing)
+            assert not app._checked_files and app.note_text.get() == "人工选择仅转动"
+            assert "超出参考范围" in app.progress_text.get() and "已导出 1 份" in app.progress_text.get()
+            assert original.read_bytes() == before
+        finally:
+            app.close()
+            wait_for(root, lambda: app._destroyed)
+
+
 def test_close_stops_real_queue_and_restores_completed_and_waiting_items(tmp_path):
     script = Path(__file__).resolve().parents[2] / "adsorption-C.py"
     spec = importlib.util.spec_from_file_location("adsorption_queue_restore", script)
