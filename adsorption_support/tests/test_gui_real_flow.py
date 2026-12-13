@@ -165,7 +165,7 @@ def test_offline_generate_pick_five_export_move_and_reopen(tmp_path, monkeypatch
 def test_real_co_review_preserves_low_coordination_warning_after_manual_export(tmp_path, monkeypatch):
     pytest.importorskip("vtkmodules")
     from ase.build import fcc111
-    from ase.io import write
+    from adsorption_support.tests.test_pose_domain import REVERSE_CO, generate_top
 
     script = Path(__file__).resolve().parents[2] / "adsorption-C.py"
     spec = importlib.util.spec_from_file_location("adsorption_co_desktop", script)
@@ -175,16 +175,8 @@ def test_real_co_review_preserves_low_coordination_warning_after_manual_export(t
     surface = tmp_path / "POSCAR"
     slab = fcc111("Cu", (3, 3, 3), a=3.61, vacuum=8)
     del slab[[19, 21, 23]]
-    write(surface, slab, format="vasp", direct=True)
-    molecule = "smiles:[O+]#[C-]"
-    result = program.generate(
-        surface, molecule, tmp_path, offline=True, make_plot=False, site_types=["ontop"],
-        options={"conformers": 1, "off_symmetry": 0, "free_orientations": 0, "max_denticity": 1,
-                 "binding_kinds": ["single"], "distance_scales": [1.], "azimuths": [0], "tilts": [15.],
-                 "rolls": [0], "budget_per_stratum": 2, "surface_region_indices": [21],
-                 "anchors": "2", "required_anchor_indices": [2]},
-        backend={"site_backends": ["native"], "postprocess": False})
-    defaults = dict(gui.DEFAULTS, poscar=str(surface), adsorbate=molecule, output=str(tmp_path), offline=True)
+    result = generate_top(program, tmp_path, slab, 21)
+    defaults = dict(gui.DEFAULTS, poscar=str(surface), adsorbate=REVERSE_CO, output=str(tmp_path), offline=True)
     errors = []
     with MainThreadGC() as guard:
         try:
@@ -220,10 +212,32 @@ def test_real_co_review_preserves_low_coordination_warning_after_manual_export(t
             turn = next(i for i, row in enumerate(app._result_rows) if row["pose_variant"] == "rotation")
             app._show_page(0, preferred_index=turn)
             left, right = app._reference_previews
-            wait_for(root, lambda: right._candidate.get("pose_variant") == "rotation" and all(
-                p._image is not None and not p._request_pending and p._resize_job is None for p in (left, right)))
+
+            def idle():
+                return all(not p._request_pending and p._resize_job is None and p._quality_job is None
+                           for p in (left, right))
+
+            wait_for(root, lambda: right._candidate.get("pose_variant") == "rotation" and idle()
+                     and left._image is not None and right._image is not None)
             assert left._cameras[left._camera_key] == right._cameras[right._camera_key]
             assert "15.000000" in app.pose_differences.get() and "C–Cu #21" in app.pose_differences.get()
+            for pane, view in ((right, "top"), (left, "side"), (right, "isometric")):
+                path, key, candidate = pane._path, pane._camera_key, pane._candidate
+                pane.set_selection([{"kind": "surface_region", "indices": [21]}])
+                wait_for(root, idle)
+                assert pane._last_frame_info["selection_count"] == 1
+                old = pane.get_state()["cameras"][key]
+                pane.choose_view(view)
+                wait_for(root, idle)
+                camera = pane.get_state()["cameras"][key]
+                assert old != camera == left._cameras[left._camera_key] == right._cameras[right._camera_key]
+                pane.clear()
+                wait_for(root, idle)
+                assert not pane._selection and pane._image is None
+                pane.load(path, Path(path).parent / "metadata.json", key, candidate)
+                wait_for(root, lambda: idle() and pane._image is not None)
+                assert pane._last_frame_info["selection_count"] == 0
+                assert camera == left._cameras[left._camera_key] == right._cameras[right._camera_key]
             app._browser_key("space")
             app.note_text.set("人工选择仅转动")
             task(tmp_path, app.export_selected_button.invoke)
