@@ -103,6 +103,31 @@ def _read_original(root, row):
     return origin, content, metadata, source
 
 
+def load_pose_source(source, directory=None):
+    """Reopen the exact parent. Only a missing recorded directory invites relocation."""
+    root = Path(source["root"] if directory is None else directory).expanduser().resolve()
+    if directory is None and not root.is_dir():
+        return None
+    changed = "原结果中的候选或任务信息已改变，或所选目录不是原任务。已保留当前位姿对照。"
+    try:
+        if hashlib.sha256((root / "metadata.json").read_bytes()).hexdigest() != source["metadata_sha256"]:
+            raise ValueError(changed)
+        result, rows, metadata = load_run(root)
+        matches = [row for row in rows if row["file"] == source["file"]]
+        if len(matches) != 1:
+            raise ValueError(changed)
+        row = matches[0]
+        path = safe_candidate_path(root, row["file"])
+        if (path.relative_to(root).as_posix() != source["file"] or row["structure_state"] != "original"
+                or row["structure_id"] != source["structure_id"] or str(row["candidate_id"]) != str(source["candidate_id"])
+                or _expected_digest(row) != source["sha256"]
+                or hashlib.sha256(path.read_bytes()).hexdigest() != source["sha256"]):
+            raise ValueError(changed)
+    except FileNotFoundError as error:
+        raise ValueError("原任务缺少元数据、清单或原始构型。已保留当前位姿对照。") from error
+    return result, rows, metadata
+
+
 def _mapped_structure(content, metadata):
     from pymatgen.io.vasp.inputs import Poscar
 

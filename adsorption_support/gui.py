@@ -3239,24 +3239,18 @@ class AdsorptionApp:
             self._cancel_browser_save()
             self._run_selection_task("open", lambda: load_run(directory))
 
-    def compare_pose(self):
+    def compare_pose(self, *, source_directory=None):
         if not self.result or not self._can_accept_drop():
             return
         previous = self.result
         pose = self._run_metadata.get("pose_comparison")
         selection = None
         if pose:
-            source = pose.get("source", {})
+            from .pose_versions import load_pose_source
+            source = pose["source"]
 
             def work():
-                result, rows, metadata = load_run(source["root"])
-                path = safe_candidate_path(result["output"], source["file"])
-                if (not any(row["file"] == source["file"] and row["structure_id"] == source["structure_id"]
-                            and str(row["candidate_id"]) == str(source["candidate_id"]) for row in rows)
-                        or hashlib.sha256(Path(result["metadata"]).read_bytes()).hexdigest() != source["metadata_sha256"]
-                        or hashlib.sha256(path.read_bytes()).hexdigest() != source["sha256"]):
-                    raise ValueError("原结果中的候选或任务信息已改变。请用「打开已有结果」重新核对。")
-                return result, rows, metadata
+                return load_pose_source(source, source_directory)
 
             kind = "pose_source"
         else:
@@ -3318,6 +3312,16 @@ class AdsorptionApp:
         if switching_pose:
             previous, selection = self._pose_request
             self._pose_request = None
+            if kind == "pose_source" and value is None and not error:
+                if self._closing:
+                    self._maybe_finish_close()
+                elif previous is self.result and self._can_accept_drop():
+                    self.status.set("原任务目录不在原位置。可选择新位置核验，或取消并继续使用当前位姿对照。")
+                    directory = filedialog.askdirectory(
+                        parent=self.root, mustexist=True, title="找不到原任务 · 请选择移动后的原生成结果目录，取消可继续浏览")
+                    if directory and previous is self.result and self._can_accept_drop():
+                        self.compare_pose(source_directory=directory)
+                return
             current = None if self._current_index is None else (
                 self._result_rows[self._current_index]["file"], self.refinement_filter.get())
             if not error and (previous is not self.result or selection and selection != current):

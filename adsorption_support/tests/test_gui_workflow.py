@@ -124,6 +124,71 @@ def test_co_pose_review_preserves_parent_and_exports_only_manual_choice(ui_root,
     assert app.result["output"] == str(selection.parent.resolve())
 
 
+def test_co_subset_relocates_only_a_verified_source(ui_root, ui_settings, tmp_path, monkeypatch):
+    import csv
+
+    from adsorption_support.pose_versions import create_pose_comparison
+    from adsorption_support.result_selection import export_selected
+    from adsorption_support.tests.test_input_integrity import program, run
+
+    source = Path(run(program.__wrapped__(), tmp_path, "name:CO", options={"anchors": "1", "tilts": [15.]})["output"])
+    row = load_run(source)[1][0]
+    comparison = tmp_path / "对照"
+    _, versions, _ = create_pose_comparison(source, row, comparison)
+    rotation = next(r for r in versions if r["pose_variant"] == "rotation")
+    subset = Path(export_selected(comparison, [rotation], tmp_path)["output"]).rename(tmp_path / "转交 子集")
+    moved = source.rename(tmp_path / "新位置")
+    candidate = moved / row["file"]
+    original = candidate.read_bytes()
+    metadata = (subset / "metadata.json").read_bytes()
+    errors = []
+    monkeypatch.setattr(gui.messagebox, "showerror", lambda title, text, **kwargs: errors.append(text))
+    app = gui.create_app(ui_root, lambda **kwargs: {}, ui_settings)
+    monkeypatch.setattr(gui.filedialog, "askdirectory", lambda **kwargs: str(subset))
+    app.open_existing()
+    wait_for(ui_root, lambda: not app._selection_busy)
+    app.toggle_checked()
+    app.note_text.set("核对仅转动")
+    checked = app._checked_files.copy()
+
+    def locate(folder):
+        monkeypatch.setattr(gui.filedialog, "askdirectory", lambda **kwargs: str(folder))
+        app.pose_button.invoke()
+        wait_for(ui_root, lambda: not app._selection_busy)
+        assert (subset / "metadata.json").read_bytes() == metadata
+
+    locate("")
+    assert not errors and "继续" in app.status.get() and app.result["output"] == str(subset.resolve())
+    locate(comparison)
+    assert len(errors) == 1 and app.result["output"] == str(subset.resolve())
+    candidate.write_bytes((comparison / rotation["file"]).read_bytes())
+    locate(moved)
+    assert len(errors) == 2 and app.result["output"] == str(subset.resolve())
+    candidate.unlink()
+    locate(moved)
+    assert len(errors) == 3 and app.result["output"] == str(subset.resolve())
+    assert app._checked_files == checked and app.note_text.get() == "核对仅转动"
+    assert app._export_rows()[0]["pose_variant"] == "rotation"
+    candidate.write_bytes(original)
+    # Identical POSCAR and metadata bytes alone do not identify the selected record.
+    manifest = moved / "manifest.csv"
+    saved = manifest.read_bytes()
+    with manifest.open(encoding="utf-8-sig", newline="") as stream:
+        records = list(csv.DictReader(stream))
+    records[0]["candidate_id"] = "999"
+    with manifest.open("w", encoding="utf-8-sig", newline="") as stream:
+        writer = csv.DictWriter(stream, fieldnames=records[0])
+        writer.writeheader()
+        writer.writerows(records)
+    locate(moved)
+    assert len(errors) == 4 and app.result["output"] == str(subset.resolve())
+    manifest.write_bytes(saved)
+    locate(moved)
+    assert len(errors) == 4 and app.result["output"] == str(moved.resolve())
+    assert load_browser_state(subset)["checked_files"] == list(checked)
+    assert candidate.read_bytes() == original
+
+
 def test_co_coverage_warning_distinguishes_complete_votes_from_coordination_support():
     text = gui._pose_detail({"environment": {"support_count": 12},
                              "coordination_review": {"within_bounds": False, "references": 53, "mean": 6., "std": 0.}})
