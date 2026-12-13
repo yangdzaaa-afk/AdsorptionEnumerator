@@ -131,6 +131,36 @@ def test_co_coverage_warning_distinguishes_complete_votes_from_coordination_supp
     assert "仍可手动比较" in text and "同类 C 接触参考 53 例" in text
 
 
+def test_co_review_explains_stored_veto_without_implying_a_second_recommendation():
+    pose = dict(suggestion="original", environment=dict(supported=True, support_count=12),
+                coordination_review=dict(within_bounds=False, references=25,
+                                         model_suggestion="translation", review_suggestion="original"),
+                variants={action: dict(allowed=True, reason="通过建议条件") for action in ("translation", "joint")})
+    saved = json.dumps(pose)
+    text = gui._pose_detail(pose)
+    assert "超出参考范围，建议保留原位" in text and "通过建议条件" not in text
+    assert text.count("满足邻例条件，但未被最终推荐") == 2 and json.dumps(pose) == saved
+    review = pose["coordination_review"]
+    review["references"] = 0
+    assert "无相同 C 接触数的参考" in gui._pose_advice(pose)
+    review.update(references=25, within_bounds=True, review_suggestion="translation")
+    assert "原任务" in gui._pose_advice(pose)
+    pose["suggestion"] = "translation"
+    assert "仅平移" in gui._pose_advice(pose) and gui._pose_detail(pose).count("最终建议") == 1
+
+
+def test_co_review_distinguishes_reference_shortage_from_insufficient_votes():
+    pose = dict(suggestion="original", environment=dict(supported=False, support_count=4),
+                coordination_review=dict(within_bounds=True, references=6, model_suggestion="original"))
+    assert "同类共 6 例，相近样本不足（4/12）" in gui._pose_advice(pose)
+    pose["coordination_review"]["references"] = 53
+    assert "同类共 53 例，相近样本不足（4/12）" in gui._pose_advice(pose)
+    pose["environment"].update(supported=True, support_count=12)
+    assert "预计几何收益或支持票数不足" in gui._pose_advice(pose)
+    pose["variants"] = {"joint": dict(allowed=False)}
+    assert "不重复的修正版" in gui._pose_detail(pose) and "仍可手动比较" not in gui._pose_detail(pose)
+
+
 def test_comparison_camera_publishes_gestures_not_late_resize_frames(ui_root):
     from types import SimpleNamespace
     from adsorption_support.embedded_viewer import EmbeddedPreview

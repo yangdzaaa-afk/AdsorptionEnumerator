@@ -474,6 +474,31 @@ def _pose_measure(value):
     return "0" if abs(number) < 1e-10 else f"{number:.4g}"
 
 
+def _pose_advice(pose):
+    """Explain the saved decision. Never rerun the predictor or infer an energy."""
+    choice = pose.get("suggestion") or "original"
+    if choice != "original":
+        return f"邻例提示「{_pose_label(choice)}」"
+    review = pose.get("coordination_review") or {}
+    env = pose.get("environment") or {}
+    variants = pose.get("variants") or {}
+    refs = review.get("references")
+    if refs == 0:
+        return "无相同 C 接触数的参考，建议保留原位"
+    if review.get("within_bounds") is False:
+        return "金属配位超出参考范围，建议保留原位"
+    if review.get("review_suggestion") not in (None, "original"):
+        return "未通过原任务的几何或接触检查，建议保留原位"
+    if variants and not any(v.get("allowed") for v in variants.values()):
+        return "无通过几何检查且不重复的修正版，保留原位"
+    if env.get("supported") is False:
+        total = f"同类共 {refs} 例，" if refs is not None else ""
+        return f"{total}相近样本不足（{env.get('support_count', '—')}/12），建议保留原位"
+    if env.get("supported") and review.get("model_suggestion") == "original":
+        return "邻例提示保留原位：预计几何收益或支持票数不足"
+    return "邻例提示「原始构型」"
+
+
 def _pose_detail(pose):
     """Show geometric limits and rejected alternatives alongside selectable rows."""
     env = pose.get("environment") or {}
@@ -486,16 +511,21 @@ def _pose_detail(pose):
         f"原始 C→O 与表面外法向的夹角 {_pose_measure(env.get('tilt'))}°",
     ]
     coverage = pose.get("coordination_review")
+    variants = pose.get("variants") or {}
+    manual = "；仍可手动比较" if not variants or any(v.get("allowed") for v in variants.values()) else ""
+    lines.insert(1, f"{_pose_advice(pose)}{manual}。")
     if coverage and not coverage["within_bounds"]:
-        lines.insert(1, "同类 C 接触的金属配位超出参考范围，建议保留原位；仍可手动比较。")
         lines.append(f"伙伴配位均值 {_pose_measure(coverage.get('mean'))}，标准差 {_pose_measure(coverage.get('std'))}；"
                      f"同类 C 接触参考 {coverage.get('references', '—')} 例。")
     if env.get("support_count") is not None:
         lines.append(f"同配位近邻样本 {env['support_count']}/12 · 满 12 例才考虑修正建议")
-    for action, trial in pose.get("variants", {}).items():
+    for action, trial in variants.items():
         state = "通过几何检查" if trial.get("allowed") else "未保留"
         votes = f" · 改善 {trial['votes']} 例" if trial.get("votes") is not None else ""
-        lines.append(f"{_pose_label(action)} · {state} · {trial.get('reason', '')} · "
+        reason = trial.get("reason", "")
+        if reason == "通过建议条件":
+            reason = "最终建议" if action == pose.get("suggestion") else "满足邻例条件，但未被最终推荐"
+        lines.append(f"{_pose_label(action)} · {state} · {reason} · "
                      f"{_pose_measure(trial.get('shift'))} Å / {_pose_measure(trial.get('angle'))}°{votes}")
     return "\n".join(lines) + "\n"
 
@@ -4015,15 +4045,12 @@ class AdsorptionApp:
             self.progress_text.set(f"已完成 · 保留 {count:,} 个构型")
         if active and not cancelled and active.get("recommended_count"):
             self.progress_text.set(f"推荐 {active['recommended_count']} 个 · 候选库 {stats.get('accepted', count):,} 个")
-        outside_support = pose and not pose.get("coordination_review", {}).get("within_bounds", True)
-        if pose and self._run_metadata.get("exported_selection"):
+        if pose:
             # A manual subset can omit the original without changing the advice.
-            caution = "金属配位超出参考范围，原建议为保留原位 · " if outside_support else ""
-            self.progress_text.set(f"CO 位姿实验 · 已导出 {count} 份 · {caution}能量与力待标注")
-        elif outside_support:
-            self.progress_text.set("CO 位姿实验 · 金属配位超出参考范围，建议保留原位 · 仍可手动勾选")
-        elif pose:
-            self.progress_text.set(f"CO 位姿实验 · 邻例提示「{_pose_label(pose.get('suggestion'))}」 · 请手动勾选 · 能量与力待标注")
+            exported = self._run_metadata.get("exported_selection")
+            context = f"已导出 {count} 份 · 原对照：" if exported else ""
+            manual = "" if exported else " · 请手动勾选"
+            self.progress_text.set(f"CO 位姿实验 · {context}{_pose_advice(pose)}{manual} · 能量与力待标注")
         if not cancelled:
             self.progress_bar.configure(maximum=100, value=100)
         self.result_text.set(f"输出目录：{result.get('output', '')}")
