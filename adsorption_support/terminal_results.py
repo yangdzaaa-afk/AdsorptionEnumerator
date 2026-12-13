@@ -10,7 +10,7 @@ import shlex
 from .result_selection import (browser_notes, checked_rows, export_selected, export_preview, load_browser_state, load_run,
                                save_browser_state, selection_counts, selection_source)
 from .result_catalog import VIEWS, in_category, screening_summary, view_rows
-from .result_labels import flags_text, label, record_text, endpoint_evidence_lines, geometry_evidence_lines
+from .result_labels import flags_text, label, record_text, endpoint_evidence_lines, geometry_evidence_lines, pose_advice
 
 _WINDOWS = os.name == "nt"
 _MANUAL_EXPORT = '用 pick 编号 勾选，输入 export "目标目录" 导出勾选。'
@@ -133,12 +133,14 @@ class ResultBrowser:
         subset = self.metadata.get("exported_selection")
         prefix = "原对照" if subset else "CO 位姿"
         message = f"{prefix}几何提示：{POSE_LABELS[choice]}。"
+        if choice == "original":
+            message += pose_advice(report) + "。"
         if subset:
             present = {row.get("pose_variant") for row in self.rows}
             missing = [title for key, title in POSE_LABELS.items() if key in ("original", choice) and key not in present]
             if missing:
                 message += f"本子集未含{'、'.join(missing)}。"
-        return message + "几何提示不代表后处理推荐，不会自动勾选。"
+        return message + "几何提示不代表能量排序或后处理推荐，不会自动勾选。"
 
     def set_checked(self, row, checked):
         """The Qt picker and the terminal share exactly the same check semantics."""
@@ -192,12 +194,11 @@ class ResultBrowser:
         self.current = row["file"]
         if identity := self.pose_identity(row):
             self.write(identity)
+            self.write(self._pose_hint())
         self.write(f"\n#{row['candidate_id']}  {Path(self.output) / row['file']}")
-        reason = f"推荐原因 {label(row.get('selection_reason'))}"
-        if row.get("pose_variant") and not row.get("selection_reason"):
-            reason = self._pose_hint()
+        reason = "" if identity and not row.get("selection_reason") else f"；推荐原因 {label(row.get('selection_reason'))}"
         self.write(f"结构身份：{row.get('structure_id', '未记录')}；状态 {_structure_label(row)}；"
-                   f"后处理轮次 {row.get('refinement_id') or '无'}；{reason}")
+                   f"后处理轮次 {row.get('refinement_id') or '无'}{reason}")
         for line in endpoint_evidence_lines(row):
             self.write(line)
         if row.get("ranking_evidence"):
@@ -450,6 +451,8 @@ class ResultBrowser:
         elif cmd == "preview":
             result = export_preview(self.output, self.export_rows())
             self.write(self._selection_counts(self.visible()))
+            if any(row.get("pose_variant") for row in result["candidates"]):
+                self.write(self._pose_hint())
             if not result["count"] and self.metadata.get("pose_comparison"):
                 self.write("尚未勾选。" + _MANUAL_EXPORT)
             self.write(f"导出预览：{result['count']} 个结构，非平衡扰动 {result['non_equilibrium_count']} 个，"

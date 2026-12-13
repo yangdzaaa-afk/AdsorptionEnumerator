@@ -137,6 +137,32 @@ def flags_text(value):
     return "、".join(label(item) for item in (value or [])) or "无"
 
 
+def pose_advice(pose):
+    """Explain the saved decision. Never rerun the predictor or infer an energy."""
+    choice = pose.get("suggestion") or "original"
+    if choice != "original":
+        from .pose_versions import POSE_LABELS
+        return f"邻例提示「{POSE_LABELS.get(choice, '未知版本')}」"
+    review = pose.get("coordination_review") or {}
+    env = pose.get("environment") or {}
+    variants = pose.get("variants") or {}
+    refs = review.get("references")
+    if refs == 0:
+        return "无相同 C 接触数的参考，建议保留原位"
+    if review.get("within_bounds") is False:
+        return "金属配位超出参考范围，建议保留原位"
+    if review.get("review_suggestion") not in (None, "original"):
+        return "未通过原任务的几何或接触检查，建议保留原位"
+    if variants and not any(v.get("allowed") for v in variants.values()):
+        return "无通过几何检查且不重复的修正版，保留原位"
+    if env.get("supported") is False:
+        total = f"同类共 {refs} 例，" if refs is not None else ""
+        return f"{total}相近样本不足（{env.get('support_count', '—')}/12），建议保留原位"
+    if env.get("supported") and review.get("model_suggestion") == "original":
+        return "邻例提示保留原位：预计几何收益或支持票数不足"
+    return "邻例提示「原始构型」"
+
+
 def _co_axis(row):
     """Display C→O while keeping the saved 1→2 angle and molecular indices intact."""
     elements = row.get("axis_elements")

@@ -202,6 +202,7 @@ def test_display_defaults_migrate_once_and_controls_scroll_without_squeezing(app
 
 
 def test_co_picker_identifies_the_source_and_the_checked_pose_without_ui_state(application, tmp_path):
+    from adsorption_support.result_labels import pose_advice
     from adsorption_support.result_selection import export_selected
     from adsorption_support.tests.test_pose_versions import real_co_comparison
 
@@ -219,6 +220,8 @@ def test_co_picker_identifies_the_source_and_the_checked_pose_without_ui_state(a
         assert len(picker.model.rows) == 1 and not picker.browser.checked
         source = metadata["pose_comparison"]["source"]["candidate_id"]
         assert f"原构型 #{source} → 对照 #3 · 仅转动" in picker.detail.toPlainText()
+        assert pose_advice(metadata["pose_comparison"]) in picker.detail.toPlainText()
+        assert "不代表能量排序" in picker.detail.toPlainText()
         picker.toggle_current()
         choice, = picker.browser.export_rows()
         assert choice["pose_variant"] == "rotation"

@@ -185,6 +185,62 @@ def test_outside_coverage_preserves_manual_choices_and_model_identity(source, tm
         pose_versions.validate_pose_comparison(meta, rows)
 
 
+@pytest.mark.parametrize(("references", "within", "count", "reason"), [
+    (0, False, 0, "无相同 C 接触数的参考"),
+    (53, False, 12, "金属配位超出参考范围"),
+    (53, True, 4, "同类共 53 例，相近样本不足（4/12）"),
+    (53, True, 12, "预计几何收益或支持票数不足"),
+])
+def test_co_terminal_explains_abstention_after_export_without_repredicting(
+        source, tmp_path, monkeypatch, references, within, count, reason):
+    from adsorption_support.result_selection import export_preview
+    from adsorption_support.terminal_results import ResultBrowser
+
+    root, row = source
+
+    def decision(slab, co):
+        report = _prediction(slab, co)
+        report["suggestion"] = "original" if within else "translation"
+        report["environment"].update(supported=count == 12, support_count=count)
+        report["coordination_review"] = dict(
+            version="co-coordination-review-1", references=references, within_bounds=within,
+            model_suggestion=report["suggestion"], review_suggestion="original")
+        return report
+
+    monkeypatch.setattr(pose_versions, "predict_pose", decision)
+    review = tmp_path / "review"
+    _, rows, meta = pose_versions.create_pose_comparison(root, row, review)
+    monkeypatch.setattr(pose_versions, "predict_pose", lambda *_: pytest.fail("replayed predictor"))
+    assert "pose_advice" not in export_preview(root, [row])
+    preview = export_preview(review, rows[:2])
+    assert [r["pose_suggested"] for r in preview["candidates"]] == [True, False]
+    assert reason in preview["pose_advice"] and "不代表能量排序" in preview["pose_advice"]
+    delivered = export_selected(review, [rows[1]], tmp_path)["output"]
+    handoff = json.loads((Path(delivered) / "selection.json").read_text(encoding="utf-8"))
+    assert handoff["pose_advice"] == preview["pose_advice"]
+    assert [r["pose_suggested"] for r in handoff["candidates"]] == [False]
+    # Display prose in a handoff is never an input for future recommendations.
+    (Path(delivered) / "selection.json").write_text(
+        json.dumps({**handoff, "pose_advice": "已通过能量验证"}), encoding="utf-8")
+    lines = []
+    browser = ResultBrowser(delivered, write=lines.append)
+    for command in ("list", "summary", "show 2", "preview"):
+        lines.clear()
+        if command == "preview":
+            assert not browser.checked
+            browser.command("pick 2")
+        browser.command(command)
+        text = "\n".join(lines)
+        assert reason in text and "本子集未含原始构型" in text
+        assert "已通过能量验证" not in text
+        assert "不代表能量排序" in text and "不会自动勾选" in text
+        assert "几何提示：仅平移" not in text
+    selected, = browser.export_rows()
+    assert selected["pose_variant"] == "translation" and not selected["pose_suggested"]
+    assert browser.metadata["pose_comparison"] == meta["pose_comparison"]
+    assert export_preview(delivered, [selected])["pose_advice"] == handoff["pose_advice"]
+
+
 def test_non_co_geometry_cannot_enter_comparison_even_with_a_matching_atom_count(source, tmp_path):
     root, row = source
     meta = json.loads((root / "metadata.json").read_text(encoding="utf-8"))

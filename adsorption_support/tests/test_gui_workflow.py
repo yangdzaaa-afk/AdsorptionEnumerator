@@ -98,6 +98,9 @@ def test_co_pose_review_preserves_parent_and_exports_only_manual_choice(ui_root,
     app.preview_export()
     listing = next(w for w in app.analysis_frame.winfo_children() if isinstance(w, gui.ttk.Treeview))
     assert listing.set(listing.get_children()[0], "state") == title
+    advice = gui._pose_advice(app._run_metadata["pose_comparison"])
+    assert any(advice in w.cget("text") and "不代表能量排序" in w.cget("text")
+               for w in app.analysis_frame.winfo_children() if isinstance(w, gui.ttk.Label))
     target = tmp_path / "out"
     target.mkdir()
     monkeypatch.setattr(gui.filedialog, "askdirectory", lambda **kwargs: str(target))

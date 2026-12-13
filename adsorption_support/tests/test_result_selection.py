@@ -183,6 +183,7 @@ def test_export_selected_copies_exact_bytes_and_preserves_candidate_contact_reco
     assert exported_rows[1]["expected_contacts"] == rows[0]["expected_contacts"]
     selection = json.loads(Path(first["selection"]).read_text(encoding="utf-8"))
     assert selection["count"] == 2
+    assert "pose_advice" not in selection
     assert selection["candidates"][1]["manifest_row"] == rows[0]
     assert len(selection["candidates"][0]["sha256"]) == 64
     assert snapshot(output) == before

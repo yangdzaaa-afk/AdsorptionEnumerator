@@ -9,6 +9,7 @@
 - `adsorption_support/pose_correction.py` 用 C 周围 4.5 Å 内的原子和周期镜像、金属族与周期、接触金属自身的配位数、平面方向分布等构造等变核回归。分别预测中点位移和半键向量改变，恢复原键长。三个动作独立检查 0.25 Å 和 15° 上限、C 最近距离加 0.15 Å 内的伙伴与镜像、碰撞及重复。仅转动绕 CO 中点，C 也会移动。
 - 只允许相同 C 近邻数且核距离不超过 3 的最近 12 例投票。未满 12 例保留原位。至少 8 例改善且平均几何收益达到 0.01 Å 才可提示该动作。联合与单项预期增益相差不超过 0.001 Å 时优先单项。原任务目标接触丢失时禁止建议该版。
 - `pose_versions.py` 管理独立结果及来源，`gui.py` 负责交互，`result_catalog.py`、`result_selection.py` 和 `cell_representation.py` 负责重开及导出。核对 `metadata.json` 的 `pose_comparison`、`pose_file_versions` 和导出的 `selection.json`。源坐标系的位移顺序固定为 C、O，导出的居中变换另记。
+- `pose_suggested=true` 只表示该行与原对照的最终几何提示一致。若该行是原始构型，可能是配位超出范围、相近样本不足，或几何收益不足。终端、Qt 和导出预览会显示具体原因；`selection.json` 顶层的 `pose_advice` 是给接收者看的说明，重开以原对照记录为准。它不决定勾选，也不表示能量更低或 DFT 验证通过。
 
 ## 在新环境复现
 

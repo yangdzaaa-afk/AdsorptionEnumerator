@@ -434,7 +434,13 @@ def export_preview(output, selected_rows):
                      "closest_self_image": decoded(row.get("closest_self_image")),
                      "flags": decoded(row.get("flags"), []),
                      "non_equilibrium": in_category(row, "non_equilibrium")})
-    return {"count": len(rows), "source_bytes": sum(row["bytes"] for row in rows),
+    # A true pose_suggested flag can also mean abstention. Explain the source
+    # comparison once, even when the researcher exports a different version.
+    context = {}
+    if metadata.get("pose_comparison") and any(row.get("pose_variant") for row in rows):
+        from .result_labels import pose_advice
+        context["pose_advice"] = f"原对照几何提示：{pose_advice(metadata['pose_comparison'])}。不代表能量排序或后处理推荐。"
+    return {**context, "count": len(rows), "source_bytes": sum(row["bytes"] for row in rows),
             "unregistered_digest_count": sum(not row["previous_digest_verified"] for row in rows),
             "non_equilibrium_count": sum(row["non_equilibrium"] for row in rows),
             "self_image_warning_count": sum("periodic_image_close_contact" in (item["flags"] or []) for item in rows),
@@ -533,6 +539,7 @@ def export_selected(output, selected_rows, destination, *, layout="flat") -> dic
             writer.writerows({key: _table_value(value) for key, value in row.items()} for row in records)
         selection_path = exported / "selection.json"
         _atomic_json(selection_path, {"schema_version": "adsorption-selection-1",
+                                     **({"pose_advice": preview["pose_advice"]} if "pose_advice" in preview else {}),
                                      "source_output": str(root), "count": len(files),
                                      "molecular_identity": preview["molecular_identity"],
                                      "research_goal": selections[0]["research_goal"], "vasp_task": selections[0]["vasp_task"],
