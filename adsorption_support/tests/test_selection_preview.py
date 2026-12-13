@@ -32,16 +32,19 @@ def test_selection_normalizes_indices_and_required_anchors_take_precedence():
     ]
 
 
-def test_parent_load_keeps_selection_but_clear_drops_it_without_camera_persistence(tmp_path):
+@pytest.mark.parametrize("comparing", [False, True])
+def test_parent_load_keeps_selection_but_clear_drops_it_without_camera_persistence(tmp_path, comparing):
     preview = object.__new__(EmbeddedPreview)
     preview._closed = False
+    preview._comparing = comparing
     preview._remote_preview = False
     preview._image = None
     preview._selection = []
     preview._revision = 0
     preview._worker = SimpleNamespace(process=SimpleNamespace(poll=lambda: None))
     preview._restore_next = {}
-    preview._cameras = {}
+    camera = {"position": [0., 0., 10.]}
+    preview._cameras = {"input|molecule": camera}
     preview._camera_key = None
     preview._view = "isometric"
     preview._focus = "whole"
@@ -59,6 +62,7 @@ def test_parent_load_keeps_selection_but_clear_drops_it_without_camera_persisten
     assert preview._selection == [{"kind": "required_anchor", "indices": [1, 3]}]
     preview.load(tmp_path / "POSCAR", camera_key="input|molecule")
     assert preview._send.call_args.kwargs["selection"] == preview._selection
+    assert preview._send.call_args.kwargs["camera"] == (camera if comparing else None)
     assert "selection" not in preview.get_state()
     preview.clear()
     assert preview._selection == []
@@ -67,6 +71,7 @@ def test_parent_load_keeps_selection_but_clear_drops_it_without_camera_persisten
     assert "锚点" not in preview.info_text.set.call_args.args[0]
     preview.load(tmp_path / "another-POSCAR")
     assert preview._send.call_args.kwargs["selection"] == []
+    assert preview._send.call_args.kwargs["camera"] is None
 
 
 def test_both_protocol_queues_keep_only_latest_selection_for_one_revision(monkeypatch):
