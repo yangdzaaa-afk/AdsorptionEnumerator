@@ -5,6 +5,7 @@ from __future__ import annotations
 import csv
 import hashlib
 import json
+import math
 from pathlib import Path
 import shutil
 
@@ -19,6 +20,16 @@ def pose_file_versions(rows):
     """Bind labels to the bytes of the current representation, including after export."""
     return {r["file"]: {"variant": r["pose_variant"], "sha256": _expected_digest(r),
                         "candidate_id": str(r["candidate_id"])} for r in rows if r.get("pose_variant")}
+
+
+def _same_measurement(value, expected):
+    """Compare the full-precision CSV or in-memory value to the numerical report."""
+    if isinstance(value, bool) or isinstance(expected, bool):
+        return False
+    try:
+        return math.isfinite(float(expected)) and float(value) == float(expected)
+    except (TypeError, ValueError, OverflowError):
+        return False
 
 
 def validate_pose_comparison(metadata, rows):
@@ -50,6 +61,11 @@ def validate_pose_comparison(metadata, rows):
                 or row.get("pose_source_sha256") != source["sha256"]
                 or key != "original" and not variants.get(key, {}).get("allowed")):
             raise ValueError("位姿版本或来源与对照记录不一致。")
+        action = {"shift": 0., "angle": 0.} if key == "original" else variants[key]
+        if (str(row.get("pose_suggested")).lower() != str(key == report["suggestion"]).lower()
+                or not _same_measurement(row.get("pose_shift"), action.get("shift"))
+                or not _same_measurement(row.get("pose_angle"), action.get("angle"))):
+            raise ValueError("位姿建议、平移量或轴转角与对照记录不一致，请重新核对该版本。")
 
 
 def predict_pose(slab, co):

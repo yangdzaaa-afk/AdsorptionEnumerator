@@ -204,6 +204,31 @@ def test_reopen_rejects_a_different_geometry_under_the_same_label(source, tmp_pa
         load_run(out)
 
 
+def test_export_and_reopen_reject_mislabelled_measurements_even_with_matching_file(source, tmp_path):
+    root, row = source
+    out = tmp_path / "review"
+    _, versions, _ = pose_versions.create_pose_comparison(root, row, out)
+    turn = next(r for r in versions if r["pose_variant"] == "rotation")
+    assert not turn["pose_suggested"]
+    before = set(tmp_path.iterdir())
+    for change in ({"pose_suggested": True}, {"pose_shift": 1.25}, {"pose_angle": 82.5},
+                   {"pose_shift": False}, {"pose_angle": "nan"}):
+        with pytest.raises(ValueError, match="位姿建议"):
+            export_selected(out, [{**turn, **change}], tmp_path)
+    assert set(tmp_path.iterdir()) == before
+    manifest = out / "manifest.csv"
+    with manifest.open(encoding="utf-8-sig", newline="") as stream:
+        entries = list(csv.DictReader(stream))
+    target = next(r for r in entries if r["pose_variant"] == "rotation")
+    target["pose_suggested"] = "True"
+    with manifest.open("w", encoding="utf-8-sig", newline="") as stream:
+        writer = csv.DictWriter(stream, fieldnames=list(entries[0]))
+        writer.writeheader()
+        writer.writerows(entries)
+    with pytest.raises(ValueError, match="位姿建议"):
+        load_run(out)
+
+
 def test_actual_pose_pair_survives_directory_export(tmp_path):
     from adsorption_support.result_labels import pose_difference_lines
     root = geometric_run(tmp_path)["output"]
