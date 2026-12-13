@@ -124,6 +124,13 @@ def test_co_pose_review_preserves_parent_and_exports_only_manual_choice(ui_root,
     assert app.result["output"] == str(selection.parent.resolve())
 
 
+def test_co_coverage_warning_distinguishes_complete_votes_from_coordination_support():
+    text = gui._pose_detail({"environment": {"support_count": 12},
+                             "coordination_review": {"within_bounds": False, "references": 53, "mean": 6., "std": 0.}})
+    assert "12/12" in text and "金属配位超出参考范围" in text
+    assert "仍可手动比较" in text and "同类 C 接触参考 53 例" in text
+
+
 def test_comparison_camera_publishes_gestures_not_late_resize_frames(ui_root):
     from types import SimpleNamespace
     from adsorption_support.embedded_viewer import EmbeddedPreview

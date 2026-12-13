@@ -207,6 +207,28 @@ def support_veto(supported, gain, votes):
     return ""
 
 
+def coordination_review(scalar, reference, suggestion):
+    """Separate workbench caution, using initial features only, never fitted labels.
+
+    These are marginal bounds, not proof of a specific defect or facet. The
+    original model suggestion remains available for frozen comparisons.
+    """
+    # Reverse the scaling of contact count and the two coordination moments
+    # from features(). Use only rows from the same C contact multiplicity.
+    same = reference[np.isclose(reference[:, 6], scalar[6], rtol=0, atol=1e-10)]
+    moments = scalar[12:14] * [3., 2.]
+    bounds = None
+    within = False
+    if len(same):
+        peers = same[:, 12:14] * [3., 2.]
+        low, high = peers.min(axis=0), peers.max(axis=0)
+        within = bool(np.all((low - 1e-10 <= moments) & (moments <= high + 1e-10)))
+        bounds = {"mean": [float(low[0]), float(high[0])], "std": [float(low[1]), float(high[1])]}
+    return dict(version="co-coordination-review-1", references=len(same), bounds=bounds,
+                mean=float(moments[0]), std=float(moments[1]), within_bounds=within,
+                model_suggestion=suggestion, review_suggestion=suggestion if within else "original")
+
+
 def assess(slab, env, offsets, gains, votes, support_distance, support_count=NEIGHBORS):
     """Gate each complete geometry independently. Never clip or combine decisions."""
     screen = ContactScreen(slab, SamplingOptions())
@@ -287,5 +309,6 @@ def predict_pose(slab, co):
     raw = env.basis @ np.einsum("i,ijk->jk", np.exp(-.5 * d2), coeff)
     offsets = decompose(raw[None], bond[None])[0]
     result = assess(slab, env, offsets, *evidence(d2, gains, np.isclose(x[:, 6], env.scalar[6])))
+    result["coordination_review"] = coordination_review(env.scalar, x, result["suggestion"])
     result["response_sha256"] = digest
     return result

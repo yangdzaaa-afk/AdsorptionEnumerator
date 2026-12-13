@@ -158,6 +158,43 @@ def test_pose_versions_stationary(source, tmp_path, monkeypatch):
         load_run(out)
 
 
+def test_outside_coverage_preserves_manual_choices_and_model_identity(source, tmp_path, monkeypatch):
+    root, row = source
+    original = (root / row["file"]).read_bytes()
+
+    def unsupported(slab, co):
+        prediction = _prediction(slab, co)
+        prediction["coordination_review"] = dict(version="co-coordination-review-1", references=0,
+            mean=5., std=0., within_bounds=False, bounds=None,
+            model_suggestion="translation", review_suggestion="original")
+        return prediction
+
+    monkeypatch.setattr(pose_versions, "predict_pose", unsupported)
+    output = tmp_path / "review"
+    _, rows, meta = pose_versions.create_pose_comparison(root, row, output)
+    assert [r["pose_variant"] for r in rows] == ["original", "translation", "rotation"]
+    assert [r["pose_suggested"] for r in rows] == [True, False, False]
+    assert meta["pose_comparison"]["coordination_review"]["model_suggestion"] == "translation"
+    delivery = export_selected(output, [rows[1]], tmp_path)
+    _, reopened, info = load_run(delivery["output"])
+    assert reopened[0]["pose_variant"] == "translation" and not reopened[0]["pose_suggested"]
+    assert info["pose_comparison"] == meta["pose_comparison"]
+    assert (root / row["file"]).read_bytes() == (output / rows[0]["file"]).read_bytes() == original
+    meta["pose_comparison"]["suggestion"] = "translation"
+    with pytest.raises(ValueError, match="配位范围"):
+        pose_versions.validate_pose_comparison(meta, rows)
+
+
+def test_non_co_geometry_cannot_enter_comparison_even_with_a_matching_atom_count(source, tmp_path):
+    root, row = source
+    meta = json.loads((root / "metadata.json").read_text(encoding="utf-8"))
+    structure = Poscar.from_file(root / row["file"]).structure
+    carbon = meta["adsorbate_poscar_indices"][0] - 1
+    structure.replace(carbon, "N", properties=structure[carbon].properties)
+    with pytest.raises(ValueError, match="明确三键"):
+        pose_versions._checked_inputs(Poscar(structure).get_str().encode(), meta, row)
+
+
 def test_reopen_rejects_a_different_geometry_under_the_same_label(source, tmp_path):
     root, row = source
     out = tmp_path / "review"

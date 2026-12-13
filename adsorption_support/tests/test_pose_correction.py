@@ -167,7 +167,8 @@ def test_matched_summary_keeps_rejections_in_denominator_and_never_selects_on_er
         review = synthetic([0., 0., .05], 4., support=support)
         choices = matched_actions(review)
         # Force an excellent observed rotation that the frozen policy did not select.
-        row = dict(id=i, error=dict(original=.25, translation=.15, rotation=.01, joint=.35),
+        caution = dict(within_bounds=False, model_suggestion=choices["decomposed"], review_suggestion="original")
+        row = dict(id=i, coordination_review=caution, error=dict(original=.25, translation=.15, rotation=.01, joint=.35),
                    matched=choices, joint_only="joint", broad="joint",
                    anchor0=0., anchor=0., axis0=0., axis=0., **review)
         assert matched_actions(row) == choices
@@ -181,4 +182,41 @@ def test_matched_summary_keeps_rejections_in_denominator_and_never_selects_on_er
     assert arms["joint"]["worse"] == 1 and arms["joint"]["mean"] == pytest.approx(.30)
     assert summary["decomposed_vs_matched_joint"]["metal_gain"] == 0
     assert summary["joint_only"]["mean"] == .35
+    assert summary["coordination_review"]["changed_ids"] == [0]
     json.dumps(summary, allow_nan=False)
+
+
+def test_twelve_votes_do_not_establish_coverage_for_undercoordinated_sites():
+    from ase.build import fcc111
+
+    atoms = fcc111("Cu", (3, 3, 3), a=3.61, vacuum=8)
+    co = atoms.positions[22] + np.array([[0., 0., 2.], [0., 0., 3.14]])
+    for removed, count in (([], 9), ([19, 21, 23], 6), ([19, 21, 23, 25], 5)):
+        points = np.delete(atoms.positions, removed, axis=0)
+        slab = Structure(atoms.cell.array, ["Cu"] * len(points), points, coords_are_cartesian=True)
+        report = pose.predict_pose(slab, co)
+        assert report["environment"]["support_count"] == 12
+        coverage = report["coordination_review"]
+        assert coverage["mean"] == count
+        assert coverage["within_bounds"] == (not removed)
+        assert coverage["bounds"]["mean"] == [7., 11.]
+        if removed:
+            assert coverage["review_suggestion"] == "original"
+        slab.replace(0, "Ag")
+        with pytest.raises(ValueError, match="纯金属"):
+            pose.predict_pose(slab, co)
+
+
+def test_review_uses_only_provided_rows_of_matching_contact_multiplicity():
+    scalar = np.zeros(16)
+    scalar[[6, 12, 13]] = [2 / 1.5, 8 / 3, .5]
+    peers = np.stack([scalar, scalar, scalar])
+    peers[:, 12] = [7 / 3, 9 / 3, 8 / 3]
+    peers[:, 13] = [0., 0., 1.]
+    peers[2, 6] = 1 / 1.5
+    out = pose.coordination_review(scalar, peers, "rotation")
+    assert out["model_suggestion"] == "rotation" and out["review_suggestion"] == "original"
+    assert out["references"] == 2 and out["bounds"]["std"] == [0., 0.]
+    assert pose.coordination_review(scalar, peers[2:], "joint")["bounds"] is None
+    peers[1, 13] = 1.
+    assert pose.coordination_review(scalar, peers, "joint")["review_suggestion"] == "joint"

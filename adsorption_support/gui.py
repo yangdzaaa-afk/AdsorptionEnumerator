@@ -485,6 +485,11 @@ def _pose_detail(pose):
         f"金属近邻平均配位数 {_pose_measure(env.get('surface_cn'))}",
         f"原始 C→O 与表面外法向的夹角 {_pose_measure(env.get('tilt'))}°",
     ]
+    coverage = pose.get("coordination_review")
+    if coverage and not coverage["within_bounds"]:
+        lines.insert(1, "同类 C 接触的金属配位超出参考范围，建议保留原位；仍可手动比较。")
+        lines.append(f"伙伴配位均值 {_pose_measure(coverage.get('mean'))}，标准差 {_pose_measure(coverage.get('std'))}；"
+                     f"同类 C 接触参考 {coverage.get('references', '—')} 例。")
     if env.get("support_count") is not None:
         lines.append(f"同配位近邻样本 {env['support_count']}/12 · 满 12 例才考虑修正建议")
     for action, trial in pose.get("variants", {}).items():
@@ -4012,6 +4017,8 @@ class AdsorptionApp:
             self.progress_text.set(f"推荐 {active['recommended_count']} 个 · 候选库 {stats.get('accepted', count):,} 个")
         if pose and self._run_metadata.get("exported_selection"):
             self.progress_text.set(f"CO 位姿实验 · 已导出 {count} 份 · 能量与力待标注")
+        elif pose and not pose.get("coordination_review", {}).get("within_bounds", True):
+            self.progress_text.set("CO 位姿实验 · 金属配位超出参考范围，建议保留原位 · 仍可手动勾选")
         elif pose:
             self.progress_text.set(f"CO 位姿实验 · 邻例提示「{_pose_label(pose.get('suggestion'))}」 · 请手动勾选 · 能量与力待标注")
         if not cancelled:

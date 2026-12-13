@@ -16,7 +16,7 @@ from scipy.linalg import solve
 
 from adsorption_support.pose_correction import (
     ACTIONS, NEIGHBORS, VERSION, angle, assess, decompose, distances, evidence, features, image_vectors, norm, rms,
-    support_veto,
+    coordination_review, support_veto,
 )
 from tools.pose_archive import ARCHIVE_MD5, COHORT_SHA256, archive_pairs
 
@@ -100,6 +100,7 @@ def evaluate(pairs, env, x, basis, motion, bond, metals, paths, split, adaptive)
             support = evidence(dist, gains, matching)
             review = assess(slab, env[i], proposals, *support)
             matched = matched_actions(review)
+            coverage = coordination_review(x[i], x[train], review["suggestion"])
             # Reproduce the initial study's broader neighborhood as an ablation.
             near = np.argsort(dist, kind="stable")[:NEIGHBORS]
             broad = assess(slab, env[i], proposals, gains[near].mean(axis=0),
@@ -114,7 +115,8 @@ def evaluate(pairs, env, x, basis, motion, bond, metals, paths, split, adaptive)
             final = actions[review["suggestion"]]
             observed = bond[i] + motion[i, 1] - motion[i, 0]
             rows[i] = dict(id=int(i+1), metal=p.metal, path=p.source, sha256=p.digest, error=error,
-                           matched=matched, joint_only=old, broad=broad["suggestion"], broad_matching=int(matching[near].sum()),
+                           matched=matched, coordination_review=coverage, joint_only=old,
+                           broad=broad["suggestion"], broad_matching=int(matching[near].sum()),
                            anchor0=float(norm(motion[i, 0])),
                            anchor=float(norm(final[0] - motion[i, 0])), axis0=float(angle(bond[i], observed)),
                            axis=float(angle(bond[i] + final[1] - final[0], observed)), **review)
@@ -152,7 +154,13 @@ def summarize(rows, metals):
                                 duplicate=sum(v["duplicate"] for v in variants),
                                 hard_veto=sum(not v["allowed"] and not v["duplicate"] for v in variants))
     joint_matched = np.array([r["error"][r["matched"]["joint"]] for r in rows])
-    return dict(matched=matched, decomposed_vs_matched_joint=stats(split, joint_matched),
+    coverage = [r["coordination_review"] for r in rows]
+    reviewed = np.array([r["error"][c["review_suggestion"]] for r, c in zip(rows, coverage, strict=True)])
+    caution = dict(outside=sum(not c["within_bounds"] for c in coverage),
+                   changed_ids=[r["id"] for r, c in zip(rows, coverage, strict=True)
+                                if c["review_suggestion"] != c["model_suggestion"]],
+                   vs_frozen=stats(reviewed, split), vs_original=stats(reviewed))
+    return dict(matched=matched, coordination_review=caution, decomposed_vs_matched_joint=stats(split, joint_matched),
                 original=stats(baseline), raw_joint=stats(np.array([r["error"]["joint"] for r in rows])),
                 joint_only=stats(joint_only), broad=stats(broad), independent=stats(split),
                 vs_joint_only=stats(split, joint_only), vs_broad=stats(split, broad),

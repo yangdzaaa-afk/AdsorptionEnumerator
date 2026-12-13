@@ -32,6 +32,14 @@ def validate_pose_comparison(metadata, rows):
             or not isinstance(variants, dict) or set(variants) != set(POSE_LABELS) - {"original"}
             or not all(isinstance(v, dict) and isinstance(v.get("allowed"), bool) for v in variants.values())):
         raise ValueError("位姿对照缺少有效的来源或决策记录。")
+    coverage = report.get("coordination_review")
+    if "coordination_review" in report:
+        if (not isinstance(coverage, dict) or coverage.get("version") != "co-coordination-review-1"
+                or not isinstance(coverage.get("within_bounds"), bool)
+                or coverage.get("model_suggestion") not in POSE_LABELS
+                or coverage.get("review_suggestion") != (coverage["model_suggestion"] if coverage["within_bounds"] else "original")
+                or report["suggestion"] not in ("original", coverage["review_suggestion"])):
+            raise ValueError("位姿对照的配位范围与建议记录不一致。")
     for row in rows:
         if row.get("structure_state") == "pre_relaxed" and not row.get("pose_variant"):
             continue
@@ -220,6 +228,11 @@ def create_pose_comparison(root, row, destination):
                   selection_refinement_id=row.get("selection_refinement_id") or None)
     structure, slab, coords, symbols, indices = _checked_inputs(content, metadata, origin)
     report = predict_pose(slab, coords[[symbols.index("C"), symbols.index("O")]])
+    # Out-of-range coordination limits the advice, not the manual alternatives.
+    # Preserve the frozen model choice in coordination_review before subsequent
+    # checks of the source task's explicit contact intervals.
+    if "coordination_review" in report:
+        report["suggestion"] = report["coordination_review"]["review_suggestion"]
     report.update(source=source, delta_order=["C", "O"], delta_frame="source_cartesian_angstrom",
                   scope="Single neutral C-bound CO on a pure metal slab. Rigid geometry only. No energy, force or basin prediction.")
     records = _records(origin, source, metadata, slab, coords, symbols, indices, report)
