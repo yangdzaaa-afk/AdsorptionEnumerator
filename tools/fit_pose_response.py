@@ -210,6 +210,20 @@ def summarize(rows, metals):
                 **{key: np.mean([r[key] for r in rows]) for key in ("anchor0", "anchor", "axis0", "axis")})
 
 
+def trajectory_sensitivity(pairs, rows):
+    """Stratify *after* freezing review decisions. Do not refit or drop any row."""
+    groups = {"all_in_window": [], "outside_window": []}
+    for pair, row in zip(pairs, rows, strict=True):
+        if pair.digest != row["sha256"]:
+            raise ValueError("轨迹核对与留出结果顺序不一致。")
+        key = "outside_window" if pair.frame_check["outside_frames"] else "all_in_window"
+        choice = row["coordination_review"]["review_suggestion"]
+        groups[key].append(row["error"]["original"] - row["error"][choice])
+    return {key: dict(n=len(gains), mean_gain_A=float(np.mean(gains)) if gains else None,
+                      better=sum(g > 1e-8 for g in gains), worse=sum(g < -1e-8 for g in gains))
+            for key, gains in groups.items()}
+
+
 def run(pairs, out):
     out.mkdir(parents=True, exist_ok=False)
     env = [features(p.metal, p.initial, p.cell) for p in pairs]
@@ -220,6 +234,7 @@ def run(pairs, out):
     metals = np.array([p.metal for p in pairs])
     paths = np.array([p.source.split("/")[1] for p in pairs])
     summary = {}
+    sensitivity = {}
 
     def save(name, data):
         with (out / (name + ".json")).open("x", encoding="utf-8") as f:
@@ -232,8 +247,15 @@ def run(pairs, out):
             rows = evaluate(pairs, env, x, basis, motion, bond, metals, paths, split, adaptive)
             save(key, rows)
             summary[key] = summarize(rows, metals)
+            sensitivity[key] = trajectory_sensitivity(pairs, rows)
             print(key, summary[key]["independent"], summary[key]["actions"], flush=True)
     save("summary", summary)
+    save("trajectory_audit", dict(
+        cohort_sha256=COHORT_SHA256, frames=sum(p.frame_check["frames"] for p in pairs),
+        outside_frames=sum(len(p.frame_check["outside_frames"]) for p in pairs),
+        shell_changes=Counter(p.frame_check["shell_change"] for p in pairs),
+        review_sensitivity=sensitivity,
+        trajectories=[dict(id=i, sha256=p.digest, **p.frame_check) for i, p in enumerate(pairs, 1)]))
     # Only after validation, fit a separate compact response for the application.
     coeff, gains = calibrate(x, basis, motion, bond, metals, True)
     meta = dict(version=VERSION, source="Klumpers, Hensen & Filot, 10.5281/zenodo.18944140",

@@ -30,6 +30,39 @@ class Pair:
     cell: np.ndarray
     initial: np.ndarray
     last: np.ndarray
+    frame_check: dict
+
+
+def trajectory_geometry(coords, cell):
+    """Read-only diagnostics, never an exclusion or a predictor input.
+
+    Follow slab atoms and C in the source image convention. If stepwise and
+    direct minimum images disagree, do not classify the endpoint contact set.
+    """
+    from adsorption_support.pose_correction import _shell, image_vectors, norm
+
+    lengths = norm(image_vectors(coords[:, -1] - coords[:, -2], cell))
+    outside = np.flatnonzero((lengths <= .95) | (lengths >= 1.45)) + 1
+    atoms = coords[:, :-1]  # all slab atoms followed by C
+    direct = image_vectors(atoms[-1] - atoms[0], cell)
+    steps = np.diff(atoms, axis=0)
+    accumulated = image_vectors(steps.reshape(-1, 3), cell).reshape(steps.shape).sum(axis=0)
+    consistent = bool(np.allclose(accumulated, direct, atol=1e-6, rtol=0))
+    initial = _shell(atoms[0, :-1], atoms[0, -1], cell)[1]
+    final = None
+    if consistent:
+        aligned = atoms[0] + direct
+        try:
+            final = _shell(aligned[:-1], aligned[-1], cell)[1]
+        except ValueError:
+            pass  # Unsupported endpoint distance is not evidence of a site switch.
+    change = "unresolved"
+    if final is not None:
+        change = "same" if initial == final else "partial" if set(initial) & set(final) else "disjoint"
+    return dict(frames=len(coords), outside_frames=outside.tolist(),
+                first_A=float(lengths[0]), last_A=float(lengths[-1]),
+                min_A=float(lengths.min()), max_A=float(lengths.max()),
+                consistent_images=consistent, initial_partners=initial, final_partners=final, shell_change=change)
 
 
 def _pair(source: str, digest: str, raw: bytes, directory: str) -> Pair | str:
@@ -61,7 +94,8 @@ def _pair(source: str, digest: str, raw: bytes, directory: str) -> Pair | str:
         return "invalid_layout"
     if not 0.95 < first.get_distance(-2, -1, mic=True) < 1.45:
         return "invalid_initial_CO"
-    return Pair(source, digest, metal, first.cell.array.copy(), first.positions.copy(), last.positions.copy())
+    checks = trajectory_geometry(np.asarray([x.positions for x in frames]), first.cell.array)
+    return Pair(source, digest, metal, first.cell.array.copy(), first.positions.copy(), last.positions.copy(), checks)
 
 
 def cohort_digest(pairs: list[Pair]) -> str:
