@@ -7,7 +7,7 @@ import pytest
 from scipy.spatial.transform import Rotation
 
 from adsorption_support import pose_correction as pose
-from tools.fit_pose_response import forecast, held_sets, matched_actions, summarize
+from tools.fit_pose_response import forecast, held_sets, matched_actions, review_breakdown, summarize
 
 
 def surface(symbol="Cu", bridge=False):
@@ -167,7 +167,7 @@ def test_matched_summary_keeps_rejections_in_denominator_and_never_selects_on_er
         review = synthetic([0., 0., .05], 4., support=support)
         choices = matched_actions(review)
         # Force an excellent observed rotation that the frozen policy did not select.
-        caution = dict(within_bounds=False, model_suggestion=choices["decomposed"], review_suggestion="original")
+        caution = dict(within_bounds=False, references=20, model_suggestion=choices["decomposed"], review_suggestion="original")
         row = dict(id=i, coordination_review=caution, error=dict(original=.25, translation=.15, rotation=.01, joint=.35),
                    matched=choices, joint_only="joint", broad="joint",
                    anchor0=0., anchor=0., axis0=0., axis=0., **review)
@@ -183,6 +183,35 @@ def test_matched_summary_keeps_rejections_in_denominator_and_never_selects_on_er
     assert summary["decomposed_vs_matched_joint"]["metal_gain"] == 0
     assert summary["joint_only"]["mean"] == .35
     assert summary["coordination_review"]["changed_ids"] == [0]
+    overall = summary["review_breakdown"]["overall"]
+    assert overall["outside"] == overall["kept"] == 2
+    assert overall["outcomes"] == {"review_abstains": 1, "sparse_neighborhood": 1}
+    assert overall["fixed_on_kept"]["rotation"]["better"] == overall["fixed_on_kept"]["joint"]["worse"] == 2
+    json.dumps(summary, allow_nan=False)
+
+
+def test_review_accounting_separates_geometry_data_and_vote_limits_before_endpoint_scoring():
+    blocked = synthetic([0., 0., 0.], 0.)
+    sparse = synthetic([0., 0., .06], 0., support=4.)
+    voted_down = synthetic([0., 0., .05], 0., votes=(7, 7, 7))
+    moved = synthetic([.2, 0., 0.], 4., bridge=True)
+    rows = []
+    for review in (blocked, sparse, voted_down, moved):
+        coverage = dict(within_bounds=True, references=5 if review is sparse else 18,
+                        review_suggestion=review["suggestion"])
+        rows.append(dict(coordination_review=coverage, error=dict(original=.1, translation=.12), **review))
+    summary = review_breakdown(rows)
+    assert summary["overall"]["outcomes"] == {
+        "no_distinct_geometry": 1, "too_few_references": 1, "gain_or_votes": 1, "move": 1}
+    assert summary["by_c_contacts"]["2"]["kept"] == 0
+    single = summary["by_c_contacts"]["1"]["fixed_on_kept"]
+    assert single["translation"]["comparable"] == single["translation"]["worse"] == 2
+    assert single["joint"]["comparable"] == 0 and single["joint"]["mean_gain_A"] is None
+    for row in rows:
+        row["error"]["translation"] = 0.
+    changed = review_breakdown(rows)["overall"]
+    assert changed["outcomes"] == summary["overall"]["outcomes"]
+    assert changed["fixed_on_kept"]["translation"]["better"] == 2
     json.dumps(summary, allow_nan=False)
 
 

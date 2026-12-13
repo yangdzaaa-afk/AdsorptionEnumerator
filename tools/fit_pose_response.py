@@ -123,6 +123,44 @@ def evaluate(pairs, env, x, basis, motion, bond, metals, paths, split, adaptive)
     return rows
 
 
+def review_breakdown(rows):
+    """Account for the frozen decision first, then score each *fixed* alternative.
+
+    A coordination warning can overlap another veto. Only assign it as the
+    reason to stay if it actually changed an otherwise eligible suggestion.
+    """
+    def outcome(row):
+        coverage = row["coordination_review"]
+        if not any(v["allowed"] for v in row["variants"].values()):
+            return "no_distinct_geometry"
+        if not row["environment"]["supported"]:
+            return "too_few_references" if coverage["references"] < NEIGHBORS else "sparse_neighborhood"
+        if row["suggestion"] == "original":
+            return "gain_or_votes"
+        return "review_abstains" if coverage["review_suggestion"] == "original" else "move"
+
+    decisions = [(r, outcome(r)) for r in rows]
+    margin = .01  # Descriptive RMSD difference in Å, never used to choose an action.
+
+    def group(items):
+        counts = Counter(label for _, label in items)
+        coverage = sum(not r["coordination_review"]["within_bounds"] for r, _ in items)
+        kept = [r for r, label in items if label != "move"]
+        stress = {}
+        for action in ACTIONS:
+            gains = np.asarray([r["error"]["original"] - r["error"][action]
+                                for r in kept if r["variants"][action]["allowed"]])
+            stress[action] = dict(comparable=len(gains), better=int((gains >= margin).sum()),
+                                  worse=int((gains <= -margin).sum()),
+                                  mean_gain_A=float(gains.mean()) if len(gains) else None)
+        return dict(n=len(items), outside=coverage, outcomes=counts, kept=len(kept), fixed_on_kept=stress)
+
+    contacts = sorted({r["environment"]["coordination"] for r, _ in decisions})
+    return dict(margin_A=margin, overall=group(decisions), by_c_contacts={
+        str(n): group([(r, label) for r, label in decisions if r["environment"]["coordination"] == n])
+        for n in contacts})
+
+
 def summarize(rows, metals):
     masks = [metals == m for m in np.unique(metals)]
     rng = np.random.default_rng(20261213)
@@ -160,7 +198,8 @@ def summarize(rows, metals):
                    changed_ids=[r["id"] for r, c in zip(rows, coverage, strict=True)
                                 if c["review_suggestion"] != c["model_suggestion"]],
                    vs_frozen=stats(reviewed, split), vs_original=stats(reviewed))
-    return dict(matched=matched, coordination_review=caution, decomposed_vs_matched_joint=stats(split, joint_matched),
+    return dict(matched=matched, coordination_review=caution, review_breakdown=review_breakdown(rows),
+                decomposed_vs_matched_joint=stats(split, joint_matched),
                 original=stats(baseline), raw_joint=stats(np.array([r["error"]["joint"] for r in rows])),
                 joint_only=stats(joint_only), broad=stats(broad), independent=stats(split),
                 vs_joint_only=stats(split, joint_only), vs_broad=stats(split, broad),
