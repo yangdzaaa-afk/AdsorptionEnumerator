@@ -150,6 +150,9 @@ def load_run(output) -> tuple[dict, list[dict], dict]:
         if not reader.fieldnames or "file" not in reader.fieldnames:
             raise ValueError(f"manifest.csv 缺少 file 列：{csv_path}")
         rows = [dict(row) for row in reader]
+    if "pose_comparison" in metadata:
+        from .pose_versions import validate_pose_comparison
+        validate_pose_comparison(metadata, rows)
     # Reuse validated original paths while adding records from refinements.
     scanned = _scan_candidate_files(root, (row.get("file") for row in rows))
     resolved = {}
@@ -174,6 +177,9 @@ def load_run(output) -> tuple[dict, list[dict], dict]:
         if path is None:
             missing.append(row["file"])
         else:
+            if row.get("pose_variant") and "pose_comparison" in metadata:
+                if hashlib.sha256(path.read_bytes()).hexdigest() != _expected_digest(row):
+                    raise ValueError(f"位姿对照 POSCAR 散列已改变：{path.name}。请重新核对来源。")
             files.append(str(path))
     reports = {"csv": str(csv_path), "metadata": str(metadata_path), "xlsx": None,
                "rejections_csv": str(root / "rejections.csv") if (root / "rejections.csv").is_file() else None}
@@ -315,7 +321,9 @@ def selection_source(row, result, refinement):
         source = row
     source = source or {}
     goal = source.get("research_goal") or result.get("generation_goal") or generation_goal({})
-    return {"structure_id": row.get("structure_id") or structure_id(row["file"]),
+    pose = ({"pose_variant": row["pose_variant"], "pose_source_sha256": row.get("pose_source_sha256")}
+            if row.get("pose_variant") else {})
+    return {**pose, "structure_id": row.get("structure_id") or structure_id(row["file"]),
             "structure_state": state, "candidate_id": str(row.get("candidate_id", "")),
             "selection_refinement_id": rid or None, "research_goal": goal,
             "vasp_task": source.get("vasp_task") or task_for_goal(goal),
@@ -373,6 +381,10 @@ def export_preview(output, selected_rows):
     from .contact_quality import fields as contact_quality
     root, rows, seen = _root(output), [], {}
     metadata = _metadata(root)
+    if "pose_comparison" in metadata:
+        from .pose_versions import validate_pose_comparison
+        selected_rows = list(selected_rows)
+        validate_pose_comparison(metadata, selected_rows)
     identity = metadata.get("identity") or {}
     electronic_state = {
         "molecular_charge": identity.get("molecular_charge", metadata.get("molecular_charge")),
@@ -397,7 +409,9 @@ def export_preview(output, selected_rows):
         expected = _expected_digest(row)
         if expected and digest != expected:
             raise ValueError(f"候选源结构散列已改变：{path.name}；请重新核对构型。")
-        rows.append({**contact_quality(row), "candidate_id": row.get("candidate_id"), "source_file": path.relative_to(root).as_posix(),
+        pose = ({k: row.get(k) for k in ("pose_variant", "pose_suggested", "pose_shift", "pose_angle", "pose_source_sha256")}
+                if row.get("pose_variant") else {})
+        rows.append({**contact_quality(row), **pose, "candidate_id": row.get("candidate_id"), "source_file": path.relative_to(root).as_posix(),
                      "source_sha256": digest, "previous_digest_verified": bool(expected), "bytes": len(data),
                      "structure_state": row.get("structure_state", "original"),
                      "structure_id": row.get("structure_id") or structure_id(path.relative_to(root).as_posix()),
@@ -489,6 +503,14 @@ def export_selected(output, selected_rows, destination, *, layout="flat") -> dic
                                "cell_representation": representation,
                                "manifest_row": record})
             files.append(str(target))
+        if metadata.get("pose_comparison"):
+            from .pose_versions import pose_file_versions
+            metadata["pose_file_versions"] = pose_file_versions(records)
+            parent = next((r["structure_id"] for r in records if r.get("pose_variant") == "original"), None)
+            if parent:
+                for record in records:
+                    if record.get("pose_variant") and record["pose_variant"] != "original":
+                        record["parent_structure_id"] = parent
         manifest_path = exported / "manifest.csv"
         headers = list(dict.fromkeys(key for row in records for key in row))
         with manifest_path.open("x", encoding="utf-8-sig", newline="") as handle:

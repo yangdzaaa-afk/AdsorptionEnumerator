@@ -456,6 +456,45 @@ def _compact(value) -> str:
     return str(value)
 
 
+def _pose_label(variant):
+    if not variant:
+        return ""
+    from .pose_versions import POSE_LABELS
+    return POSE_LABELS.get(str(variant), "未知版本")
+
+
+def _pose_measure(value):
+    """Retain small resolvable CO turns while suppressing floating-point residue."""
+    try:
+        number = float(value)
+    except (ValueError, TypeError):
+        return "—"
+    if not math.isfinite(number):
+        return "—"
+    return "0" if abs(number) < 1e-10 else f"{number:.4g}"
+
+
+def _pose_detail(pose):
+    """Show geometric limits and rejected alternatives alongside selectable rows."""
+    env = pose.get("environment") or {}
+    lines = [
+        f"原构型 #{pose.get('source', {}).get('candidate_id', '—')} · 纯 {env.get('metal', '')} · 中性 CO · C 端朝向表面",
+        "中点平移 ≤ 0.25 Å · 轴转角 ≤ 15°",
+        "保持 C 近邻及周期镜像 · 仅几何比较",
+        f"C 近邻 {env.get('coordination', '—')} 个 · 最近 {_pose_measure(env.get('nearest'))} Å",
+        f"金属近邻平均配位数 {_pose_measure(env.get('surface_cn'))}",
+        f"原始 C→O 与表面外法向的夹角 {_pose_measure(env.get('tilt'))}°",
+    ]
+    if env.get("support_count") is not None:
+        lines.append(f"同配位近邻样本 {env['support_count']}/12 · 满 12 例才考虑修正建议")
+    for action, trial in pose.get("variants", {}).items():
+        state = "通过几何检查" if trial.get("allowed") else "未保留"
+        votes = f" · 改善 {trial['votes']} 例" if trial.get("votes") is not None else ""
+        lines.append(f"{_pose_label(action)} · {state} · {trial.get('reason', '')} · "
+                     f"{_pose_measure(trial.get('shift'))} Å / {_pose_measure(trial.get('angle'))}°{votes}")
+    return "\n".join(lines) + "\n"
+
+
 def _flags(row) -> list:
     flags = _structured(row.get("flags", ""))
     if isinstance(flags, list):
@@ -1349,6 +1388,9 @@ class AdsorptionApp:
         result_label = ttk.Entry(result_header, textvariable=self.result_text, state="readonly")
         result_label.grid(row=0, column=0, sticky="ew", padx=(0, 12))
         self.curate_button = ttk.Button(result_header, text="相似性代表副本…", command=self.start_curation)
+        self.pose_button = ttk.Button(result_header, text="CO 位姿对照…", command=self.compare_pose, state="disabled")
+        self.pose_button.grid(row=0, column=1, sticky="e")
+        self.pose_button.grid_remove()
         self.reopen_button = ttk.Button(result_header, text="打开已有结果…", command=self.open_existing)
         self.reopen_button.grid(row=0, column=2, sticky="e", padx=(8, 0))
         self.recovery_bar = ttk.Frame(result_header)
@@ -1535,7 +1577,7 @@ class AdsorptionApp:
             ("tilt", "提案倾角 / °", 110), ("axis", "实测 1→2 轴角 / °", 145), ("roll", "自转角 / °", 90),
             ("height", "高度 / Å", 85), ("distance", "最近表面距离 / Å", 135),
             ("candidate", "编号", 65), ("surface", "表面元素", 85),
-            ("checked", "选", 35),
+            ("checked", "选", 35), ("pose_variant", "位姿版本", 100),
         )
         self.tree = ttk.Treeview(table_frame, columns=tuple(name for name, _title, _width in columns), show="headings", height=8, selectmode="browse")
         for name, title, width in columns:
@@ -3158,6 +3200,50 @@ class AdsorptionApp:
             self._cancel_browser_save()
             self._run_selection_task("open", lambda: load_run(directory))
 
+    def compare_pose(self):
+        if not self.result or not self._can_accept_drop():
+            return
+        previous = self.result
+        pose = self._run_metadata.get("pose_comparison")
+        selection = None
+        if pose:
+            source = pose.get("source", {})
+
+            def work():
+                result, rows, metadata = load_run(source["root"])
+                path = safe_candidate_path(result["output"], source["file"])
+                if (not any(row["file"] == source["file"] and row["structure_id"] == source["structure_id"]
+                            and str(row["candidate_id"]) == str(source["candidate_id"]) for row in rows)
+                        or hashlib.sha256(Path(result["metadata"]).read_bytes()).hexdigest() != source["metadata_sha256"]
+                        or hashlib.sha256(path.read_bytes()).hexdigest() != source["sha256"]):
+                    raise ValueError("原结果中的候选或任务信息已改变。请用「打开已有结果」重新核对。")
+                return result, rows, metadata
+
+            kind = "pose_source"
+        else:
+            if self._current_index is None:
+                self.status.set("请先选中纯金属表面上的单 CO 初态。")
+                return
+            root = self.result["output"]
+            # Use the displayed round's research goal, even if a newer round exists.
+            filename = self._result_rows[self._current_index]["file"]
+            row = dict(self._visible_result_records[filename])
+            selection = (filename, self.refinement_filter.get())
+            folder = filedialog.askdirectory(
+                parent=self.root, mustexist=True,
+                title=f"为 #{row.get('candidate_id', '')} 新建对照目录 · 纯金属上中性 CO 的 C 端吸附（实验）")
+            if not folder or previous is not self.result or not self._can_accept_drop():
+                return
+            destination = Path(folder) / f"CO_pose_{uuid.uuid4().hex[:12]}"
+
+            def work():
+                from .pose_versions import create_pose_comparison
+                return create_pose_comparison(root, row, destination)
+
+            kind = "pose"
+        self._pose_request = (previous, selection)
+        self._run_selection_task(kind, work)
+
     def _run_selection_task(self, kind, callback):
         self._selection_busy = True
         self._selection_operation = kind
@@ -3170,6 +3256,7 @@ class AdsorptionApp:
             self._workflow_page_changed()
         output = self.result["output"] if kind == "backend" else None
         self.status.set({"open": "正在读取已有结果…", "restore": "正在恢复上次浏览的结果…",
+                         "pose": "正在检查 CO 局部环境与位姿…", "pose_source": "正在核对原结果…",
                          "export": "正在导出勾选的 POSCAR…", "excel": "正在重试 Excel 导出；核心结果可继续浏览。",
                          "supplement": "正在从当前筛选补选几何初态…",
                          "backend": "正在后处理。已有几何候选可继续浏览与勾选。"}[kind])
@@ -3188,6 +3275,23 @@ class AdsorptionApp:
     def _selection_task_done(self, kind, value, error):
         self._selection_busy = False
         self._set_running(self.running)
+        switching_pose = kind in {"pose", "pose_source"}
+        if switching_pose:
+            previous, selection = self._pose_request
+            self._pose_request = None
+            current = None if self._current_index is None else (
+                self._result_rows[self._current_index]["file"], self.refinement_filter.get())
+            if not error and (previous is not self.result or selection and selection != current):
+                message = f"当前浏览对象已变化，保留当前视图。可单独打开 {value[0]['output']}"
+                self.status.set(message)
+                self._append_log(message)
+                if self._closing:
+                    self._maybe_finish_close()
+                return
+            if not error:
+                self._cancel_browser_save()
+                if not self._save_browser_state():
+                    error = f"未能保存当前勾选和备注，已保留当前视图。可单独打开 {value[0]['output']}"
         if error:
             self.status.set(f"结果操作失败：{error}")
             self._append_log(f"{kind}: {error}")
@@ -3195,17 +3299,25 @@ class AdsorptionApp:
                 self._show_recovery_actions({}, f"已有几何候选可浏览和导出。{error}")
             elif not self._closing and kind != "restore":
                 messagebox.showerror("结果操作失败", error, parent=self.root)
-        elif kind in {"open", "restore"}:
+        elif kind in {"open", "restore", "pose", "pose_source"}:
             result, rows, metadata = value
-            self._task_kind = "reopen" if kind == "open" else "restore"
+            pose = metadata.get("pose_comparison")
+            self._task_kind = "pose" if kind == "pose" else "reopen" if kind == "open" else "restore"
             self._run_metadata = metadata
-            if metadata.get("identity") and kind == "open":
+            if metadata.get("identity") and kind == "open" and not pose:
                 self._update_identity(metadata["identity"])
-            self._finished(result, rows, False)
-            if kind == "open":
+            self._finished(result, rows, False, browser_saved=switching_pose)
+            if kind != "restore":
                 self.notebook.select(self.results_tab)
             missing = result.get("missing_files", [])
             self.status.set(f"已打开结果：{len(rows):,} 个构型，{len(missing):,} 个文件缺失。" if missing else f"已打开结果：{len(rows):,} 个构型。")
+            if pose and not missing:
+                if metadata.get("exported_selection"):
+                    self.status.set(f"已打开导出的位姿子集，共 {len(rows)} 份。原对照的判据见左下方。")
+                elif self._reference_window is not None:
+                    self.status.set("拖动任一视图同步比较，空格勾选要导出的版本。")
+                elif len(rows) == 1:
+                    self.status.set(f"当前对照仅含「{_pose_label(rows[0].get('pose_variant'))}」。各项原因见左下方。")
             if metadata.get("report_error"):
                 self._append_log(f"Excel 导出未完成：{metadata['report_error']}；可点击重试 Excel 导出。")
         elif kind == "export":
@@ -3321,7 +3433,7 @@ class AdsorptionApp:
             distance = f"{float(image['distance']):.4f} Å" if image else "未记录"
             if "periodic_image_close_contact" in (row["flags"] or []):
                 distance += " · 短接触"
-            listing.insert("", "end", values=(row["candidate_id"], status_label(row["structure_state"]), use,
+            listing.insert("", "end", values=(row["candidate_id"], _pose_label(row.get("pose_variant")) or status_label(row["structure_state"]), use,
                                              distance, row["selection_refinement_id"] or "生成任务",
                                              row["user_note"], row["source_file"]))
         horizontal = ttk.Scrollbar(frame, orient="horizontal", command=listing.xview)
@@ -3415,6 +3527,13 @@ class AdsorptionApp:
         self.selection_text.set(selection_counts(count, checked_visible))
         self.check_visible_button.configure(text=f"勾选当前筛选的 {len(visible):,} 个")
         available = bool(self.result) and not self.running and not self._selection_busy and not self._closing
+        pose = self._run_metadata.get("pose_comparison")
+        if pose or self._run_metadata.get("formula") == "CO":
+            self.pose_button.configure(text="返回原结果" if pose else "CO 位姿对照…",
+                                       state="normal" if available else "disabled")
+            self.pose_button.grid()
+        else:
+            self.pose_button.grid_remove()
         self.reselect_button.configure(state="normal" if available else "disabled")
         self.retry_backend_button.configure(state="normal" if available else "disabled")
         self.recovery_button.configure(state="disabled" if self.running or self._selection_busy else "normal")
@@ -3455,8 +3574,10 @@ class AdsorptionApp:
                                preview_state=self.embedded_preview.get_state(),
                                reference_file=self._result_rows[self._reference_index]["file"] if self._reference_index is not None else None,
                                scroll_fraction=self.tree.yview()[0], **table_state)
+            return True
         except (OSError, ValueError) as error:
             self._append_log(f"浏览状态未保存：{error}")
+            return False
 
     def _table_state(self):
         """Return the result-table choices in a JSON-safe form.
@@ -3751,10 +3872,10 @@ class AdsorptionApp:
         else:
             self.progress_text.set(f"{prefix}{stats.get('stage_detail') or f'已处理 {int(done):,} 个起点'}")
 
-    def _finished(self, result, rows, cancelled):
-        if self.result and self.result.get("output") != result.get("output"):
-            self._save_browser_state()
+    def _finished(self, result, rows, cancelled, *, browser_saved=False):
+        if not browser_saved and self.result and self.result.get("output") != result.get("output"):
             self._cancel_browser_save()
+            self._save_browser_state()
         self._close_reference_window(preserve_camera=False)
         self.hide_result_analysis()
         self.progress_bar.stop()
@@ -3767,7 +3888,11 @@ class AdsorptionApp:
                 self._run_metadata = json.loads(Path(result["metadata"]).read_text(encoding="utf-8"))
             except (OSError, ValueError):
                 self._run_metadata = {}
-        if self._task_kind in {"reopen", "restore", "curation"}:
+        pose = self._run_metadata.get("pose_comparison")
+        if pose:
+            # Comparison runs describe a parent and its alternatives, not new input settings.
+            self._run_settings_snapshot = None
+        elif self._task_kind in {"reopen", "restore", "curation"}:
             restored = self._load_run_settings(result, self._run_metadata)
             if restored is None:
                 self._run_settings_snapshot = None
@@ -3791,7 +3916,13 @@ class AdsorptionApp:
             except (OSError, ValueError, TypeError) as error:
                 self._append_log(f"任务设置未保存：{error}；核心结果仍可浏览。")
         self._update_result_settings_notice(self._settings_snapshot())
-        state = load_browser_state(result["output"])
+        # A new comparison must not inherit choices from an identical read-only run.
+        state = {} if self._task_kind == "pose" else load_browser_state(result["output"])
+        if pose and not state.get("saved_utc"):
+            original = next((row["file"] for row in rows if row.get("pose_variant") == "original"), None)
+            alternative = next((row["file"] for row in rows if row.get("pose_variant") and row["file"] != original), None)
+            if original and alternative:
+                state.update(reference_file=original, current_file=alternative, comparison_open=True)
         if state.get("state_storage"):
             self._append_log(f"浏览状态保存在个人目录：{state['state_storage']}")
         self._checked_files = set(state.get("checked_files", []))
@@ -3878,6 +4009,10 @@ class AdsorptionApp:
             self.progress_text.set(f"已完成 · 保留 {count:,} 个构型")
         if active and not cancelled and active.get("recommended_count"):
             self.progress_text.set(f"推荐 {active['recommended_count']} 个 · 候选库 {stats.get('accepted', count):,} 个")
+        if pose and self._run_metadata.get("exported_selection"):
+            self.progress_text.set(f"CO 位姿实验 · 已导出 {count} 份 · 能量与力待标注")
+        elif pose:
+            self.progress_text.set(f"CO 位姿实验 · 邻例提示「{_pose_label(pose.get('suggestion'))}」 · 请手动勾选 · 能量与力待标注")
         if not cancelled:
             self.progress_bar.configure(maximum=100, value=100)
         self.result_text.set(f"输出目录：{result.get('output', '')}")
@@ -3888,6 +4023,10 @@ class AdsorptionApp:
         self._show_page(int(state.get("page", 0)), preferred_index=current)
         if (not self._closing and state.get("comparison_open") and self._reference_index is not None
                 and self._current_index is not None):
+            if pose and self._preview_after_id is not None:
+                # Bind both views to this surface, not the previous run's pending camera.
+                self.root.after_cancel(self._preview_after_id)
+                self._load_selected_preview()
             self.show_reference()
         if state.get("scroll_fraction") is not None:
             self.tree.yview_moveto(float(state["scroll_fraction"]))
@@ -3998,9 +4137,13 @@ class AdsorptionApp:
             displayed = tuple(order)
         elif self._custom_columns:
             displayed = tuple(name for name in self._custom_columns if name in columns)
+        elif self._run_metadata.get("pose_comparison"):
+            displayed = ("checked", "candidate", "pose_variant", "distance", "mode", "axis")
         else:
             compact = ("mode", "surface", "distance", "flags")
             displayed = ("checked", "candidate", *(name for name in order if name in compact))
+        if not self._run_metadata.get("pose_comparison"):
+            displayed = tuple(name for name in displayed if name != "pose_variant")
         self.tree.configure(displaycolumns=displayed)
 
     def _valid_column_order(self, order):
@@ -4044,6 +4187,8 @@ class AdsorptionApp:
             return frame
         frame = self._result_analysis("选择与排列结果列")
         order = self._valid_column_order(self._column_order) or list(self.tree.cget("columns"))
+        if not self._run_metadata.get("pose_comparison"):
+            order.remove("pose_variant")
         displayed = tuple(self.tree.cget("displaycolumns"))
         if displayed == ("#all",):
             displayed = tuple(order)
@@ -4233,6 +4378,12 @@ class AdsorptionApp:
         if source and source.get("selection_refinement_id") != selected:
             checked += (f" · 来自 {source.get('selection_refinement_id') or '生成任务'}"
                         f"\n{status_label(source.get('vasp_task'))}。如需改用本轮，请取消后重新勾选。")
+        if row.get("pose_variant"):
+            self.result_selection_status.set(
+                f"正在查看  #{row.get('candidate_id')} · {_pose_label(row['pose_variant'])}\n"
+                f"导出勾选  {checked}\n最近接触  {_nearest_summary(row)}\n"
+                + "\n".join([*geometry_evidence_lines(row), _contact_summary(row)]))
+            return
         self.result_selection_status.set(f"正在查看  #{row.get('display_id', row.get('candidate_id', ''))}\n"
             f"导出勾选  {checked}\n"
             f"自动推荐  {'已推荐' if recommended else '未推荐'}\n相似组  {group}\n"
@@ -4291,6 +4442,7 @@ class AdsorptionApp:
                 number(row, "height", 2), number(row, "min_surface_distance", 3),
                 row.get("display_id", row.get("candidate_id", index + 1)), _surface_elements(row),
                 "☑" if str(row.get("file")) in self._checked_files else "☐",
+                _pose_label(row.get("pose_variant")),
             ))
         self.page_text.set(f"第 {self._page + 1 if pages else 0} / {pages} 页 · 显示 {len(visible):,} / {len(self._result_rows):,} 个")
         self.previous_button.configure(state="normal" if self._page > 0 else "disabled")
@@ -4676,7 +4828,10 @@ class AdsorptionApp:
             self._comparison_controls_changed()
             self._layout_result_comparison()
         reference = self._result_rows[self._reference_index]
-        self.reference_label.configure(text=f"参考 #{reference.get('display_id', reference.get('candidate_id', ''))}")
+        reference_title = f"参考 #{reference.get('display_id', reference.get('candidate_id', ''))}"
+        if reference.get("pose_variant"):
+            reference_title += f" · {_pose_label(reference['pose_variant'])}"
+        self.reference_label.configure(text=reference_title)
         preview = self._reference_previews[0]
         state = self.embedded_preview.get_state()
         try:
@@ -4879,8 +5034,10 @@ class AdsorptionApp:
             row = self._result_rows[index]
             self._show_result_inspector(row)
             row = getattr(self, "_visible_result_records", {}).get(row["file"], row)
+            pose = self._run_metadata.get("pose_comparison")
+            description = _pose_detail(pose) if pose else ""
             self.result_detail.set(
-                f"构型 {row.get('candidate_id', int(selected[0]) + 1)}：{row.get('file', '')}；全部锚点（分子内编号）：{row.get('anchor_indices', '')}\n"
+                f"{description}构型 {row.get('candidate_id', int(selected[0]) + 1)}：{row.get('file', '')}；全部锚点（分子内编号）：{row.get('anchor_indices', '')}\n"
                 f"构型组：{row.get('similarity_group_label') or '尚未分组'}；本轮描述符池内成员 {row.get('group_member_count', '未记录')}\n"
                 f"保留依据：{row.get('selection_explanation') or '未记录'}\n"
                 f"预期接触：{_compact(row.get('expected_contacts', '')) or '未记录'}\n"
@@ -4911,7 +5068,11 @@ class AdsorptionApp:
                 self.atom_combo.set("选择原子以定位" if atom_values else "未记录可定位原子")
                 self.atom_text.set("点击结构原子查看 POSCAR 编号和分子内编号。")
                 self._update_comparison()
-                self.preview_title.set(f"#{row.get('display_id', index + 1)} · {row.get('structure_state', 'original')} · {row.get('surface_side', '')}")
+                if row.get("pose_variant"):
+                    self.preview_title.set(f"#{row.get('candidate_id')} · {_pose_label(row['pose_variant'])} · "
+                                           f"{_pose_measure(row.get('pose_shift'))} Å · {_pose_measure(row.get('pose_angle'))}°")
+                else:
+                    self.preview_title.set(f"#{row.get('display_id', index + 1)} · {row.get('structure_state', 'original')} · {row.get('surface_side', '')}")
                 if not self._closing:
                     if self._preview_after_id is not None:
                         self.root.after_cancel(self._preview_after_id)

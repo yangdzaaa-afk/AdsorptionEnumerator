@@ -106,6 +106,7 @@ def generation_goal(metadata):
     """A task can request training geometries even with no refinement at all."""
     config = metadata.get("effective_config") or {}
     return ((metadata.get("exported_selection") or {}).get("research_goal")
+            or ((metadata.get("pose_comparison") or {}).get("source") or {}).get("research_goal")
             or (config.get("backend") or {}).get("research_goal") or BackendOptions.research_goal)
 
 
@@ -128,6 +129,8 @@ def _mapped_contact(edge, metadata):
 
 
 def _annotate(row, state="original", refinement=None):
+    if row.get("pose_variant"):
+        row["pose_suggested"] = str(row.get("pose_suggested")).lower() == "true"
     for key, default in (("recommendations", []), ("events", []), ("model_agreement", None), ("single_point_scores", {}),
                          ("geometry_summary", {}), ("endpoint_review", {}), ("qualification", {}),
                          ("identity_guard", {}), ("secondary_force_evidence", []), ("endpoint_classification", {}), ("model_rank_evidence", [])):
@@ -215,6 +218,10 @@ def augment_catalog(root, rows, metadata):
                 cid = str(item.get("candidate_id", ""))
                 base = originals.get(cid) or originals.get(str(item.get("parent_candidate_id"))) or {}
                 row = deepcopy(base)
+                if row.get("pose_variant"):
+                    # A later model endpoint is not the rigid initial pose.
+                    for key in ("pose_variant", "pose_suggested", "pose_angle", "pose_shift", "pose_source_sha256"):
+                        row["initial_" + key] = row.pop(key, None)
                 file = relative_file(root, manifest.parent, item["file"])
                 row.update(file=file, candidate_id=item.get("candidate_id"),
                            surface_side=item.get("surface_side") or base.get("surface_side"),

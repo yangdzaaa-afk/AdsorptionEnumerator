@@ -23,6 +23,92 @@ def ui_settings(tmp_path):
     return base_gui.settings.__wrapped__(tmp_path)
 
 
+def test_co_pose_review_preserves_parent_and_exports_only_manual_choice(ui_root, ui_settings, tmp_path, monkeypatch):
+    from adsorption_support.tests.test_input_integrity import program, run
+
+    source = run(program.__wrapped__(), tmp_path, "name:CO", options={"anchors": "1", "tilts": [15.]})
+    # The selected earlier round is for training even though the latest is for search.
+    for name, goal in (("refinement_a", "training_data"), ("refinement_b", "structure_search")):
+        folder = Path(source["output"]) / name
+        folder.mkdir()
+        (folder / "backend.json").write_text(json.dumps({"status": "completed", "research_goal": goal}), encoding="utf-8")
+    app = gui.create_app(ui_root, lambda **kwargs: {}, ui_settings)
+    result, rows, app._run_metadata = load_run(source["output"])
+    app._task_kind = "restore"
+    app._finished(result, rows, False)
+    app.refinement_filter.set("refinement_a")
+    app._filter_changed()
+    app.toggle_checked()
+    app.note_text.set("原结果备注")
+    original = app._checked_files.copy()
+    app._custom_columns = ["candidate"]
+    app._table_columns_changed()
+    app.values["adsorbate"].set("name:NH3")
+    inputs = app._settings_snapshot()
+    monkeypatch.setattr(gui.filedialog, "askdirectory", lambda **kwargs: str(tmp_path))
+    app.pose_button.invoke()
+    wait_for(ui_root, lambda: not app._selection_busy)
+    comparison = app.result["output"]
+    assert comparison != source["output"] and app.pose_button.cget("text") == "返回原结果"
+    assert app._settings_snapshot() == inputs and not app._checked_files
+    assert "邻例提示" in app.progress_text.get() and "保持 C 近邻" in app.result_detail.get()
+    assert app._run_metadata["pose_comparison"]["source"]["selection_refinement_id"] == "refinement_a"
+    assert "改善" in app.result_detail.get()
+    assert gui._pose_measure(0.0001) == "0.0001" and gui._pose_measure(1e-15) == "0"
+    assert tuple(app.tree.cget("displaycolumns"))[:3] == ("checked", "candidate", "pose_variant")
+    assert app.tree.set("0", "pose_variant") == "原始构型" and "原始构型" in app.reference_label.cget("text")
+    assert app._reference_index == 0 and app._current_index == 1
+    left, right = app._reference_previews
+    wait_for(ui_root, lambda: right.loads and right.loads[-1][-1].get("pose_variant"))
+    assert left.loads[-1][-1]["pose_variant"] == "original"
+    turn = next(i for i, row in enumerate(app._result_rows) if row["pose_variant"] == "rotation")
+    app._show_page(0, preferred_index=turn)
+    wait_for(ui_root, lambda: right.loads[-1][-1]["pose_variant"] == "rotation")
+    current = app._result_rows[app._current_index]
+    assert right.loads[-1][-1]["pose_variant"] == current["pose_variant"] == "rotation"
+    title = app.tree.set(str(turn), "pose_variant")
+    assert title in app.preview_title.get() and "°" in app.preview_title.get()
+    app.toggle_checked()
+    app.note_text.set("选择这个修正版")
+    app.sort_results("pose_variant")
+    app.pose_button.invoke()
+    wait_for(ui_root, lambda: not app._selection_busy)
+    assert app.result["output"] == source["output"] and app._settings_snapshot() == inputs
+    assert app._checked_files == original and app.note_text.get() == "原结果备注"
+    assert tuple(app.tree.cget("displaycolumns")) == ("candidate",)
+    monkeypatch.setattr(gui.filedialog, "askdirectory", lambda **kwargs: comparison)
+    app.open_existing()
+    wait_for(ui_root, lambda: not app._selection_busy)
+    assert app._settings_snapshot() == inputs and app._reference_window is not None
+    assert app._checked_files == {current["file"]} and app.note_text.get() == "选择这个修正版"
+    app.preview_export()
+    listing = next(w for w in app.analysis_frame.winfo_children() if isinstance(w, gui.ttk.Treeview))
+    assert listing.set(listing.get_children()[0], "state") == title
+    target = tmp_path / "out"
+    target.mkdir()
+    monkeypatch.setattr(gui.filedialog, "askdirectory", lambda **kwargs: str(target))
+    app.export_checked()
+    wait_for(ui_root, lambda: not app._selection_busy)
+    selection = next(target.glob("*/selection.json"))
+    item, = json.loads(selection.read_text(encoding="utf-8"))["candidates"]
+    assert item["pose_variant"] == current["pose_variant"] and item["user_note"] == "选择这个修正版"
+    assert item["research_goal"] == "training_data" and item["vasp_task"] == "single_point_energy_forces"
+    monkeypatch.setattr(gui.filedialog, "askdirectory", lambda **kwargs: str(selection.parent))
+    app.open_existing()
+    wait_for(ui_root, lambda: not app._selection_busy)
+    assert app._reference_index is None and app._reference_window is None
+    assert "仅转动" in app.preview_title.get() and "导出" in app.progress_text.get()
+    assert not app._checked_files and app.note_text.get() == "选择这个修正版"
+    errors = []
+    monkeypatch.setattr(gui.messagebox, "showerror", lambda title, text, **kwargs: errors.append(text))
+    path = Path(source["metadata"])
+    path.write_text(path.read_text(encoding="utf-8") + "\n", encoding="utf-8")
+    app.pose_button.invoke()
+    wait_for(ui_root, lambda: not app._selection_busy)
+    assert errors and "任务信息已改变" in errors[-1]
+    assert app.result["output"] == str(selection.parent.resolve())
+
+
 def test_generation_uses_only_the_current_molecular_identity(ui_root, ui_settings, tmp_path):
     from adsorption_support.drawing_chemistry import drawing_from_source
 

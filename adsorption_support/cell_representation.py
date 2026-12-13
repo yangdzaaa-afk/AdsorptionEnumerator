@@ -76,7 +76,7 @@ def _transform_edge(edge, metadata, wraps, cart_shift, sign):
 def _transform_record(record, metadata, wraps, cart_shift, lattice, sign):
     """Apply one coherent frame change to contacts and geometric diagnostics."""
     fields = ("expected_contacts", "surface_atoms", "reference_site_atoms")
-    for field in (*fields, "additional_close_contacts"):
+    for field in (*fields, "additional_close_contacts", "contact_assessments"):
         if not _missing(record.get(field)):
             record[field] = [_transform_edge(edge, metadata, wraps, cart_shift, sign)
                              for edge in deepcopy(_value(record[field]))]

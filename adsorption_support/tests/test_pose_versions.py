@@ -1,0 +1,203 @@
+import csv
+import hashlib
+import json
+from pathlib import Path
+
+import numpy as np
+from pymatgen.io.vasp.inputs import Poscar
+import pytest
+
+from adsorption_support import pose_versions
+from adsorption_support.cell_representation import source_frame
+from adsorption_support.result_catalog import decoded
+from adsorption_support.result_selection import (
+    checked_rows, export_selected, load_run, selection_source,
+)
+from adsorption_support.tests.test_single_point import geometric_run
+
+
+def _prediction(slab, co):
+    assert slab.composition.reduced_formula == "Cu"
+    assert np.isclose(co[1, 2] - co[0, 2], np.linalg.norm(co[1] - co[0]))
+    pivot = co.mean(axis=0)
+    theta = np.deg2rad(5)
+    rotation = np.array([[np.cos(theta), 0, np.sin(theta)], [0, 1, 0],
+                         [-np.sin(theta), 0, np.cos(theta)]])
+    turn = (co - pivot) @ rotation.T + pivot - co
+    shift = np.tile([0., 0., 0.08], (2, 1))
+    return {
+        "version": "mechanics-probe", "environment": {"metal": "Cu"}, "suggestion": "translation",
+        "variants": {k: dict(delta=delta.tolist(), shift=distance, angle=angle, allowed=allowed,
+                             reason="通过" if allowed else "禁止联合", gain=0.01, votes=8)
+                     for k, delta, distance, angle, allowed in [
+                         ("translation", shift, 0.08, 0., True),
+                         ("rotation", turn, 0., 5., True),
+                         ("joint", shift + turn, 0.08, 5., False)]},
+    }
+
+
+@pytest.fixture
+def source(tmp_path, monkeypatch):
+    monkeypatch.setattr(pose_versions, "predict_pose", _prediction)
+    run = geometric_run(tmp_path)
+    _, rows, _ = load_run(run["output"])
+    return Path(run["output"]), rows[0]
+
+
+def test_pose_versions_roundtrip(source, tmp_path):
+    root, row = source
+    before = {f.name: f.read_bytes() for f in root.iterdir() if f.is_file()}
+    out = tmp_path / "对照"
+    pose_versions.create_pose_comparison(root, row, out)
+    assert before == {f.name: f.read_bytes() for f in root.iterdir() if f.is_file()}
+    run, rows, meta = load_run(out)
+    assert run["stats"]["attempted"] == 4 and run["stats"]["accepted"] == 3
+    assert [r["pose_variant"] for r in rows] == ["original", "translation", "rotation"]
+    assert [r["pose_suggested"] for r in rows] == [False, True, False]
+    assert not any(r["recommended"] for r in rows)
+    assert len({r["source_file_sha256"] for r in rows}) == len(rows)
+    assert rows[2]["parent_structure_id"] == rows[0]["structure_id"]
+    assert (out / rows[0]["file"]).read_bytes() == before[row["file"]]
+    assert not meta["pose_comparison"]["variants"]["joint"]["allowed"]
+    assert meta["pose_comparison"]["source"]["sha256"] == row["source_file_sha256"]
+    assert float(rows[2]["axis_tilt_degrees"]) == pytest.approx(5.)
+    assert float(rows[1]["min_surface_distance"]) == pytest.approx(float(row["min_surface_distance"]) + .08)
+    original = Poscar.from_file(root / row["file"]).structure
+    rotated = Poscar.from_file(out / rows[2]["file"]).structure
+    np.testing.assert_allclose(rotated.cart_coords[:-2], original.cart_coords[:-2], atol=1e-12)
+    np.testing.assert_allclose(rotated.cart_coords[-2:].mean(0), original.cart_coords[-2:].mean(0), atol=1e-12)
+    assert not np.allclose(rotated.cart_coords[-2:], original.cart_coords[-2:])
+    name = rows[2]["file"]
+    snapshot = selection_source(rows[2], run, None)
+    with pytest.raises(ValueError, match="重新勾选"):
+        checked_rows([{**rows[2], "pose_variant": "translation"}], run, [name], {name: snapshot}, {})
+    with pytest.raises(ValueError, match="位姿版本"):
+        export_selected(out, [{**rows[2], "pose_variant": "translation"}], tmp_path)
+    chosen = checked_rows(rows[::-1], run, [name], {name: snapshot}, {name: "仅选转动"})
+    delivery = export_selected(out, chosen, tmp_path, layout="directories")
+    target = Path(delivery["files"][0])
+    selection = json.loads((target.parent.parent / "selection.json").read_text(encoding="utf-8"))
+    assert selection["count"] == 1
+    assert selection["candidates"][0]["pose_variant"] == "rotation"
+    assert selection["candidates"][0]["sha256"] == hashlib.sha256(target.read_bytes()).hexdigest()
+    _, reopened, info = load_run(target.parent.parent)
+    assert len(reopened) == 1 and reopened[0]["user_note"] == "仅选转动"
+    assert info["identity"] == meta["identity"]
+    assert info["pose_comparison"] == meta["pose_comparison"]
+    restored, rec = source_frame(Poscar.from_file(target).structure, reopened[0], info)
+    assert restored.species == original.species
+    assert np.array_equal(restored.site_properties["selective_dynamics"], original.site_properties["selective_dynamics"])
+    np.testing.assert_allclose(restored.cart_coords, rotated.cart_coords, atol=1e-12)
+    assert rec["nearest_pair"]["image"] == decoded(rows[2]["nearest_pair"])["image"]
+    assert rec["contact_assessments"] == decoded(rows[2]["contact_assessments"])
+
+
+def test_pose_suggestion_respects_original_contact_interval(source, tmp_path):
+    root, row = source
+    manifest = root / "manifest.csv"
+    with manifest.open(encoding="utf-8-sig", newline="") as stream:
+        records = list(csv.DictReader(stream))
+    edges = decoded(records[0]["expected_contacts"])
+    edges[0]["interval"] = [2.05, 2.10]  # Original at 2.08 Å, translated to 2.16 Å.
+    records[0]["expected_contacts"] = json.dumps(edges)
+    with manifest.open("w", encoding="utf-8-sig", newline="") as stream:
+        writer = csv.DictWriter(stream, fieldnames=list(records[0]))
+        writer.writeheader()
+        writer.writerows(records)
+    _, rows, meta = pose_versions.create_pose_comparison(root, row, tmp_path / "narrow")
+    report = meta["pose_comparison"]
+    assert report["suggestion"] == "original" and rows[0]["pose_suggested"]
+    assert rows[0]["contact_status"] == "contact_preserved"
+    assert rows[1]["contact_status"] != "contact_preserved" and not rows[1]["pose_suggested"]
+    assert rows[1]["pose_variant"] == "translation" and report["variants"]["translation"]["allowed"]
+    assert "目标接触" in report["variants"]["translation"]["reason"]
+
+
+def test_pose_versions_fail_closed(source, tmp_path):
+    root, row = source
+    out = tmp_path / "new"
+    for change in [{"structure_state": "pre_relaxed"}, {"candidate_id": "99"}, {"source_file_sha256": ""}]:
+        with pytest.raises(ValueError):
+            pose_versions.create_pose_comparison(root, {**row, **change}, out)
+    path = root / "metadata.json"
+    original = json.loads(path.read_text(encoding="utf-8"))
+    for change in [{"adsorbate_poscar_indices": [13, 13]}, {"adsorbate_poscar_indices": [14, 13]},
+                   {"substrate_poscar_indices": list(range(12, 0, -1))},
+                   {"identity": {**original["identity"], "molecular_charge": 1}},
+                   {"sampling": {**original["sampling"], "geometry_mode": "particle"}}]:
+        path.write_text(json.dumps({**original, **change}), encoding="utf-8")
+        with pytest.raises(ValueError):
+            pose_versions.create_pose_comparison(root, row, out)
+    path.write_text(json.dumps(original), encoding="utf-8")
+    (root / row["file"]).write_bytes(b"swapped")
+    with pytest.raises(ValueError, match="散列"):
+        pose_versions.create_pose_comparison(root, row, out)
+    assert not out.exists()
+
+
+def test_pose_versions_stationary(source, tmp_path, monkeypatch):
+    root, row = source
+    out = tmp_path / "new"
+
+    def stay(slab, co):
+        report = _prediction(slab, co)
+        for action in report["variants"].values():
+            action.update(allowed=False, reason="不适用")
+        return {**report, "suggestion": "original"}
+
+    monkeypatch.setattr(pose_versions, "predict_pose", stay)
+    _, rows, meta = pose_versions.create_pose_comparison(root, row, out)
+    assert len(rows) == 1 and rows[0]["pose_suggested"]
+    assert meta["pose_comparison"]["variants"]["rotation"]["reason"] == "不适用"
+    with pytest.raises(FileExistsError):
+        pose_versions.create_pose_comparison(root, row, out)
+    assert (out / rows[0]["file"]).is_file()
+    meta["pose_comparison"]["variants"] = {}
+    (out / "metadata.json").write_text(json.dumps(meta), encoding="utf-8")
+    with pytest.raises(ValueError, match="决策"):
+        load_run(out)
+
+
+def test_reopen_rejects_a_different_geometry_under_the_same_label(source, tmp_path):
+    root, row = source
+    out = tmp_path / "review"
+    _, variants, _ = pose_versions.create_pose_comparison(root, row, out)
+    (out / variants[2]["file"]).write_bytes((out / variants[1]["file"]).read_bytes())
+    with pytest.raises(ValueError, match="散列已改变"):
+        load_run(out)
+
+
+def test_actual_pose_pair_survives_directory_export(tmp_path):
+    root = geometric_run(tmp_path)["output"]
+    _, source_rows, source_meta = load_run(root)
+    tilted = next(r for r in source_rows if r["anchor_element"] == "C" and float(r["axis_tilt_degrees"]) > 20.)
+    out = tmp_path / "real"
+    result, versions, meta = pose_versions.create_pose_comparison(root, tilted, out)
+    assert not result["missing_files"]
+    assert [v["pose_variant"] for v in versions] == list(pose_versions.POSE_LABELS)
+    assert meta["pose_comparison"]["response_sha256"]
+    assert meta["repeat"] == source_meta["repeat"]
+    coord_indices = np.array(meta["adsorbate_poscar_indices"]) - 1
+    source_xyz = Poscar.from_file(Path(root) / tilted["file"]).structure.cart_coords
+    for row in versions[1:]:
+        trial = Poscar.from_file(out / row["file"]).structure.cart_coords
+        offset = np.zeros_like(source_xyz)
+        offset[coord_indices] = meta["pose_comparison"]["variants"][row["pose_variant"]]["delta"]
+        np.testing.assert_allclose(trial - source_xyz, offset, atol=1e-11, rtol=0)
+    chosen = [versions[-1], versions[0]]
+    delivery = export_selected(out, chosen, tmp_path, layout="directories")
+    _, reopened, _ = load_run(delivery["output"])
+    assert [v["pose_variant"] for v in reopened] == ["joint", "original"]
+    assert reopened[0]["parent_structure_id"] == reopened[1]["structure_id"]
+    repeated = export_selected(delivery["output"], reopened, tmp_path)
+    _, reread, info = load_run(repeated["output"])
+    assert [v["pose_variant"] for v in reread] == ["joint", "original"]
+    for p, row in zip(repeated["files"], reread, strict=True):
+        assert info["pose_file_versions"][row["file"]]["sha256"] == hashlib.sha256(Path(p).read_bytes()).hexdigest()
+        restored, _ = source_frame(Poscar.from_file(p).structure, row, info)
+        original = next(v for v in versions if v["pose_variant"] == row["pose_variant"])
+        expected = Poscar.from_file(out / original["file"]).structure
+        np.testing.assert_allclose(restored.cart_coords, expected.cart_coords, atol=1e-11)
+    with pytest.raises(ValueError, match="C 端"):
+        oxygen = next(r for r in source_rows if r["anchor_element"] == "O")
+        pose_versions.create_pose_comparison(root, oxygen, tmp_path / "unsupported")
