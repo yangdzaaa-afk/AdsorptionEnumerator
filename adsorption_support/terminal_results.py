@@ -24,6 +24,14 @@ def decoded(value, default=None):
     return value if value is not None else default
 
 
+def _structure_label(row):
+    state = row.get("structure_state", "original")
+    if state == "original" and row.get("pose_variant"):
+        from .pose_versions import POSE_LABELS
+        return f"{POSE_LABELS.get(row['pose_variant'], '未知版本')} · {label(state)}"
+    return label(state)
+
+
 def distance_text(value):
     try:
         return f"{float(value):.3f}"
@@ -139,7 +147,7 @@ class ResultBrowser:
         for row in page:
             self.write(f"{'>' if row['file'] == self.current else ' '}  "
                        f"{'[x]' if row['file'] in self.checked else '[ ]'} {row.get('display_id', row['candidate_id'])} "
-                       f"({label(row.get('structure_state', 'original'))}) | "
+                       f"({_structure_label(row)}) | "
                        f"{row.get('similarity_group_label') or label(row.get('binding_mode'))} | {row.get('group_member_count', '—')} | "
                        f"{distance_text(row.get('relative_model_energy_eV'))} | {label(row.get('selection_tier'), '—')} | {flags_text(row.get('flags'))}")
         if not rows:
@@ -148,7 +156,7 @@ class ResultBrowser:
     def detail(self, row):
         self.current = row["file"]
         self.write(f"\n#{row['candidate_id']}  {Path(self.output) / row['file']}")
-        self.write(f"结构身份：{row.get('structure_id', '未记录')}；状态 {label(row.get('structure_state', 'original'))}；"
+        self.write(f"结构身份：{row.get('structure_id', '未记录')}；状态 {_structure_label(row)}；"
                    f"后处理轮次 {row.get('refinement_id') or '无'}；推荐原因 {label(row.get('selection_reason'))}")
         for line in endpoint_evidence_lines(row):
             self.write(line)
@@ -402,7 +410,7 @@ class ResultBrowser:
             if result["conflict"]:
                 self.write(result["conflict"])
             for row in result["candidates"][:20]:
-                self.write(f"#{row['candidate_id']} {row['source_file']} {label(row['structure_state'])} "
+                self.write(f"#{row['candidate_id']} {row['source_file']} {_structure_label(row)} "
                            f"{row['selection_refinement_id'] or '生成任务'} · {row['vasp_task']} · {row['user_note']}")
         elif cmd != "help":
             raise ValueError("未知命令，输入 help 查看操作。")

@@ -296,15 +296,43 @@ def test_actual_pose_pair_survives_directory_export(tmp_path):
         pose_versions.create_pose_comparison(root, oxygen, tmp_path / "unsupported")
 
 
-def test_windows_terminal_exports_chosen_co_poses_and_notes(tmp_path, monkeypatch):
-    from adsorption_support import terminal_results
-
+@pytest.fixture
+def real_co_comparison(tmp_path):
     root = geometric_run(tmp_path)["output"]
     _, rows, _ = load_run(root)
     tilted = next(r for r in rows if r["anchor_element"] == "C" and float(r["axis_tilt_degrees"]) > 20.)
     review = tmp_path / "CO 对照"
     _, versions, meta = pose_versions.create_pose_comparison(root, tilted, review)
     assert [r["pose_variant"] for r in versions] == list(pose_versions.POSE_LABELS)
+    return review, meta
+
+
+def test_terminal_distinguishes_all_co_versions_before_manual_selection_and_in_preview(real_co_comparison):
+    from adsorption_support.terminal_results import ResultBrowser
+
+    review, _ = real_co_comparison
+    lines = []
+    browser = ResultBrowser(review, write=lines.append)
+    browser.command("list")
+    labels = ["原始构型", "仅平移", "仅转动", "平移和转动"]
+    for index, title in enumerate(labels, 1):
+        assert any(f"[ ] {index} ({title} · 几何初态)" in line for line in lines)
+    lines.clear()
+    browser.command("show 3")
+    assert any("状态 仅转动 · 几何初态" in line for line in lines)
+    assert not browser.checked and not browser.export_rows()
+    browser.command("pick 1 2 3 4")
+    lines.clear()
+    browser.command("preview")
+    for index, title in enumerate(labels, 1):
+        assert any(line.startswith(f"#{index} ") and f"{title} · 几何初态" in line for line in lines)
+    assert {r["pose_variant"] for r in browser.export_rows()} == set(pose_versions.POSE_LABELS)
+
+
+def test_windows_terminal_exports_chosen_co_poses_and_notes(real_co_comparison, tmp_path, monkeypatch):
+    from adsorption_support import terminal_results
+
+    review, meta = real_co_comparison
     monkeypatch.chdir(tmp_path)
     monkeypatch.setattr(terminal_results, "_WINDOWS", True)
     browser = terminal_results.ResultBrowser(review, write=lambda _: None)
