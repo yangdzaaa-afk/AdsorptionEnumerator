@@ -68,6 +68,54 @@ def test_checks_survive_round_switch_reopen_and_mixed_goal_conflict(tmp_path, fi
     assert {row["research_goal"] for row in items} == {second}
 
 
+@pytest.mark.parametrize("command,destination,layout", [
+    (r"export C:\Users\科研\selected", r"C:\Users\科研\selected", "directories"),
+    (r'export "C:\two words\结果\" flat', "C:\\two words\\结果\\", "flat"),
+    (r'export-recommended "\\server\group share\结果"', r"\\server\group share\结果", "directories"),
+    (r"3 '\\server\share\selected'", r"\\server\share\selected", "directories"),
+    ("export C:/work/selected flat", "C:/work/selected", "flat"),
+])
+def test_windows_export_preserves_destination(tmp_path, monkeypatch, command, destination, layout):
+    from adsorption_support import terminal_results
+
+    root, _ = make_run(tmp_path)
+    add_scoring_round(root, "refinement_a", "training_data")
+    browser = ResultBrowser(root, write=lambda _: None)
+    browser.command("pick 6")
+    monkeypatch.setattr(terminal_results, "_WINDOWS", True)
+    calls = []
+
+    def capture(output, rows, path, *, layout):
+        calls.append((path, layout))
+        return {"output": path, "count": len(rows)}
+
+    # Do not write to a drive root or network share, even on Windows CI.
+    monkeypatch.setattr(terminal_results, "export_selected", capture)
+    browser.command(command)
+    assert calls == [(destination, layout)]
+
+
+@pytest.mark.parametrize("windows,arg,expected", [
+    (True, r"relative\selected", r"relative\selected"),
+    (True, r'"导出 目录\selected"', r"导出 目录\selected"),
+    (False, r"relative\ directory/selected", "relative directory/selected"),
+])
+def test_export_paths_and_notes_round_trip(tmp_path, monkeypatch, windows, arg, expected):
+    from adsorption_support import terminal_results
+
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(terminal_results, "_WINDOWS", windows)
+    root, _ = make_run(tmp_path)
+    browser = ResultBrowser(root, write=lambda _: None)
+    browser.command("pick 6")
+    browser.command(r"note 6 escaped\ space")
+    browser.command(f"export {arg} directories")
+    selection, = (tmp_path / expected).glob("*/selection.json")
+    assert selection.with_name("manifest.csv").is_file()
+    item, = json.loads(selection.read_text(encoding="utf-8"))["candidates"]
+    assert item["user_note"] == "escaped space"
+
+
 def test_centered_endpoint_reopen_uses_current_digest_and_still_rejects_tampering(tmp_path, monkeypatch):
     root, rows = make_run(tmp_path)
     (root / "metadata.json").write_text(json.dumps({"adsorbate_poscar_indices": [1]}), encoding="utf-8")

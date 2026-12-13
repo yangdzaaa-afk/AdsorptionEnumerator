@@ -296,6 +296,40 @@ def test_actual_pose_pair_survives_directory_export(tmp_path):
         pose_versions.create_pose_comparison(root, oxygen, tmp_path / "unsupported")
 
 
+def test_windows_terminal_exports_chosen_co_poses_and_notes(tmp_path, monkeypatch):
+    from adsorption_support import terminal_results
+
+    root = geometric_run(tmp_path)["output"]
+    _, rows, _ = load_run(root)
+    tilted = next(r for r in rows if r["anchor_element"] == "C" and float(r["axis_tilt_degrees"]) > 20.)
+    review = tmp_path / "CO 对照"
+    _, versions, meta = pose_versions.create_pose_comparison(root, tilted, review)
+    assert [r["pose_variant"] for r in versions] == list(pose_versions.POSE_LABELS)
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(terminal_results, "_WINDOWS", True)
+    browser = terminal_results.ResultBrowser(review, write=lambda _: None)
+    browser.command("pick 1 4")
+    browser.command('note 4 "联合修正 人工复查"')
+    # Exercise real file writes within tmp_path; never touch drives or shares.
+    for command, directory, layout in (
+        (r"export 科研\对照", r"科研\对照", "directories"),
+        (r'export "项目 A\CO 结果\" flat', "项目 A\\CO 结果\\", "flat"),
+    ):
+        browser.command(command)
+        selection, = (tmp_path / directory).glob("*/selection.json")
+        saved = json.loads(selection.read_text(encoding="utf-8"))
+        assert saved["layout"] == layout
+        reopened = terminal_results.ResultBrowser(selection.parent, write=lambda _: None)
+        original, joint = reopened.rows
+        assert [original["pose_variant"], joint["pose_variant"]] == ["original", "joint"]
+        assert joint["parent_structure_id"] == original["structure_id"]
+        assert reopened.notes[joint["file"]] == joint["user_note"] == "联合修正 人工复查"
+        assert reopened.metadata["pose_comparison"] == meta["pose_comparison"]
+        for item, row in zip(saved["candidates"], reopened.rows, strict=True):
+            digest = hashlib.sha256((selection.parent / row["file"]).read_bytes()).hexdigest()
+            assert item["sha256"] == row["source_file_sha256"] == digest
+
+
 def test_co_angle_view_and_query_agree_for_both_axis_orders_without_changing_source():
     from adsorption_support.result_catalog import matches_hypothesis
     from adsorption_support.result_labels import geometry_evidence_lines, visible_axis_tilt
