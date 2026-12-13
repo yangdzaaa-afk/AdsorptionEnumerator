@@ -13,6 +13,7 @@ from .result_catalog import VIEWS, in_category, screening_summary, view_rows
 from .result_labels import flags_text, label, record_text, endpoint_evidence_lines, geometry_evidence_lines
 
 _WINDOWS = os.name == "nt"
+_MANUAL_EXPORT = '用 pick 编号 勾选，输入 export "目标目录" 导出勾选。'
 
 
 def decoded(value, default=None):
@@ -110,6 +111,23 @@ class ResultBrowser:
     def _selection_counts(self, rows):
         return selection_counts(len(self.checked), sum(row["file"] in self.checked for row in rows))
 
+    def _pose_hint(self):
+        """The saved geometry suggestion is neither a checkbox nor a backend shortlist."""
+        report = self.metadata.get("pose_comparison")
+        if not report:
+            return ""
+        from .pose_versions import POSE_LABELS
+        choice = report["suggestion"]
+        subset = self.metadata.get("exported_selection")
+        prefix = "原对照" if subset else "CO 位姿"
+        message = f"{prefix}几何提示：{POSE_LABELS[choice]}。"
+        if subset:
+            present = {row.get("pose_variant") for row in self.rows}
+            missing = [title for key, title in POSE_LABELS.items() if key in ("original", choice) and key not in present]
+            if missing:
+                message += f"本子集未含{'、'.join(missing)}。"
+        return message + "几何提示不代表后处理推荐，不会自动勾选。"
+
     def set_checked(self, row, checked):
         """The Qt picker and the terminal share exactly the same check semantics."""
         file = row["file"]
@@ -141,6 +159,11 @@ class ResultBrowser:
         view_label = VIEWS.get(self.view, self.view)
         self.write(f"\n当前查看：{view_label}，共 {len(rows)} 个，第 {self.page + 1} 页；"
                    f"{self._selection_counts(rows)}")
+        if hint := self._pose_hint():
+            self.write(hint)
+            if self.view == "recommended" and not rows and not self.filters:
+                self.write("本轮没有后处理推荐。输入 view all 查看所有版本。")
+                return
         if self.view == "recommended":
             self.write("这是推荐的小集合；全部几何候选保留在候选库中，不需要逐个浏览。")
         self.write("当前 勾选  编号 | 构型组/姿态 | 同组成员 | 相对单点能(eV) | 用途 | 标记")
@@ -156,8 +179,11 @@ class ResultBrowser:
     def detail(self, row):
         self.current = row["file"]
         self.write(f"\n#{row['candidate_id']}  {Path(self.output) / row['file']}")
+        reason = f"推荐原因 {label(row.get('selection_reason'))}"
+        if row.get("pose_variant") and not row.get("selection_reason"):
+            reason = self._pose_hint()
         self.write(f"结构身份：{row.get('structure_id', '未记录')}；状态 {_structure_label(row)}；"
-                   f"后处理轮次 {row.get('refinement_id') or '无'}；推荐原因 {label(row.get('selection_reason'))}")
+                   f"后处理轮次 {row.get('refinement_id') or '无'}；{reason}")
         for line in endpoint_evidence_lines(row):
             self.write(line)
         if row.get("ranking_evidence"):
@@ -253,6 +279,8 @@ class ResultBrowser:
             self.write(f"已返回 · {self._selection_counts(self.visible())}")
             return True
         if cmd == "summary":
+            if hint := self._pose_hint():
+                self.write(hint)
             for line in screening_summary(self.result, self.rows):
                 self.write(line)
             for item in self.result.get("refinement_runs", []):
@@ -266,6 +294,9 @@ class ResultBrowser:
                 raise ValueError('export-recommended ["导出根目录"]')
             rows = [{**row, "user_note": self.notes.get(row["file"], "")} for row in
                     view_rows(self.rows, "recommended", self.refinement, self.result.get("active_refinement"))]
+            if not rows and self.metadata.get("pose_comparison"):
+                action = '输入 export "目标目录" 导出勾选。' if self.checked else _MANUAL_EXPORT
+                raise ValueError("本轮没有后处理推荐，3 不导出手动勾选。" + action)
             result = export_selected(self.output, rows, args[0] if args else Path(self.output) / "exports", layout="directories")
             self.write(f"已导出本轮推荐的 {result['count']} 个结构：{result['output']}；复制整个小目录到本机 GUI 即可浏览。")
             return True
@@ -405,6 +436,8 @@ class ResultBrowser:
         elif cmd == "preview":
             result = export_preview(self.output, self.export_rows())
             self.write(self._selection_counts(self.visible()))
+            if not result["count"] and self.metadata.get("pose_comparison"):
+                self.write("尚未勾选。" + _MANUAL_EXPORT)
             self.write(f"导出预览：{result['count']} 个结构，非平衡扰动 {result['non_equilibrium_count']} 个，"
                        f"源文件 {result['source_bytes']/1024:.1f} KiB，未登记散列 {result['unregistered_digest_count']} 个。")
             if result["conflict"]:
@@ -415,8 +448,12 @@ class ResultBrowser:
         elif cmd != "help":
             raise ValueError("未知命令，输入 help 查看操作。")
         if cmd == "help":
-            self.write("1 / v 三维挑选；2 / l 列表；3 导出推荐；4 / summary 详情；0 / q 返回；log 完整日志。")
-            self.write('常用：n/p 翻推荐页；show 编号 看详情；export-recommended 一次导出本轮推荐；summary 查看 ML 与选样状态。')
+            if self.metadata.get("pose_comparison"):
+                self.write("1 / v 三维挑选；2 / l 列表；3 / export-recommended 仅导出后处理推荐；4 / summary 详情；0 / q 返回；log 完整日志。")
+                self.write(_MANUAL_EXPORT)
+            else:
+                self.write("1 / v 三维挑选；2 / l 列表；3 导出推荐；4 / summary 详情；0 / q 返回；log 完整日志。")
+                self.write('常用：n/p 翻推荐页；show 编号 看详情；export-recommended 一次导出本轮推荐；summary 查看 ML 与选样状态。')
             self.write('v 打开三维勾选窗口（与 VESTA 一样使用当前图形会话）；关闭后回到终端。')
             self.write('n/p 翻页；show 编号 查看；pick 编号... 切换勾选；note 编号 备注；\n'
                        'filter mode=pair side=top element=Ni,Ag flag=yes；category=non_equilibrium 筛非平衡；clear 清筛选；\n'
@@ -435,13 +472,19 @@ class ResultBrowser:
         return True
 
     def run(self):
-        recommended = view_rows(self.rows, "recommended", active=self.result.get("active_refinement"))
-        self.write(f"\n结果：推荐 {len(recommended)} 个；候选库 {self.result['stats'].get('accepted', len(self.rows))} 个；"
+        hint = self._pose_hint()
+        recommended = view_rows(self.rows, "recommended", self.refinement if hint else None,
+                                self.result.get("active_refinement"))
+        kind = "后处理推荐" if hint else "推荐"
+        self.write(f"\n结果：{kind} {len(recommended)} 个；候选库 {self.result['stats'].get('accepted', len(self.rows))} 个；"
                    f"{self._selection_counts(self.visible())}")
+        if hint:
+            self.write(hint)
+            self.write(_MANUAL_EXPORT)
         summary = screening_summary(self.result, self.rows)
         if len(summary) > 1:
             self.write(summary[1])
-        elif not recommended:
+        elif not recommended and not hint:
             self.write("尚无推荐选样记录，可在详情中核对流程。")
         if self.result["missing_files"]:
             self.write(f"缺失文件 {len(self.result['missing_files'])} 个；原有记录和勾选仍保留。")
@@ -449,7 +492,8 @@ class ResultBrowser:
             self.write(self.state["state_error"])
         for warning in self.result.get("catalog_warnings", []):
             self.write("后处理记录提示：" + warning)
-        self.write("1 三维挑选　2 查看列表　3 导出推荐　4 详情　0 返回（help 更多操作）")
+        shortcut = "3 仅导出后处理推荐" if hint else "3 导出推荐"
+        self.write(f"1 三维挑选　2 查看列表　{shortcut}　4 详情　0 返回（help 更多操作）")
         try:
             while True:
                 try:

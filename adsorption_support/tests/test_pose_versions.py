@@ -329,6 +329,60 @@ def test_terminal_distinguishes_all_co_versions_before_manual_selection_and_in_p
     assert {r["pose_variant"] for r in browser.export_rows()} == set(pose_versions.POSE_LABELS)
 
 
+@pytest.mark.parametrize("ids", [(1, 2, 3, 4), (3, 1), (3,)])
+def test_terminal_separates_saved_geometry_from_checked_and_recommended(real_co_comparison, tmp_path, ids):
+    from adsorption_support.terminal_results import ResultBrowser
+
+    review, meta = real_co_comparison
+    _, rows, _ = load_run(review)
+    assert meta["pose_comparison"]["suggestion"] == "original"
+    if len(ids) < 4:
+        selected = [rows[i - 1] for i in ids]
+        review = Path(export_selected(review, selected, tmp_path, layout="directories")["output"])
+    lines = []
+    commands = iter(["help", "view recommended", "view all", "preview", "3", "show 3", "pick 3", "preview", "3", "0"])
+    browser = ResultBrowser(review, read=lambda _: next(commands), write=lines.append)
+    assert not browser.checked
+    browser.run()
+    text = "\n".join(lines)
+    prefix = "原对照" if len(ids) < 4 else "CO 位姿"
+    assert prefix + "几何提示：原始构型" in text
+    assert ("本子集未含原始构型" in text) == (1 not in ids)
+    assert "后处理推荐 0 个" in text and "不会自动勾选" in text
+    assert "输入 view all 查看所有版本" in text
+    assert "尚未勾选。用 pick 编号" in text and "导出预览：1 个结构" in text
+    assert "请至少勾选" not in text and "推荐原因 未记录" not in text
+    errors = [line for line in lines if line.startswith("操作未完成")]
+    assert len(errors) == 2 and all('没有后处理推荐' in line and 'export "目标目录"' in line for line in errors)
+    assert not (review / "exports").exists()
+    reopened = ResultBrowser(review, write=lines.append)
+    choice, = reopened.export_rows()
+    assert choice["file"] == reopened.current and choice["pose_variant"] == "rotation"
+    assert reopened.metadata["pose_comparison"] == meta["pose_comparison"]
+
+
+def test_terminal_shortcut_still_exports_only_the_backend_shortlist(source, tmp_path):
+    from adsorption_support.terminal_results import ResultBrowser
+
+    root, row = source
+    review = tmp_path / "review"
+    _, _, meta = pose_versions.create_pose_comparison(root, row, review)
+    assert meta["pose_comparison"]["suggestion"] == "translation"
+    folder = review / "refinement_probe"
+    folder.mkdir()
+    record = {"status": "completed", "model_mode": "single_point",
+              "recommended": [{"candidate_id": 3, "state": "original", "file": "selected/3/POSCAR"}]}
+    (folder / "backend.json").write_text(json.dumps(record), encoding="utf-8")
+    browser = ResultBrowser(review, write=lambda _: None)
+    browser.command("pick 1")
+    browser.command("3")
+    manifest, = (review / "exports").glob("*/selection.json")
+    item, = json.loads(manifest.read_text(encoding="utf-8"))["candidates"]
+    assert item["pose_variant"] == "rotation"
+    checked, = browser.export_rows()
+    assert checked["pose_variant"] == "original"
+
+
 def test_windows_terminal_exports_chosen_co_poses_and_notes(real_co_comparison, tmp_path, monkeypatch):
     from adsorption_support import terminal_results
 
