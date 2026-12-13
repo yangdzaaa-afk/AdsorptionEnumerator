@@ -229,6 +229,33 @@ def test_export_and_reopen_reject_mislabelled_measurements_even_with_matching_fi
         load_run(out)
 
 
+def test_unchanged_poscar_cannot_acquire_a_different_axis_on_export_or_reopen(source, tmp_path):
+    root, row = source
+    out = tmp_path / "review"
+    _, versions, _ = pose_versions.create_pose_comparison(root, row, out)
+    turn = next(r for r in versions if r["pose_variant"] == "rotation")
+    before = set(tmp_path.iterdir())
+    for change in ({"axis_elements": ["O", "C"]}, {"axis_atoms": [2, 1]}, {"axis_tilt_degrees": 175.},
+                   {"axis_tilt_degrees": "nan"}, {"approach_direction": [1., 0., 0.]},
+                   {"approach_direction": [0., 0., 0.]}):
+        with pytest.raises(ValueError, match="位姿(轴序|轴角|采样方向)"):
+            export_selected(out, [{**turn, **change}], tmp_path)
+    assert set(tmp_path.iterdir()) == before
+    selection = export_selected(out, [turn], tmp_path, layout="directories")
+    folder = Path(selection["output"])
+    load_run(folder)
+    manifest = folder / "manifest.csv"
+    with manifest.open(encoding="utf-8-sig", newline="") as stream:
+        item, = csv.DictReader(stream)
+    item["axis_tilt_degrees"] = "175"
+    with manifest.open("w", encoding="utf-8-sig", newline="") as stream:
+        writer = csv.DictWriter(stream, fieldnames=list(item))
+        writer.writeheader()
+        writer.writerow(item)
+    with pytest.raises(ValueError, match="位姿轴角"):
+        load_run(folder)
+
+
 def test_actual_pose_pair_survives_directory_export(tmp_path):
     from adsorption_support.result_labels import pose_difference_lines
     root = geometric_run(tmp_path)["output"]

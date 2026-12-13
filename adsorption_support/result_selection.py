@@ -151,7 +151,7 @@ def load_run(output) -> tuple[dict, list[dict], dict]:
             raise ValueError(f"manifest.csv 缺少 file 列：{csv_path}")
         rows = [dict(row) for row in reader]
     if "pose_comparison" in metadata:
-        from .pose_versions import validate_pose_comparison
+        from .pose_versions import validate_pose_axis, validate_pose_comparison
         validate_pose_comparison(metadata, rows)
     # Reuse validated original paths while adding records from refinements.
     scanned = _scan_candidate_files(root, (row.get("file") for row in rows))
@@ -178,8 +178,10 @@ def load_run(output) -> tuple[dict, list[dict], dict]:
             missing.append(row["file"])
         else:
             if row.get("pose_variant") and "pose_comparison" in metadata:
-                if hashlib.sha256(path.read_bytes()).hexdigest() != _expected_digest(row):
+                content = path.read_bytes()
+                if hashlib.sha256(content).hexdigest() != _expected_digest(row):
                     raise ValueError(f"位姿对照 POSCAR 散列已改变：{path.name}。请重新核对来源。")
+                validate_pose_axis(content, metadata, row)
             files.append(str(path))
     reports = {"csv": str(csv_path), "metadata": str(metadata_path), "xlsx": None,
                "rejections_csv": str(root / "rejections.csv") if (root / "rejections.csv").is_file() else None}
@@ -382,7 +384,7 @@ def export_preview(output, selected_rows):
     root, rows, seen = _root(output), [], {}
     metadata = _metadata(root)
     if "pose_comparison" in metadata:
-        from .pose_versions import validate_pose_comparison
+        from .pose_versions import validate_pose_axis, validate_pose_comparison
         selected_rows = list(selected_rows)
         validate_pose_comparison(metadata, selected_rows)
     identity = metadata.get("identity") or {}
@@ -409,6 +411,8 @@ def export_preview(output, selected_rows):
         expected = _expected_digest(row)
         if expected and digest != expected:
             raise ValueError(f"候选源结构散列已改变：{path.name}；请重新核对构型。")
+        if row.get("pose_variant") and "pose_comparison" in metadata:
+            validate_pose_axis(data, metadata, row)
         pose = ({k: row.get(k) for k in ("pose_variant", "pose_suggested", "pose_shift", "pose_angle", "pose_source_sha256")}
                 if row.get("pose_variant") else {})
         rows.append({**contact_quality(row), **pose, "candidate_id": row.get("candidate_id"), "source_file": path.relative_to(root).as_posix(),

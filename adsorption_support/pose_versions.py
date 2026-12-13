@@ -103,10 +103,46 @@ def _read_original(root, row):
     return origin, content, metadata, source
 
 
+def _mapped_structure(content, metadata):
+    from pymatgen.io.vasp.inputs import Poscar
+
+    structure = Poscar.from_str(content.decode("utf-8")).structure
+    surface = metadata.get("substrate_poscar_indices") or []
+    adsorbate = metadata.get("adsorbate_poscar_indices") or []
+    indices = surface + adsorbate
+    if (len(adsorbate) != 2 or not surface or any(type(i) is not int for i in indices)
+            or sorted(indices) != list(range(1, len(structure) + 1))):
+        raise ValueError("需要一个 CO 及完整、无重复的基底和吸附物编号映射。")
+    return structure, surface, adsorbate, indices
+
+
+def validate_pose_axis(content, metadata, row):
+    """Use the digest-verified bytes. Centering translates both atoms together."""
+    import numpy as np
+
+    structure, _, adsorbate, _ = _mapped_structure(content, metadata)
+    sites = [structure[i - 1] for i in adsorbate]
+    symbols = [site.specie.symbol for site in sites]
+    if (sorted(symbols) != ["C", "O"] or decoded(row.get("axis_elements")) != symbols
+            or decoded(row.get("axis_atoms")) != [1, 2]):
+        raise ValueError("位姿轴序与 POSCAR 原子映射不一致。")
+    try:
+        direction = np.asarray(decoded(row.get("approach_direction")), dtype=float)
+        saved = float(row["axis_tilt_degrees"])
+    except (KeyError, TypeError, ValueError, OverflowError) as exc:
+        raise ValueError("位姿采样方向或轴角记录无效。") from exc
+    if direction.shape != (3,) or not np.isfinite(direction).all() or np.linalg.norm(direction) < 1e-12:
+        raise ValueError("位姿采样方向无效。")
+    axis = sites[1].coords - sites[0].coords
+    angle = np.degrees(np.arctan2(np.linalg.norm(np.cross(axis, direction)), axis @ direction))
+    # The stored arccos is ill-conditioned for an exactly parallel axis.
+    if not 0 <= saved <= 180 or not math.isclose(saved, angle, rel_tol=0, abs_tol=5e-6):
+        raise ValueError("位姿轴角与 POSCAR 和采样方向不一致。")
+
+
 def _checked_inputs(content, metadata, origin):
     import numpy as np
     from pymatgen.core import Structure
-    from pymatgen.io.vasp.inputs import Poscar
 
     identity = metadata.get("identity") or {}
     if (identity.get("molecular_charge") != 0 or metadata.get("molecular_charge") not in (0, None)
@@ -118,13 +154,7 @@ def _checked_inputs(content, metadata, origin):
         raise ValueError("位姿对照只支持已确认中性且未指定高自旋的 CO。")
     if (metadata.get("sampling") or {}).get("geometry_mode") != "slab":
         raise ValueError("CO 位姿对照仅用于周期平板表面。")
-    structure = Poscar.from_str(content.decode("utf-8")).structure
-    surface = metadata.get("substrate_poscar_indices") or []
-    adsorbate = metadata.get("adsorbate_poscar_indices") or []
-    indices = surface + adsorbate
-    if (len(adsorbate) != 2 or not surface or any(type(i) is not int for i in indices)
-            or sorted(indices) != list(range(1, len(structure) + 1))):
-        raise ValueError("需要一个 CO 及完整、无重复的基底和吸附物编号映射。")
+    structure, surface, adsorbate, indices = _mapped_structure(content, metadata)
     symbols = [structure[i - 1].specie.symbol for i in adsorbate]
     bonds = metadata.get("adsorbate_bonds") or []
     if (sorted(symbols) != ["C", "O"] or decoded(origin.get("axis_elements")) != symbols or len(bonds) != 1
