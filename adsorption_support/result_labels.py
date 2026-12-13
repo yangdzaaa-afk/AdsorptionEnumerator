@@ -1,6 +1,7 @@
 """Chinese presentation labels; machine-readable result records stay intact."""
 
 import json
+import math
 import re
 
 
@@ -134,6 +135,68 @@ def flags_text(value):
     if isinstance(value, dict):
         value = [key for key, enabled in value.items() if enabled]
     return "、".join(label(item) for item in (value or [])) or "无"
+
+
+def _pose_measurements(row):
+    """Match measured C contacts by POSCAR partner and *source* lattice image."""
+    def field(key):
+        value = row.get(key)
+        return json.loads(value) if isinstance(value, str) and value else value
+
+    elements = field("axis_elements")
+    if elements not in (["C", "O"], ["O", "C"]):
+        raise ValueError
+    tilt = float(row["axis_tilt_degrees"])
+    if not 0 <= tilt <= 180:
+        raise ValueError
+    carbon = elements.index("C")
+    representation = field("cell_representation")
+    wraps = representation["substrate_image_shifts"] if representation else None
+    distances = {}
+    for edge in field("contact_assessments") or []:
+        if edge["molecule_index"] != carbon:
+            continue
+        partner = edge["surface_poscar_index"]
+        if not isinstance(partner, int) or partner < 1:
+            raise ValueError
+        wrap = wraps[partner - 1] if wraps is not None else (0, 0, 0)
+        image = tuple(a - b for a, b in zip(edge["image"], wrap, strict=True))
+        distance = float(edge["distance"])
+        key = (partner, image)
+        if (len(image) != 3 or any(type(i) is not int for i in image)
+                or not math.isfinite(distance) or distance <= 0 or key in distances):
+            raise ValueError
+        distances[key] = distance
+    return (180 - tilt if carbon else tilt), distances
+
+
+def pose_difference_lines(reference, current, metal):
+    """Show actual, signed changes, not target distances or a nearest-pair swap."""
+    def change(title, before, after, unit):
+        delta = after - before
+        if abs(delta) < 1e-10:
+            difference = "不变"
+        elif abs(delta) < 1e-6:
+            difference = f"{delta:+.2g}{unit}"
+        else:
+            difference = f"{delta:+.6f}{unit}"
+        return f"{title}  {before:.6f} → {after:.6f}{unit}  ({difference})"
+
+    try:
+        a, start = _pose_measurements(reference)
+        b, end = _pose_measurements(current)
+    except (KeyError, IndexError, TypeError, ValueError, OverflowError):
+        return ["缺少可核对的实测记录，未计算差值。"]
+    lines = [change("C→O 倾角", a, b, "°")]
+    for partner, image in sorted(start.keys() & end.keys()):
+        key = partner, image
+        offset = "[" + ",".join(map(str, image)) + "]" if any(image) else ""
+        lines.append(change(f"C–{metal} #{partner}{offset}", start[key], end[key], " Å"))
+    if start.keys() != end.keys():
+        lines.insert(1, "部分接触的原子或源胞镜像不一致，仅比较匹配项。")
+    elif not start:
+        lines.append("没有可配对的 C 目标接触。")
+    return lines
 
 
 def geometry_evidence_lines(row):

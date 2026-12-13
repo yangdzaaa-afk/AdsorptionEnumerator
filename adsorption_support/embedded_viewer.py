@@ -174,7 +174,8 @@ class EmbeddedPreview(ttk.Frame):
         self._cameras = {}
         self._restore_next = {}
         self._camera_restore_request = None
-        self._silent_camera_requests = set()
+        self._silent_camera_through = 0
+        self._camera_input = None
         self._candidate = {}
         self._selection = []
         self._last_frame_info = {}
@@ -317,6 +318,10 @@ class EmbeddedPreview(ttk.Frame):
         if self._closed or self._worker is None:
             return
         self._request_id += 1
+        if operation in {"view", "rotate", "pan", "zoom"}:
+            self._camera_input = self._request_id
+        elif operation in {"load", "clear"}:
+            self._camera_input = None
         values.update(op=operation, revision=self._revision, request_id=self._request_id)
         self._worker.send(values)
         if not self._request_pending:
@@ -357,9 +362,33 @@ class EmbeddedPreview(ttk.Frame):
         if self._camera_key is not None:
             self._cameras[self._camera_key] = deepcopy(camera)
         request_id = self._send("restore_camera", camera=camera)
-        if request_id is not None and not notify:
-            self._silent_camera_requests.add(request_id)
+        if request_id is not None:
+            self._camera_input = request_id if notify else None
+            if not notify:
+                self._silent_camera_through = request_id
         return request_id
+
+    def _accept_frame_camera(self, frame):
+        """A late resize from the other pane must not undo a user's camera move."""
+        key, camera, request = frame.get("camera_key"), frame.get("camera"), frame["request_id"]
+        if request < self._silent_camera_through:
+            return
+        first = key not in self._cameras
+        if key is not None and isinstance(camera, dict):
+            self._cameras[key] = camera
+            if len(self._cameras) > 64:
+                del self._cameras[next(iter(self._cameras))]
+        restore = self._camera_restore_request
+        if restore and restore[0] == key and request >= restore[1]:
+            self._restore_next.pop(key, None)
+            self._camera_restore_request = None
+        # Several commands can resolve in one frame. Publish a local gesture
+        # even when a size/quality request coalesced the original response.
+        moved = self._camera_input is not None and request >= self._camera_input
+        if moved:
+            self._camera_input = None
+        if request > self._silent_camera_through and (not self._comparing or first or moved):
+            self._notify_state()
 
     def _notify_state(self):
         if self.on_state is not None:
@@ -442,6 +471,9 @@ class EmbeddedPreview(ttk.Frame):
         self._camera_key = str(camera_key) if camera_key is not None else None
         self._candidate = dict(candidate or {})
         camera = self._restore_next.get(self._camera_key)
+        if self._comparing and camera is None:
+            # A new load may supersede a queued mirror command in the worker.
+            camera = self._cameras.get(self._camera_key)
         if self._worker is None or self._worker.process.poll() is not None:
             if camera is None:
                 camera = self._cameras.get(self._camera_key)
@@ -580,21 +612,7 @@ class EmbeddedPreview(ttk.Frame):
                     info = latest_frame.get("info", {})
                     self._last_frame_info = deepcopy(info)
                     self._update_preview_info(info)
-                    camera_key = latest_frame.get("camera_key")
-                    if camera_key is not None and isinstance(latest_frame.get("camera"), dict):
-                        self._cameras[camera_key] = latest_frame["camera"]
-                        if len(self._cameras) > 64:
-                            del self._cameras[next(iter(self._cameras))]
-                    request_id = latest_frame.get("request_id")
-                    restore = self._camera_restore_request
-                    if restore and restore[0] == camera_key and request_id is not None and request_id >= restore[1]:
-                        # A superseded load can drop its camera before the worker sees it.
-                        self._restore_next.pop(camera_key, None)
-                        self._camera_restore_request = None
-                    if request_id in self._silent_camera_requests:
-                        self._silent_camera_requests.discard(request_id)
-                    else:
-                        self._notify_state()
+                    self._accept_frame_camera(latest_frame)
             if self._worker is client:
                 if client.process.poll() is not None:
                     self._worker = None

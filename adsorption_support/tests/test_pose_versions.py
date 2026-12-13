@@ -168,6 +168,7 @@ def test_reopen_rejects_a_different_geometry_under_the_same_label(source, tmp_pa
 
 
 def test_actual_pose_pair_survives_directory_export(tmp_path):
+    from adsorption_support.result_labels import pose_difference_lines
     root = geometric_run(tmp_path)["output"]
     _, source_rows, source_meta = load_run(root)
     tilted = next(r for r in source_rows if r["anchor_element"] == "C" and float(r["axis_tilt_degrees"]) > 20.)
@@ -192,6 +193,9 @@ def test_actual_pose_pair_survives_directory_export(tmp_path):
     repeated = export_selected(delivery["output"], reopened, tmp_path)
     _, reread, info = load_run(repeated["output"])
     assert [v["pose_variant"] for v in reread] == ["joint", "original"]
+    before = pose_difference_lines(versions[0], versions[-1], "Cu")
+    assert "C–Cu #" in before[1]
+    assert before == pose_difference_lines(reread[1], reread[0], "Cu")
     for p, row in zip(repeated["files"], reread, strict=True):
         assert info["pose_file_versions"][row["file"]]["sha256"] == hashlib.sha256(Path(p).read_bytes()).hexdigest()
         restored, _ = source_frame(Poscar.from_file(p).structure, row, info)
@@ -201,3 +205,21 @@ def test_actual_pose_pair_survives_directory_export(tmp_path):
     with pytest.raises(ValueError, match="C 端"):
         oxygen = next(r for r in source_rows if r["anchor_element"] == "O")
         pose_versions.create_pose_comparison(root, oxygen, tmp_path / "unsupported")
+
+
+def test_pose_deltas_match_periodic_images_not_contact_order_or_nearest_pair():
+    from adsorption_support.result_labels import pose_difference_lines
+
+    def edge(image, distance):
+        return dict(molecule_index=1, surface_poscar_index=9, image=[0, image, 0], distance=distance)
+
+    start = dict(axis_elements=["O", "C"], axis_tilt_degrees=165,
+                 contact_assessments=[edge(0, 2.08), edge(1, 2.08)])
+    end = dict(start, axis_tilt_degrees=165.228828, contact_assessments=[edge(0, 2.078740), edge(-1, 2.080349)],
+               cell_representation=dict(substrate_image_shifts=[[0, -1, 0]] * 9))
+    angle, first, second = pose_difference_lines(start, end, "Cu")
+    assert "15.000000 → 14.771172°" in angle and "-0.228828°" in angle
+    assert "C–Cu #9 " in first and "+0.000349 Å" in first
+    assert "C–Cu #9[0,1,0]" in second and "-0.001260 Å" in second
+    end["contact_assessments"].pop()
+    assert "仅比较匹配项" in pose_difference_lines(start, end, "Cu")[1]

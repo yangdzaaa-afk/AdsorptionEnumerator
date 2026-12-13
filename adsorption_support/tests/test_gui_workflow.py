@@ -68,6 +68,14 @@ def test_co_pose_review_preserves_parent_and_exports_only_manual_choice(ui_root,
     assert right.loads[-1][-1]["pose_variant"] == current["pose_variant"] == "rotation"
     title = app.tree.set(str(turn), "pose_variant")
     assert title in app.preview_title.get() and "°" in app.preview_title.get()
+    assert "C→O 倾角" in app.pose_differences.get() and "C–Cu #" in app.pose_differences.get()
+    original_delta = app.pose_differences.get()
+    app.pin_reference()
+    assert "不变" in app.pose_differences.get()
+    app._show_page(0, preferred_index=0)
+    app.pin_reference()
+    app._show_page(0, preferred_index=turn)
+    assert app.pose_differences.get() == original_delta
     app.toggle_checked()
     app.note_text.set("选择这个修正版")
     app.sort_results("pose_variant")
@@ -80,6 +88,12 @@ def test_co_pose_review_preserves_parent_and_exports_only_manual_choice(ui_root,
     app.open_existing()
     wait_for(ui_root, lambda: not app._selection_busy)
     assert app._settings_snapshot() == inputs and app._reference_window is not None
+    assert app.pose_differences.get() == original_delta
+    # A late callback from the previous comparison cannot act for the new left pane.
+    right = app._reference_previews[1]
+    state = right.get_state()
+    left.callbacks["on_state"]({"display": {"show_labels": True}})
+    assert right.get_state() == state
     assert app._checked_files == {current["file"]} and app.note_text.get() == "选择这个修正版"
     app.preview_export()
     listing = next(w for w in app.analysis_frame.winfo_children() if isinstance(w, gui.ttk.Treeview))
@@ -97,6 +111,7 @@ def test_co_pose_review_preserves_parent_and_exports_only_manual_choice(ui_root,
     app.open_existing()
     wait_for(ui_root, lambda: not app._selection_busy)
     assert app._reference_index is None and app._reference_window is None
+    assert not app.pose_differences.get()
     assert "仅转动" in app.preview_title.get() and "导出" in app.progress_text.get()
     assert not app._checked_files and app.note_text.get() == "选择这个修正版"
     errors = []
@@ -107,6 +122,41 @@ def test_co_pose_review_preserves_parent_and_exports_only_manual_choice(ui_root,
     wait_for(ui_root, lambda: not app._selection_busy)
     assert errors and "任务信息已改变" in errors[-1]
     assert app.result["output"] == str(selection.parent.resolve())
+
+
+def test_comparison_camera_publishes_gestures_not_late_resize_frames(ui_root):
+    from types import SimpleNamespace
+    from adsorption_support.embedded_viewer import EmbeddedPreview
+
+    changes = []
+    view = EmbeddedPreview(ui_root, on_state=changes.append)
+    view.set_comparing(True)
+    view._camera_key = "slab"
+    view._worker = SimpleNamespace(send=lambda message: None)
+
+    def frame(request, position):
+        view._accept_frame_camera({"camera_key": "slab", "camera": {"position": position}, "request_id": request})
+
+    try:
+        frame(view._send("load"), 1)
+        resize = view._send("size")
+        frame(resize, 1)
+        assert len(changes) == 1
+        silent = view.set_camera({"position": 2}, notify=False)
+        frame(resize, 1)
+        assert view.get_state()["cameras"]["slab"] == {"position": 2}
+        frame(silent, 2)
+        frame(view._send("quality"), 2)
+        assert len(changes) == 1
+        view.choose_view("top")
+        frame(view._send("size"), 3)
+        assert [state["cameras"]["slab"]["position"] for state in changes] == [1, 3]
+        view.set_comparing(False)
+        frame(view._send("size"), 3)
+        assert len(changes) == 3
+    finally:
+        view._worker = None
+        view.close()
 
 
 def test_generation_uses_only_the_current_molecular_identity(ui_root, ui_settings, tmp_path):

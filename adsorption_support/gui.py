@@ -42,7 +42,7 @@ from .contact_distances import POLICIES as DISTANCE_POLICIES, prior_text, resolv
 from .geometry import (SEARCH_STRATEGIES, NOVELTY_POLICIES, NOVELTY_ARCHIVES, LOCAL_SEARCH_POLICIES,
                        SamplingOptions, resolve_search_strategy, CONFORMER_POLICIES, DIRECTION_BUDGET_POLICIES)
 from .backend_config import SCREENING_STRATEGIES, TRAINING_OUTPUTS
-from .result_labels import label as status_label, endpoint_evidence_lines, geometry_evidence_lines, flags_text
+from .result_labels import label as status_label, endpoint_evidence_lines, geometry_evidence_lines, flags_text, pose_difference_lines
 from .guided_setup import _set_text
 from .identity import AMBIGUOUS_INPUTS, MoleculeFileChanged
 from .input_preflight import SurfaceFileChanged
@@ -683,6 +683,7 @@ class AdsorptionApp:
         self.note_text = tk.StringVar(root, value="")
         self.atom_text = tk.StringVar(root, value="点击三维结构中的原子查看编号。")
         self.compare_text = tk.StringVar(root, value="可固定一个参考构型，与当前构型比较接触和取向。")
+        self.pose_differences = tk.StringVar(root)
         self.side_filter = tk.StringVar(root, value="全部")
         self.result_view = tk.StringVar(root, value="全部结构")
         self.refinement_filter = tk.StringVar(root, value="所有轮次")
@@ -4458,6 +4459,7 @@ class AdsorptionApp:
             self._selection_changed()
         elif not shown:
             self._current_index = None
+            self._update_comparison()
             self.embedded_preview.clear("当前筛选没有构型。")
             self._show_result_inspector()
 
@@ -4685,11 +4687,22 @@ class AdsorptionApp:
         return True
 
     def _update_comparison(self):
+        self.pose_differences.set("")
         if self._reference_index is None or self._current_index is None:
             self.compare_text.set("可固定参考构型，逐行比较接触、距离和取向。")
             return
         reference = self._result_rows[self._reference_index]
         current = self._result_rows[self._current_index]
+        pose = self._run_metadata.get("pose_comparison")
+        if pose and reference.get("pose_variant") and current.get("pose_variant"):
+            environment = pose.get("environment") or {}
+            lines = pose_difference_lines(reference, current, environment.get("metal", "金属"))
+            heading = "参考 → 当前 · 倾角相对朝外采样方向 · 方括号为源胞镜像"
+            self.compare_text.set("\n".join([heading, *lines]))
+            if len(lines) > 3:
+                lines = [*lines[:3], "更多实测差值见「放大对照 → 参考比较」。"]
+            self.pose_differences.set("\n".join(lines))
+            return
         self.compare_text.set(f"参考 #{reference.get('candidate_id', self._reference_index + 1)}：{_contact_summary(reference)}；最近 {_nearest_summary(reference)}\n当前：{_contact_summary(current)}；最近 {_nearest_summary(current)}\n取向差异：{'相同记录' if reference.get('orientation') == current.get('orientation') else '不同（完整记录见详情）'}")
 
     def _comparison_controls_changed(self):
@@ -4812,11 +4825,15 @@ class AdsorptionApp:
             host.rowconfigure(1, weight=1)
             self.reference_label = ttk.Label(host)
             self.reference_label.grid(row=0, column=0, sticky="w", padx=5)
-            ttk.Label(host, text="当前").grid(row=0, column=1, sticky="w", padx=5)
+            pose = self._run_metadata.get("pose_comparison")
+            ttk.Label(host, text="当前 · [ ] 为源胞镜像" if pose else "当前").grid(row=0, column=1, sticky="w", padx=5)
+            if pose:
+                from .guided_setup import _wrap
+                delta = ttk.Label(host, textvariable=self.pose_differences, justify="left", wraplength=400)
+                _wrap(delta, minimum=1).grid(row=2, column=0, columnspan=2, sticky="ew", padx=5, pady=(4, 0))
             preview = make_embedded_preview(
                 host, on_key=self._browser_key, on_error=self._preview_error, adaptive_controls=True,
-                on_state=lambda state: self._reference_state_changed(self._reference_previews[0], state)
-                if self._reference_previews else None)
+                on_state=lambda state: self._reference_state_changed(preview, state))
             preview.grid(row=1, column=0, sticky="nsew", padx=(0, 4))
             self.embedded_preview.grid(in_=host, row=1, column=1, sticky="nsew", pady=0)
             # grid(in_=...) changes the geometry container, not the viewport's Tk parent.
