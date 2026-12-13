@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
 import shlex
 
@@ -10,6 +11,8 @@ from .result_selection import (checked_rows, export_selected, export_preview, lo
                                save_browser_state, selection_counts, selection_source)
 from .result_catalog import VIEWS, in_category, screening_summary, view_rows
 from .result_labels import flags_text, label, record_text, endpoint_evidence_lines, geometry_evidence_lines
+
+_WINDOWS = os.name == "nt"
 
 
 def decoded(value, default=None):
@@ -208,12 +211,18 @@ class ResultBrowser:
         self.write(f"我的备注: {self.notes.get(row['file'], '')}")
 
     def command(self, line):
-        parts = shlex.split(line)
-        if not parts:
+        lexer = shlex.shlex(line, posix=True)
+        lexer.whitespace_split = True
+        lexer.commenters = ""
+        cmd = next(lexer, None)
+        if cmd is None:
             return True
-        cmd, *args = parts
         cmd = {"0": "q", "1": "v", "2": "list", "3": "export-recommended", "4": "summary",
                "返回": "q", "列表": "list", "三维": "v"}.get(cmd, cmd)
+        if _WINDOWS and cmd in {"export", "export-recommended"}:
+            # These are paths, not shell escapes. Keep UNC prefixes and trailing separators.
+            lexer.escape = ""
+        args = list(lexer)
         if cmd in {"list", "l"}:
             self.show()
             return True
