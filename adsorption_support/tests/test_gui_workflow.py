@@ -189,6 +189,27 @@ def test_co_subset_relocates_only_a_verified_source(ui_root, ui_settings, tmp_pa
     assert candidate.read_bytes() == original
 
 
+def test_co_handoff_shows_and_can_clear_a_manifest_note_without_ui_state(ui_root, ui_settings, tmp_path, monkeypatch):
+    from adsorption_support.result_selection import export_selected
+    from adsorption_support.tests.test_pose_versions import real_co_comparison
+
+    review, _ = real_co_comparison.__wrapped__(tmp_path)
+    turn = load_run(review)[1][2]
+    handoff = Path(export_selected(review, [{**turn, "user_note": "移交备注"}], tmp_path)["output"])
+    (handoff / "browse_state.json").unlink()
+    app = gui.create_app(ui_root, lambda **kwargs: {}, ui_settings)
+    monkeypatch.setattr(gui.filedialog, "askdirectory", lambda **kwargs: str(handoff))
+    app.open_existing()
+    wait_for(ui_root, lambda: not app._selection_busy)
+    assert app.note_text.get() == "移交备注" and not app._checked_files
+    app.toggle_checked()
+    app.note_text.set("")
+    assert app._export_rows()[0]["user_note"] == ""
+    app.open_existing()
+    wait_for(ui_root, lambda: not app._selection_busy)
+    assert app.note_text.get() == app._export_rows()[0]["user_note"] == ""
+
+
 def test_co_coverage_warning_distinguishes_complete_votes_from_coordination_support():
     text = gui._pose_detail({"environment": {"support_count": 12},
                              "coordination_review": {"within_bounds": False, "references": 53, "mean": 6., "std": 0.}})

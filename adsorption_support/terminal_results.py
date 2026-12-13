@@ -7,7 +7,7 @@ import os
 from pathlib import Path
 import shlex
 
-from .result_selection import (checked_rows, export_selected, export_preview, load_browser_state, load_run,
+from .result_selection import (browser_notes, checked_rows, export_selected, export_preview, load_browser_state, load_run,
                                save_browser_state, selection_counts, selection_source)
 from .result_catalog import VIEWS, in_category, screening_summary, view_rows
 from .result_labels import flags_text, label, record_text, endpoint_evidence_lines, geometry_evidence_lines
@@ -25,12 +25,17 @@ def decoded(value, default=None):
     return value if value is not None else default
 
 
-def _structure_label(row):
-    state = row.get("structure_state", "original")
-    if state == "original" and row.get("pose_variant"):
+def pose_label(row):
+    if row.get("structure_state", "original") == "original" and row.get("pose_variant"):
         from .pose_versions import POSE_LABELS
-        return f"{POSE_LABELS.get(row['pose_variant'], '未知版本')} · {label(state)}"
-    return label(state)
+        return POSE_LABELS.get(row["pose_variant"], "未知版本")
+    return ""
+
+
+def _structure_label(row):
+    state = label(row.get("structure_state", "original"))
+    pose = pose_label(row)
+    return f"{pose} · {state}" if pose else state
 
 
 def distance_text(value):
@@ -53,7 +58,7 @@ class ResultBrowser:
         self.state = load_browser_state(output)
         self.checked = set(self.state.get("checked_files", []))
         self.checked_sources = dict(self.state.get("checked_sources", {}))
-        self.notes = dict(self.state.get("notes", {}))
+        self.notes = browser_notes(self.rows, self.state, self.metadata)
         self.current = self.state.get("current_file")
         self.filters = dict(self.state.get("terminal_filters", {}))
         self.view = self.state.get("result_view", self.result.get("default_view", "all"))
@@ -110,6 +115,13 @@ class ResultBrowser:
 
     def _selection_counts(self, rows):
         return selection_counts(len(self.checked), sum(row["file"] in self.checked for row in rows))
+
+    def pose_identity(self, row):
+        """The source candidate and the comparison-local selection use different numbers."""
+        report = self.metadata.get("pose_comparison")
+        if report and (title := pose_label(row)):
+            return f"原构型 #{report['source']['candidate_id']} → 对照 #{row['candidate_id']} · {title}"
+        return ""
 
     def _pose_hint(self):
         """The saved geometry suggestion is neither a checkbox nor a backend shortlist."""
@@ -178,6 +190,8 @@ class ResultBrowser:
 
     def detail(self, row):
         self.current = row["file"]
+        if identity := self.pose_identity(row):
+            self.write(identity)
         self.write(f"\n#{row['candidate_id']}  {Path(self.output) / row['file']}")
         reason = f"推荐原因 {label(row.get('selection_reason'))}"
         if row.get("pose_variant") and not row.get("selection_reason"):

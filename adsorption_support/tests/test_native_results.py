@@ -201,6 +201,50 @@ def test_display_defaults_migrate_once_and_controls_scroll_without_squeezing(app
         reopened.drawing.window.Finalize()
 
 
+def test_co_picker_identifies_the_source_and_the_checked_pose_without_ui_state(application, tmp_path):
+    from adsorption_support.result_selection import export_selected
+    from adsorption_support.tests.test_pose_versions import real_co_comparison
+
+    review, metadata = real_co_comparison.__wrapped__(tmp_path)
+    rows = load_run(review)[1]
+    rows[2]["user_note"] = "挑选仅转动版本"
+    handoff = export_selected(review, rows, tmp_path, layout="directories")["output"]
+    os.unlink(os.path.join(handoff, "browse_state.json"))
+    window = create_results_window(handoff)
+    try:
+        picker = window.picker
+        labels = [picker.model.data(picker.model.index(i, 2)) for i in range(4)]
+        assert labels == ["原始构型", "仅平移", "仅转动", "平移和转动"]
+        picker.search.setText("仅转动")
+        assert len(picker.model.rows) == 1 and not picker.browser.checked
+        source = metadata["pose_comparison"]["source"]["candidate_id"]
+        assert f"原构型 #{source} → 对照 #3 · 仅转动" in picker.detail.toPlainText()
+        picker.toggle_current()
+        choice, = picker.browser.export_rows()
+        assert choice["pose_variant"] == "rotation"
+        assert choice["user_note"] == picker.note.text() == "挑选仅转动版本"
+        picker.search.setText("无匹配项")
+        assert not picker.model.rows and not picker.note.isEnabled() and not picker.note.text()
+        assert "没有可见构型" in window.statusBar().currentMessage()
+        picker.note_changed("不应写到隐藏项")
+        assert picker.browser.export_rows()[0]["user_note"] == "挑选仅转动版本"
+        picker.search.clear()
+        assert picker.note.isEnabled() and picker.note.text() == "挑选仅转动版本"
+    finally:
+        window.close()
+        window.drawing.window.Finalize()
+    reopened = create_results_window(handoff)
+    try:
+        picker = reopened.picker
+        assert not picker.search.text() and len(picker.model.rows) == 4
+        selected, = picker.browser.export_rows()
+        assert selected["file"] == picker.browser.current == choice["file"]
+        assert selected["user_note"] == picker.note.text() == "挑选仅转动版本"
+    finally:
+        reopened.close()
+        reopened.drawing.window.Finalize()
+
+
 def test_table_uses_chinese_status_flags_modes_and_search(application, tmp_path):
     root = make_native_run(tmp_path / "Chinese table")
     window = create_results_window(root)

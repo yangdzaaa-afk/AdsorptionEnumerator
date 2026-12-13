@@ -14,7 +14,7 @@ from PySide6 import QtCore, QtWidgets
 from .result_catalog import VIEWS, screening_summary
 from .result_selection import export_selected, safe_candidate_path, selection_conflict, selection_counts
 from .result_labels import flags_text, label
-from .terminal_results import ResultBrowser, distance_text
+from .terminal_results import ResultBrowser, distance_text, pose_label
 from .viewer import create_window
 from .viewer_scene import build_scene
 
@@ -49,11 +49,12 @@ class CandidateTable(QtCore.QAbstractTableModel):
             return QtCore.Qt.CheckState.Checked if row["file"] in self.browser.checked else QtCore.Qt.CheckState.Unchecked
         if role == QtCore.Qt.ItemDataRole.DisplayRole:
             return ("", row.get("display_id", str(row["candidate_id"])),
-                    row.get("similarity_group_label") or label(row.get("binding_mode")),
+                    row.get("similarity_group_label") or pose_label(row) or label(row.get("binding_mode")),
                     str(row.get("group_member_count", "—")), distance_text(row.get("relative_model_energy_eV")),
                     label(row.get("selection_tier"), "—"), flags_text(row.get("flags")))[index.column()]
         if role == QtCore.Qt.ItemDataRole.ToolTipRole:
-            return (f"{row.get('display_id')} · {label(row.get('structure_state'))}\n"
+            identity = self.browser.pose_identity(row) or row.get("display_id")
+            return (f"{identity} · {label(row.get('structure_state'))}\n"
                     f"结合方式：{label(row.get('binding_mode'))}\n标记：{flags_text(row.get('flags'))}\n{row['file']}")
         return None
 
@@ -86,6 +87,7 @@ class ResultPicker(QtCore.QObject):
         self.loaded_revision = 0
         self.future = None
         self.displayed_file = browser.current
+        self.current_pose = ""
         self.scenes = OrderedDict([(browser.current, first_scene)])
         self.exporting = False
         self.pool = ThreadPoolExecutor(max_workers=2, thread_name_prefix="native-result")
@@ -211,17 +213,23 @@ class ResultPicker(QtCore.QObject):
         rows = [row for row in self.browser.visible() if all(word in (
             str(row.get("display_id", "")) + " " + str(row.get("binding_mode", "")) + " " +
             label(row.get("binding_mode")) + " " + flags_text(row.get("flags")) + " " +
-            label(row.get("structure_state")) + " " +
+            label(row.get("structure_state")) + " " + pose_label(row) + " " +
             str(row.get("similarity_group_label", "")) + " " +
             str(row.get("surface_atoms", "")) + " " + str(row.get("flags", ""))).lower() for word in words)]
         current = self.browser.current
         self.model.replace(rows)
+        self.note.setEnabled(bool(rows))
         index = next((i for i, row in enumerate(rows) if row["file"] == current), 0)
         if rows:
             self.table.setCurrentIndex(self.model.index(index, 1))
         else:
             self.revision += 1
             self.displayed_file = None
+            self.current_pose = ""
+            # Keep the hidden selection, but never let a blank view edit its note.
+            with QtCore.QSignalBlocker(self.note):
+                self.note.clear()
+            self.window.statusBar().showMessage("当前没有可见构型。调整筛选后可继续编辑备注。")
             self.window.vtk_widget.stop()
             self.window.vtk_widget.image = None
             self.window.vtk_widget.update()
@@ -270,7 +278,10 @@ class ResultPicker(QtCore.QObject):
         finally:
             self.browser.write = original
         self.detail.setPlainText("\n".join(lines))
+        self.current_pose = self.browser.pose_identity(row)
         if row["file"] == self.displayed_file and (not self.window._initialized or self.window.vtk_widget.ready):
+            if self.current_pose:
+                self.window.statusBar().showMessage(f"{self.current_pose} · ↑/↓ 浏览 · 空格勾选")
             self.save_timer.start(350)
             return
         self.revision += 1
@@ -326,7 +337,8 @@ class ResultPicker(QtCore.QObject):
                 self.scenes.popitem(last=False)
             self.loaded_revision = revision
             note = (scene.get("cell_representation") or {}).get("note", "")
-            self.window.statusBar().showMessage(f"{note} #{self.browser.current} · ↑/↓ 浏览 · 空格勾选 · 左键旋转 · 滚轮缩放 · 关闭窗口返回终端")
+            identity = f"{self.current_pose} · {note}" if self.current_pose else f"{note} #{self.browser.current}"
+            self.window.statusBar().showMessage(f"{identity} · ↑/↓ 浏览 · 空格勾选 · 左键旋转 · 滚轮缩放 · 关闭窗口返回终端")
         except (ValueError, OSError) as failure:
             self.window.counts.setText("此构型无法预览：" + str(failure))
         self.save_timer.start(350)
@@ -356,7 +368,7 @@ class ResultPicker(QtCore.QObject):
         self.save_timer.start(200)
 
     def note_changed(self, value):
-        if self.browser.current:
+        if self.browser.current and self.table.currentIndex().isValid():
             self.browser.notes[self.browser.current] = value
             self.save_timer.start(350)
 

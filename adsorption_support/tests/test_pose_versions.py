@@ -383,6 +383,41 @@ def test_terminal_shortcut_still_exports_only_the_backend_shortlist(source, tmp_
     assert checked["pose_variant"] == "original"
 
 
+@pytest.mark.parametrize("state", ["missing", "damaged", "partial", "cleared", "edited"])
+def test_co_reexport_uses_the_note_shown_even_without_browser_state(real_co_comparison, tmp_path, state):
+    from adsorption_support.result_selection import save_browser_state
+    from adsorption_support.terminal_results import ResultBrowser
+
+    review, metadata = real_co_comparison
+    origin = metadata["pose_comparison"]["source"]
+    turn = load_run(review)[1][2]
+    handoff = Path(export_selected(review, [{**turn, "user_note": "人工保留转动"}], tmp_path)["output"])
+    name = load_run(handoff)[1][0]["file"]
+    preferences = handoff / "browse_state.json"
+    expected = {"edited": "复核后修改", "cleared": ""}.get(state, "人工保留转动")
+    if state == "missing":
+        preferences.unlink()
+    elif state == "damaged":
+        preferences.write_text("{", encoding="utf-8")
+    else:
+        save_browser_state(handoff, [], name, notes={} if state == "partial" else {name: expected})
+    lines = []
+    browser = ResultBrowser(handoff, write=lines.append)
+    browser.command("show 3")
+    assert f"原构型 #{origin['candidate_id']} → 对照 #3 · 仅转动" in lines
+    assert not browser.checked and f"我的备注: {expected}" in lines
+    browser.command("pick 3")
+    browser.command("preview")
+    assert lines[-1].endswith(f" · {expected}")
+    delivery = tmp_path / "再次交接"
+    browser.command(f'export "{delivery}" directories')
+    selection, = delivery.glob("*/selection.json")
+    record, = json.loads(selection.read_text(encoding="utf-8"))["candidates"]
+    assert record["user_note"] == record["manifest_row"]["user_note"] == expected
+    assert record["pose_source_sha256"] == origin["sha256"]
+    assert load_run(handoff)[1][0]["user_note"] == "人工保留转动"
+
+
 def test_windows_terminal_exports_chosen_co_poses_and_notes(real_co_comparison, tmp_path, monkeypatch):
     from adsorption_support import terminal_results
 

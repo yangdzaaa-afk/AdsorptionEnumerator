@@ -332,6 +332,16 @@ def selection_source(row, result, refinement):
             "content_sha256": _expected_digest(row)}
 
 
+def browser_notes(rows, state, metadata):
+    """Show CO handoff notes even without UI state; an explicit edit (including "") wins."""
+    notes = dict(state.get("notes", {}))
+    if metadata.get("pose_comparison") and metadata.get("exported_selection"):
+        for row in rows:
+            if row.get("pose_variant") and row.get("user_note"):
+                notes.setdefault(row["file"], row["user_note"])
+    return notes
+
+
 def checked_rows(rows, result, checked, sources, notes):
     """Reconstruct only the checked rows from the round bound to each checkbox."""
     resolved = []

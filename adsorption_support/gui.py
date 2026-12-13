@@ -30,7 +30,7 @@ from tkinter import filedialog, messagebox, ttk
 from typing import Callable
 
 from .result_selection import (
-    export_selected, load_browser_state, load_run, safe_candidate_path,
+    browser_notes, export_selected, load_browser_state, load_run, safe_candidate_path,
     save_browser_state, export_preview, checked_rows, selection_conflict, selection_counts, selection_source,
 )
 from .task_store import (TaskStore, atomic_json, cli_command, compare_settings,
@@ -3973,7 +3973,7 @@ class AdsorptionApp:
         self._favorite_files = set(state.get("favorite_files", []))
         self.favorites_only.set(bool(state.get("favorites_only")))
         self.group_filter.set(state.get("group_filter", ""))
-        self._notes = dict(state.get("notes", {}))
+        self._notes = browser_notes(rows, state, self._run_metadata)
         self._selection_undo.clear()
         self._selection_redo.clear()
         self.full_columns.set(bool(state.get("full_columns", False)))
