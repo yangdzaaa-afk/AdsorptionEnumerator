@@ -226,6 +226,20 @@ def test_generation_uses_only_the_current_molecular_identity(ui_root, ui_setting
     assert "H3N" not in app.generation_inputs.get() and "电荷 0" not in app.generation_inputs.get()
 
 
+def _check_generation_layout(app, root, face):
+    control = app._entries["binding_kinds"]
+    width = control.master.winfo_width()
+    glyph = face.measure("原")
+    unit = glyph or max(1, face.metrics("linespace"))
+    narrow, wide = 20 * unit + 54, 44 * unit + 76
+    expected = 3 if width >= wide else 0 if width < narrow else 1
+    details = dict(root=root.winfo_width(), common=width, glyph=glyph, unit=unit,
+                   scaling=root.tk.call("tk", "scaling"), breaks=(narrow, wide),
+                   binding=control.winfo_width(), requested=control.winfo_reqwidth())
+    assert control.grid_info()["column"] == expected, details
+    assert control.winfo_width() >= max(control.winfo_reqwidth(), face.measure(app.binding_summary.get()) + 16), details
+
+
 def test_generation_form_uses_short_number_fields_and_preserves_anchor_text(ui_root, ui_settings):
     from tkinter import font
 
@@ -238,20 +252,61 @@ def test_generation_form_uses_short_number_fields_and_preserves_anchor_text(ui_r
     budget = app._entries["max_candidates"]
     assert budget.winfo_width() <= budget.winfo_reqwidth()
     assert app._entries["max_denticity"].winfo_width() <= budget.winfo_width()
-    control = app._entries["binding_kinds"]
-    assert control.grid_info()["column"] == 3
-    header, = app.workflow_controls.master.grid_slaves(row=0)
-    assert str(gui.ttk.Style(ui_root).lookup(header.cget("style"), "anchor")) == "w"
-    header.invoke()
-    assert app.workflow_controls.grid_info()
-    header.invoke()
-    assert not app.workflow_controls.grid_info()
+    face = font.nametofont("TkDefaultFont", root=ui_root)
+    _check_generation_layout(app, ui_root, face)
+    assert app.collect_config()["options"]["max_candidates"] == 64
+
+
+def test_generation_form_keeps_anchor_visible_when_toggling_options_at_large_text(ui_root, ui_settings):
+    from tkinter import font
+
+    ui_settings.update(anchors="3", max_candidates=64)
+    app = gui.create_app(ui_root, lambda **kwargs: {}, ui_settings)
+    app.notebook.select(app.enumeration_tab)
+    ui_root.geometry("1280x820+16+16")
+    ui_root.deiconify()
+    ui_root.update()
     face = font.nametofont("TkDefaultFont", root=ui_root)
     face.configure(size=-22)
     ui_root.geometry("820x690+16+16")
     ui_root.update()
-    assert control.winfo_width() >= face.measure(app.binding_summary.get()) + 16
+    assert "#3" in app.binding_summary.get()
+    _check_generation_layout(app, ui_root, face)
+    header, = app.workflow_controls.master.grid_slaves(row=0)
+    assert str(gui.ttk.Style(ui_root).lookup(header.cget("style"), "anchor")) == "w"
+    header.invoke()
+    ui_root.update()
+    assert app.workflow_controls.grid_info()
+    _check_generation_layout(app, ui_root, face)
+    header.invoke()
+    ui_root.update()
+    assert not app.workflow_controls.grid_info()
+    _check_generation_layout(app, ui_root, face)
     assert app.collect_config()["options"]["max_candidates"] == 64
+
+
+@pytest.mark.parametrize("scale", [1.33, 1.8])
+def test_generation_form_reflows_on_each_side_of_inner_breakpoints(ui_root, ui_settings, scale):
+    from tkinter import font
+
+    ui_root.tk.call("tk", "scaling", scale)
+    ui_settings.update(anchors="3")
+    app = gui.create_app(ui_root, lambda **kwargs: {}, ui_settings)
+    app.notebook.select(app.enumeration_tab)
+    ui_root.deiconify()
+    ui_root.update()
+    face = font.nametofont("TkDefaultFont", root=ui_root)
+    unit = face.measure("原") or max(1, face.metrics("linespace"))
+    common = app._entries["binding_kinds"].master
+    # Isolate the inner frame from platform-dependent sashes and scrollbars.
+    # Real Configure events drive both transitions, including the return trip.
+    common.grid_remove()
+    narrow, wide = 20 * unit + 54, 44 * unit + 76
+    for width, column in ((wide, 3), (wide - 1, 1), (narrow - 1, 0), (narrow, 1), (wide, 3)):
+        common.place(x=0, y=0, width=width)
+        ui_root.update()
+        assert common.winfo_width() == width
+        assert app._entries["binding_kinds"].grid_info()["column"] == column, (scale, unit, width)
 
 
 def test_hypothesis_supplement_preserves_hidden_check_and_undo(ui_root, ui_settings, tmp_path):

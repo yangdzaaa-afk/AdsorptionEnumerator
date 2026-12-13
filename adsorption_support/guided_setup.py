@@ -285,7 +285,9 @@ def arrange_generation_form(common, advanced):
 
     def arrange(event):
         nonlocal layout
-        unit = normal.measure("原")
+        # A Tk font without a CJK glyph can report zero advance. Keep both
+        # breakpoints scale-aware rather than forcing two columns even at 76 px.
+        unit = normal.measure("原") or max(1, normal.metrics("linespace"))
         wide = event.width >= 44 * unit + 76
         stacked = event.width < 20 * unit + 54
         if layout == (wide, stacked):
