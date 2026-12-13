@@ -16,6 +16,7 @@ from scipy.linalg import solve
 
 from adsorption_support.pose_correction import (
     ACTIONS, NEIGHBORS, VERSION, angle, assess, decompose, distances, evidence, features, image_vectors, norm, rms,
+    support_veto,
 )
 from tools.pose_archive import ARCHIVE_MD5, COHORT_SHA256, archive_pairs
 
@@ -67,6 +68,25 @@ def held_sets(metals, paths, split):
             yield ~test, test, groups
 
 
+def matched_actions(review):
+    """Restrict the action set after one identical geometry, dedup and support pass.
+
+    Receives only the prediction review; no held-out endpoint or observed error.
+    All arms retain the original when no allowed action has enough evidence.
+    """
+    choices = {"original": "original"}
+    supported = review["environment"]["supported"]
+    for key in ACTIONS:
+        v = review["variants"][key]
+        eligible = v["allowed"] and not v["duplicate"] and not support_veto(supported, v["gain"], v["votes"])
+        choices[key] = key if eligible else "original"
+    chosen = review["suggestion"]
+    if choices[chosen] != chosen:
+        raise ValueError("拆分决策与对应单项的支持或几何门不一致。")
+    choices["decomposed"] = chosen
+    return choices
+
+
 def evaluate(pairs, env, x, basis, motion, bond, metals, paths, split, adaptive):
     rows = [None] * len(pairs)
     for train, test, groups in held_sets(metals, paths, split):
@@ -79,6 +99,7 @@ def evaluate(pairs, env, x, basis, motion, bond, metals, paths, split, adaptive)
             matching = np.isclose(x[train, 6], x[i, 6])
             support = evidence(dist, gains, matching)
             review = assess(slab, env[i], proposals, *support)
+            matched = matched_actions(review)
             # Reproduce the initial study's broader neighborhood as an ablation.
             near = np.argsort(dist, kind="stable")[:NEIGHBORS]
             broad = assess(slab, env[i], proposals, gains[near].mean(axis=0),
@@ -93,7 +114,7 @@ def evaluate(pairs, env, x, basis, motion, bond, metals, paths, split, adaptive)
             final = actions[review["suggestion"]]
             observed = bond[i] + motion[i, 1] - motion[i, 0]
             rows[i] = dict(id=int(i+1), metal=p.metal, path=p.source, sha256=p.digest, error=error,
-                           joint_only=old, broad=broad["suggestion"], broad_matching=int(matching[near].sum()),
+                           matched=matched, joint_only=old, broad=broad["suggestion"], broad_matching=int(matching[near].sum()),
                            anchor0=float(norm(motion[i, 0])),
                            anchor=float(norm(final[0] - motion[i, 0])), axis0=float(angle(bond[i], observed)),
                            axis=float(angle(bond[i] + final[1] - final[0], observed)), **review)
@@ -119,7 +140,20 @@ def summarize(rows, metals):
     blocked = [r for r in rows if not r["variants"]["joint"]["allowed"]
                and not r["variants"]["joint"]["duplicate"]]
     rescued = [r for r in blocked if any(v["allowed"] for v in r["variants"].values())]
-    return dict(original=stats(baseline), raw_joint=stats(np.array([r["error"]["joint"] for r in rows])),
+    matched = {}
+    for arm in ("original", *ACTIONS, "decomposed"):
+        choices = [r["matched"][arm] for r in rows]
+        errors = np.array([r["error"][choice] for r, choice in zip(rows, choices, strict=True)])
+        matched[arm] = dict(actions=Counter(choices), suggested=len(rows) - choices.count("original"),
+                            gain=float((baseline - errors).mean()), **stats(errors))
+        if arm in ACTIONS:
+            variants = [r["variants"][arm] for r in rows]
+            matched[arm].update(comparable=sum(v["allowed"] for v in variants),
+                                duplicate=sum(v["duplicate"] for v in variants),
+                                hard_veto=sum(not v["allowed"] and not v["duplicate"] for v in variants))
+    joint_matched = np.array([r["error"][r["matched"]["joint"]] for r in rows])
+    return dict(matched=matched, decomposed_vs_matched_joint=stats(split, joint_matched),
+                original=stats(baseline), raw_joint=stats(np.array([r["error"]["joint"] for r in rows])),
                 joint_only=stats(joint_only), broad=stats(broad), independent=stats(split),
                 vs_joint_only=stats(split, joint_only), vs_broad=stats(split, broad),
                 actions=Counter(r["suggestion"] for r in rows), veto=len(blocked),

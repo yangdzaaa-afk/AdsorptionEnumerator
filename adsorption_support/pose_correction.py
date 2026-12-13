@@ -196,6 +196,17 @@ def _guard(screen, env, delta, shift, turn):
     return f"几何拒绝（{reason}）" if reason else ""
 
 
+def support_veto(supported, gain, votes):
+    """Shared evidence gate for independent and action-restricted comparisons."""
+    if not supported:
+        return "相近环境不足"
+    if gain < .01:
+        return "预计收益不足"
+    if votes < 8:
+        return "邻例支持不足"
+    return ""
+
+
 def assess(slab, env, offsets, gains, votes, support_distance, support_count=NEIGHBORS):
     """Gate each complete geometry independently. Never clip or combine decisions."""
     screen = ContactScreen(slab, SamplingOptions())
@@ -213,13 +224,8 @@ def assess(slab, env, offsets, gains, votes, support_distance, support_count=NEI
         allowed = not reason
         if allowed:
             distinct.append(delta)
-            if not supported:
-                reason = "相近环境不足"
-            elif gain < .01:
-                reason = "预计收益不足"
-            elif count < 8:
-                reason = "邻例支持不足"
-            else:
+            reason = support_veto(supported, gain, count)
+            if not reason:
                 eligible[key] = float(gain)
                 reason = "通过建议条件"
         variants[key] = dict(delta=delta.tolist(), shift=shift, angle=turn,

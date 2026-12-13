@@ -7,7 +7,7 @@ import pytest
 from scipy.spatial.transform import Rotation
 
 from adsorption_support import pose_correction as pose
-from tools.fit_pose_response import forecast, held_sets
+from tools.fit_pose_response import forecast, held_sets, matched_actions, summarize
 
 
 def surface(symbol="Cu", bridge=False):
@@ -146,3 +146,39 @@ def test_grouped_evaluation_has_disjoint_train_and_test():
             if mode == "crossed":
                 assert not set(paths[train]) & set(paths[test])
         assert (seen == 1).all()
+
+
+def test_matched_arms_freeze_one_support_shell_and_deduplicate_before_selection():
+    unchanged = {k: "original" for k in ("original", *pose.ACTIONS, "decomposed")}
+    alone = synthetic([0., 0., .05], 0.)
+    assert matched_actions(alone) == {**unchanged, "translation": "translation", "decomposed": "translation"}
+    crossed = synthetic([.2, 0., 0.], 4., bridge=True)
+    assert matched_actions(crossed) == {**unchanged, "rotation": "rotation", "decomposed": "rotation"}
+    unsupported = synthetic([0., 0., .05], 4., support=3.01)
+    assert matched_actions(unsupported) == unchanged
+    tied = synthetic([0., 0., .05], 4., gains=(.01, .02, .0205), votes=(8, 8, 8))
+    assert matched_actions(tied) == {**{k: k for k in ("original", *pose.ACTIONS)}, "decomposed": "rotation"}
+    assert matched_actions(synthetic([0., 0., .05], 4., votes=(7, 7, 7))) == unchanged
+
+
+def test_matched_summary_keeps_rejections_in_denominator_and_never_selects_on_error():
+    rows = []
+    for i, support in enumerate((1., 4.)):
+        review = synthetic([0., 0., .05], 4., support=support)
+        choices = matched_actions(review)
+        # Force an excellent observed rotation that the frozen policy did not select.
+        row = dict(id=i, error=dict(original=.25, translation=.15, rotation=.01, joint=.35),
+                   matched=choices, joint_only="joint", broad="joint",
+                   anchor0=0., anchor=0., axis0=0., axis=0., **review)
+        assert matched_actions(row) == choices
+        rows.append(row)
+    summary = summarize(rows, np.array(["Cu", "Pt"]))
+    arms = summary["matched"]
+    assert arms["original"]["mean"] == .25
+    assert arms["rotation"]["mean"] == pytest.approx(.13)
+    assert arms["decomposed"]["gain"] == pytest.approx(-.05)
+    assert arms["joint"]["comparable"] == 2 and arms["joint"]["suggested"] == 1
+    assert arms["joint"]["worse"] == 1 and arms["joint"]["mean"] == pytest.approx(.30)
+    assert summary["decomposed_vs_matched_joint"]["metal_gain"] == 0
+    assert summary["joint_only"]["mean"] == .35
+    json.dumps(summary, allow_nan=False)
