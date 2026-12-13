@@ -269,6 +269,23 @@ def test_actual_pose_pair_survives_directory_export(tmp_path):
         pose_versions.create_pose_comparison(root, oxygen, tmp_path / "unsupported")
 
 
+def test_co_angle_view_and_query_agree_for_both_axis_orders_without_changing_source():
+    from adsorption_support.result_catalog import matches_hypothesis
+    from adsorption_support.result_labels import geometry_evidence_lines, visible_axis_tilt
+
+    for elements, raw, axis in ((["C", "O"], 14.991359, "C1→O2"), ('["O","C"]', "165.008641", "C2→O1")):
+        row = dict(pose_variant="rotation", axis_elements=elements, axis_tilt_degrees=raw)
+        before = json.dumps(row)
+        assert visible_axis_tilt(row) == pytest.approx(14.991359)
+        assert geometry_evidence_lines(row)[0] == f"实测 {axis} 与朝外采样方向夹角 14.991359°"
+        assert matches_hypothesis(row, "15°") and not matches_hypothesis(row, "165°")
+        assert json.dumps(row) == before
+        row.pop("pose_variant")
+        assert visible_axis_tilt(row) == raw
+    assert "O1→C2" in geometry_evidence_lines(row)[0] and matches_hypothesis(row, "165°")
+    assert visible_axis_tilt(dict(row, pose_variant="rotation", axis_elements=None)) is None
+
+
 def test_pose_deltas_match_periodic_images_not_contact_order_or_nearest_pair():
     from adsorption_support.result_labels import pose_difference_lines
 

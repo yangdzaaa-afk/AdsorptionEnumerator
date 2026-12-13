@@ -198,6 +198,7 @@ def test_real_co_review_preserves_low_coordination_warning_after_manual_export(t
         try:
             root.update()
             task(result["output"], app.open_existing)
+            assert "1→2" in app.tree.heading("axis", "text")
             index = next(i for i, row in enumerate(app._result_rows) if json.loads(row["approach_direction"])[2] > .99)
             app._show_page(0, preferred_index=index)
             original = Path(result["output"]) / app._result_rows[index]["file"]
@@ -221,6 +222,11 @@ def test_real_co_review_preserves_low_coordination_warning_after_manual_export(t
                      and left._image is not None and right._image is not None)
             assert left._cameras[left._camera_key] == right._cameras[right._camera_key]
             assert "15.000000" in app.pose_differences.get() and "C–Cu #21" in app.pose_differences.get()
+            assert "C→O" in app.tree.heading("axis", "text")
+            raw = float(app._result_rows[turn]["axis_tilt_degrees"])
+            assert raw > 160.
+            tilt = f"{180. - raw:.6f}"
+            assert app.tree.set(str(turn), "axis") == tilt and tilt + "°" in app.pose_differences.get()
             for pane, view in ((right, "top"), (left, "side"), (right, "isometric")):
                 path, key, candidate = pane._path, pane._camera_key, pane._candidate
                 pane.set_selection([{"kind": "surface_region", "indices": [21]}])
@@ -238,6 +244,9 @@ def test_real_co_review_preserves_low_coordination_warning_after_manual_export(t
                 wait_for(root, lambda: idle() and pane._image is not None)
                 assert pane._last_frame_info["selection_count"] == 0
                 assert camera == left._cameras[left._camera_key] == right._cameras[right._camera_key]
+            app.sort_results("axis")
+            angles = [float(app.tree.set(i, "axis")) for i in app.tree.get_children()]
+            assert angles == sorted(angles) and angles[0] < angles[-1]
             app._browser_key("space")
             app.note_text.set("人工选择仅转动")
             task(tmp_path, app.export_selected_button.invoke)
@@ -246,6 +255,8 @@ def test_real_co_review_preserves_low_coordination_warning_after_manual_export(t
             assert item["pose_variant"] == "rotation" and item["pose_suggested"] is False
             task(manifest.parent, app.open_existing)
             assert not app._checked_files and app.note_text.get() == "人工选择仅转动"
+            assert "C2→O1" in app.result_selection_status.get() and tilt + "°" in app.result_selection_status.get()
+            assert float(app._result_rows[0]["axis_tilt_degrees"]) == raw
             assert "超出参考范围" in app.progress_text.get() and "已导出 1 份" in app.progress_text.get()
             assert original.read_bytes() == before
         finally:

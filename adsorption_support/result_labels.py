@@ -137,19 +137,37 @@ def flags_text(value):
     return "、".join(label(item) for item in (value or [])) or "无"
 
 
-def _pose_measurements(row):
-    """Match measured C contacts by POSCAR partner and *source* lattice image."""
-    def field(key):
-        value = row.get(key)
-        return json.loads(value) if isinstance(value, str) and value else value
-
-    elements = field("axis_elements")
+def _co_axis(row):
+    """Display C→O while keeping the saved 1→2 angle and molecular indices intact."""
+    elements = row.get("axis_elements")
+    if isinstance(elements, str):
+        elements = json.loads(elements)
     if elements not in (["C", "O"], ["O", "C"]):
         raise ValueError
     tilt = float(row["axis_tilt_degrees"])
     if not 0 <= tilt <= 180:
         raise ValueError
     carbon = elements.index("C")
+    return (180 - tilt if carbon else tilt), carbon
+
+
+def visible_axis_tilt(row):
+    """One convention for result cells, sorting, search and inspection."""
+    if not row.get("pose_variant"):
+        return row.get("axis_tilt_degrees")
+    try:
+        return _co_axis(row)[0]
+    except (KeyError, TypeError, ValueError, OverflowError):
+        return None
+
+
+def _pose_measurements(row):
+    """Match measured C contacts by POSCAR partner and *source* lattice image."""
+    def field(key):
+        value = row.get(key)
+        return json.loads(value) if isinstance(value, str) and value else value
+
+    tilt, carbon = _co_axis(row)
     representation = field("cell_representation")
     wraps = representation["substrate_image_shifts"] if representation else None
     distances = {}
@@ -167,7 +185,7 @@ def _pose_measurements(row):
                 or not math.isfinite(distance) or distance <= 0 or key in distances):
             raise ValueError
         distances[key] = distance
-    return (180 - tilt if carbon else tilt), distances
+    return tilt, distances
 
 
 def pose_difference_lines(reference, current, metal):
@@ -211,10 +229,14 @@ def geometry_evidence_lines(row):
             return None
 
     lines = []
-    angle = row.get("axis_tilt_degrees")
+    angle = visible_axis_tilt(row)
     if angle not in (None, ""):
         elements = field("axis_elements") or ("", "")
-        lines.append(f"实测 {elements[0]}1→{elements[1]}2 与朝外采样方向夹角 {float(angle):.2f}°")
+        if row.get("pose_variant"):
+            carbon = elements.index("C")
+            lines.append(f"实测 C{carbon + 1}→O{2 - carbon} 与朝外采样方向夹角 {angle:.6f}°")
+        else:
+            lines.append(f"实测 {elements[0]}1→{elements[1]}2 与朝外采样方向夹角 {float(angle):.2f}°")
     if row.get("tilt") not in (None, ""):
         lines.append(f"提案倾角 {float(row['tilt']):.2f}°（采样参数）")
     image = field("closest_self_image")

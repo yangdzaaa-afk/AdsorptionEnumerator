@@ -42,7 +42,10 @@ from .contact_distances import POLICIES as DISTANCE_POLICIES, prior_text, resolv
 from .geometry import (SEARCH_STRATEGIES, NOVELTY_POLICIES, NOVELTY_ARCHIVES, LOCAL_SEARCH_POLICIES,
                        SamplingOptions, resolve_search_strategy, CONFORMER_POLICIES, DIRECTION_BUDGET_POLICIES)
 from .backend_config import SCREENING_STRATEGIES, TRAINING_OUTPUTS
-from .result_labels import label as status_label, endpoint_evidence_lines, geometry_evidence_lines, flags_text, pose_difference_lines
+from .result_labels import (
+    label as status_label, endpoint_evidence_lines, geometry_evidence_lines, flags_text, pose_difference_lines,
+    visible_axis_tilt,
+)
 from .guided_setup import _set_text
 from .identity import AMBIGUOUS_INPUTS, MoleculeFileChanged
 from .input_preflight import SurfaceFileChanged
@@ -4170,17 +4173,19 @@ class AdsorptionApp:
 
     def _set_table_columns(self):
         columns = tuple(self.tree.cget("columns"))
+        pose = self._run_metadata.get("pose_comparison")
+        self.tree.heading("axis", text="实测 C→O 倾角 / °" if pose else "实测 1→2 轴角 / °")
         order = self._valid_column_order(self._column_order) or list(columns)
         if self.full_columns.get():
             displayed = tuple(order)
         elif self._custom_columns:
             displayed = tuple(name for name in self._custom_columns if name in columns)
-        elif self._run_metadata.get("pose_comparison"):
+        elif pose:
             displayed = ("checked", "candidate", "pose_variant", "distance", "mode", "axis")
         else:
             compact = ("mode", "surface", "distance", "flags")
             displayed = ("checked", "candidate", *(name for name in order if name in compact))
-        if not self._run_metadata.get("pose_comparison"):
+        if not pose:
             displayed = tuple(name for name in displayed if name != "pose_variant")
         self.tree.configure(displaycolumns=displayed)
 
@@ -4285,7 +4290,7 @@ class AdsorptionApp:
         }
         numeric = {
             "flags": lambda row: len(_flags(row)), "score": "placement_score",
-            "azimuth": "azimuth", "tilt": "tilt", "axis": "axis_tilt_degrees", "roll": "roll", "height": "height",
+            "azimuth": "azimuth", "tilt": "tilt", "axis": visible_axis_tilt, "roll": "roll", "height": "height",
             "distance": "min_surface_distance", "candidate": "candidate_id",
         }
 
@@ -4457,7 +4462,7 @@ class AdsorptionApp:
         first = self._page * self.page_size
 
         def number(row, field, precision=1):
-            value = row.get(field, "")
+            value = field(row) if callable(field) else row.get(field, "")
             if value is None or value == "":
                 return ""
             try:
@@ -4476,7 +4481,8 @@ class AdsorptionApp:
                 Path(filename).name, row.get("binding_mode", ""), row.get("surface_side", ""), _compact(row.get("anchor_indices", "")), _contact_summary(row),
                 str(len(_flags(row))), row.get("site_type", ""), row.get("site_index", ""), anchor,
                 _compact(row.get("local_environment", "")), number(row, "placement_score", 3), row.get("repair_of", ""),
-                row.get("conformer_id", ""), number(row, "azimuth"), number(row, "tilt"), number(row, "axis_tilt_degrees", 2), number(row, "roll"),
+                row.get("conformer_id", ""), number(row, "azimuth"), number(row, "tilt"),
+                number(row, visible_axis_tilt, 6 if row.get("pose_variant") else 2), number(row, "roll"),
                 number(row, "height", 2), number(row, "min_surface_distance", 3),
                 row.get("display_id", row.get("candidate_id", index + 1)), _surface_elements(row),
                 "☑" if str(row.get("file")) in self._checked_files else "☐",

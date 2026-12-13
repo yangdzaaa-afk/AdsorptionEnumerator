@@ -13,7 +13,7 @@ import math
 from pathlib import Path, PurePosixPath, PureWindowsPath
 
 from .backend_config import BackendOptions, is_resumable_screening
-from .result_labels import label
+from .result_labels import label, visible_axis_tilt
 
 VIEWS = {"recommended": "推荐结构", "original": "全部几何初态", "endpoints": "模型终点",
          "reactive": "反应性终点", "nonphysical": "非物理终点",
@@ -54,8 +54,9 @@ def matches_hypothesis(row, query):
         tokens.add("修复")
     if "periodic_image_close_contact" in (decoded(row.get("flags"), []) or []):
         tokens.add("自像")
-    if row.get("axis_tilt_degrees") not in (None, ""):
-        tokens.add(f"{float(row['axis_tilt_degrees']):.0f}°")
+    angle = visible_axis_tilt(row)
+    if angle not in (None, ""):
+        tokens.add(f"{float(angle):.0f}°")
     return set(terms) <= {s.casefold() for s in tokens}
 
 
