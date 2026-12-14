@@ -65,14 +65,13 @@ def test_revealing_region_options_keeps_selection_and_returns_to_substrate(app):
     assert app._settings_snapshot() == before
 
 
-def test_molecule_shortcuts_need_canvas_focus_and_keep_explicit_state(app):
+def test_native_placeholder_cannot_edit_the_molecule_with_legacy_shortcuts(app):
     app.draw_molecule()
     root = app.root
     root.update()
     editor = app._molecule_editor
     record = {"symbol": "C", "x": 150, "y": 160, "charge": -1, "radicals": 1, "hydrogens": 0}
     editor.restore({"atoms": [record], "bonds": [], "anchors": [0]})
-    editor.select({0})
     entry = app._entries["adsorbate"]
     entry.focus_force()
     root.update()
@@ -83,7 +82,5 @@ def test_molecule_shortcuts_need_canvas_focus_and_keep_explicit_state(app):
     root.update()
     editor.canvas.event_generate("<KeyPress-n>")
     root.update()
-    assert editor.drawing["atoms"] == [{**record, "symbol": "N"}]
-    assert editor.drawing["anchors"] == [0]
-    editor.undo()
     assert editor.drawing["atoms"] == [record]
+    assert editor.drawing["anchors"] == [0]

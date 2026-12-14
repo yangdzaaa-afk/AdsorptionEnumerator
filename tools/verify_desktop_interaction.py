@@ -265,90 +265,35 @@ def run(evidence, work, *, record=False, large_text=False):
             assert ids == app.values["selected_site_ids"].get().split(",")
             app.draw_molecule()
             editor = app._molecule_editor
-            editor.restore(drawing_from_source("smiles:CO"))
-            editor.fit_view()
-            editor.select({0})
-            editor.canvas.focus_force()
-            root.update()
-            measure("keyboard_C_to_N", lambda: editor.canvas.event_generate("<KeyPress-n>"),
-                    lambda: editor.drawing["atoms"][0]["symbol"] == "N")
-            assert inspect_drawing(editor.drawing)["formula"] == "H3NO"
-            editor.clear()
-
-            def click_canvas(x, y):
-                editor.canvas.event_generate("<ButtonPress-1>", x=x, y=y)
-                editor.canvas.event_generate("<ButtonRelease-1>", x=x, y=y)
-
-            editor.ring_buttons["苯"].invoke()
-            wait_for(root, lambda: editor.tool.get() == "环模板")
-            x, y = editor.canvas.winfo_width() // 2, editor.canvas.winfo_height() // 2
-            editor.canvas.event_generate("<Motion>", x=x, y=y)
-            assert editor.canvas.find_withtag("hover")
-            measure("place_benzene_on_canvas", lambda: click_canvas(x, y), lambda: len(editor.drawing["atoms"]) == 6)
-            edge = editor.drawing["bonds"][0]
-            a, b = [editor.drawing["atoms"][edge[key]] for key in ("i", "j")]
-            mid_x, mid_y = editor.screen_point((a["x"] + b["x"]) / 2, (a["y"] + b["y"]) / 2)
-            x = round(mid_x - editor.canvas.canvasx(0))
-            y = round(mid_y - editor.canvas.canvasy(0))
-            measure("fuse_ring_on_existing_bond", lambda: click_canvas(x, y),
-                    lambda: len(editor.drawing["atoms"]) == 10)
-            assert inspect_drawing(editor.drawing)["formula"] == "C10H8"
-            editor.choose_tool("选择/移动")
-            editor.fit_view()
-            sketch = json.dumps(editor.drawing, sort_keys=True)
-            zoom = editor.zoom
-            x, y = editor.canvas.winfo_width() // 2, editor.canvas.winfo_height() // 2
-            measure("zoom_drawing", lambda: editor.canvas.event_generate("<MouseWheel>", x=x, y=y, delta=120),
-                    lambda: editor.zoom > zoom)
-            assert json.dumps(editor.drawing, sort_keys=True) == sketch
-            editor.fit_view()
-            capture("03a-ring-fusion")
-            root.geometry(compact_size)
-            wait_for(root, lambda: root.winfo_width() == min(820, width) and root.winfo_height() == min(690, height))
-            editor.fit_view()
-            capture("03b-drawing-compact")
-            viewport_sizes["compact_drawing"] = [editor.canvas.winfo_width(), editor.canvas.winfo_height()]
-            for button in (*editor.tool_buttons.values(), *editor.bond_buttons.values(), *editor.ring_buttons.values()):
-                assert button.winfo_viewable() and button.winfo_width() >= button.winfo_reqwidth(), button.cget("text")
-            root.geometry(f"{width}x{height}")
-            wait_for(root, lambda: (root.winfo_width(), root.winfo_height()) == (width, height))
-            editor.clear()
-            editor.choose_bond("单键")
-            x, y = editor.canvas.winfo_width() // 2, editor.canvas.winfo_height() // 2
-
-            def draw_hydroxide():
-                editor.element_buttons["O"].invoke()
-                click_canvas(x, y)
-                assert editor.atom_status.get().startswith("O  #1")
-                editor.charge.set("-1")
-                editor.property_fields[0].event_generate("<<ComboboxSelected>>")
-                editor.hydrogens.set("1")
-                editor.property_fields[2].event_generate("<<ComboboxSelected>>")
-                editor.multiplicity_entry.insert(0, "1")
-                editor.tool_buttons["吸附锚点"].invoke()
-                click_canvas(x, y)
-                assert app.next_molecule_button.cget("text") == "核对化学身份"
-                app.next_molecule_button.invoke()
-
-            measure("draw_and_verify_hydroxide", draw_hydroxide, lambda: editor.checked_revision == editor.revision)
-            for detail in ("电荷 -1", "H 数 1", "多重度 1", "锚点 [1]"):
-                assert detail in editor.status.get()
-            assert app.next_molecule_button.cget("text") == "生成三维并使用"
+            from adsorption_support.ketcher_chemistry import initial_payload
+            wait_for(root, lambda: editor._ketcher.view is not None)
+            embedded = editor._ketcher
+            # Drive the real embedded component rather than the removed Tk canvas.
+            wait_for(root, lambda: embedded.session.draft.is_file())
+            molecule = initial_payload(drawing_from_source("smiles:[OH-]"))["molblock"]
+            embedded.view.evaluate("window.aeLoadKet(" + json.dumps(molecule) + ")")
+            wait_for(root, lambda: embedded.dirty)
+            editor.multiplicity.set("1")
+            measure("verify_embedded_hydroxide", editor.check,
+                    lambda: editor.checked_revision == editor.revision)
+            assert inspect_drawing(editor.drawing)["charge"] == -1
+            assert inspect_drawing(editor.drawing)["hydrogens"] == 1
+            assert "多重度 1" in editor.status.get()
             capture("03-charged-drawing")
             root.geometry(compact_size)
             wait_for(root, lambda: (root.winfo_width(), root.winfo_height()) == (min(820, width), min(690, height)))
-            editor.fit_view()
-            capture("03c-identity-compact")
-            assert editor.status_text.winfo_viewable() and editor.status_text.yview() == (0.0, 1.0)
-            assert editor.status.get() == editor.status_text.get("1.0", "end-1c")
+            capture("03b-drawing-compact")
+            viewport_sizes["compact_drawing"] = [editor.canvas.winfo_width(), editor.canvas.winfo_height()]
+            assert str(app.workspaces[str(app.basic_tab)].left) not in app.workspaces[str(app.basic_tab)].panes()
             assert editor.canvas.winfo_height() >= 100
             root.geometry(f"{width}x{height}")
             wait_for(root, lambda: (root.winfo_width(), root.winfo_height()) == (width, height))
             measure("charged_drawing_to_3d", app.next_molecule_button.invoke,
-                    lambda: app.molecule_preview._image is not None and "锚点 #1" in app.molecule_preview.info_text.get())
+                    lambda: app.molecule_view_visible and app.molecule_preview._image is not None)
             assert app.values["molecular_charge"].get() == "-1"
-            assert app._parsed_molecule[1]["identity"]["spin_multiplicity"] == 1
             assert app.collect_config()["options"]["molecular_multiplicity"] == 1
+            mapping = app._input_contexts["molecule"]["input_indices"]
+            app._input_atom_picked({"poscar_index": mapping.index(1) + 1}, "molecule")
             assert app.values["anchors"].get() == "1"
             assert app.next_molecule_button.cget("text") == "生成设置 →"
             capture("04-anchors")

@@ -154,15 +154,18 @@ def hint(widget, text):
 class WorkspacePanes(ttk.Panedwindow):
     """Keep a single center widget mounted while showing or collapsing its side panels."""
 
-    def __init__(self, parent, widths=(255, 275)):
+    def __init__(self, parent, widths=(255, 275), *, sides=("left", "right")):
         super().__init__(parent, orient="horizontal")
         self.widths = list(widths)
         self.left = ttk.Frame(self, width=widths[0])
         self.center = ttk.Frame(self, width=380)
         self.right = ttk.Frame(self, width=widths[1])
-        self.add(self.left, weight=0)
+        self.sides = tuple(sides)
+        if "left" in self.sides:
+            self.add(self.left, weight=0)
         self.add(self.center, weight=1)
-        self.add(self.right, weight=0)
+        if "right" in self.sides:
+            self.add(self.right, weight=0)
         self.bind("<ButtonRelease-1>", self._remember_widths, add="+")
         self.bind("<Map>", self._layout, add="+")
         self.bind("<Configure>", self._resized, add="+")
@@ -204,7 +207,8 @@ class WorkspacePanes(ttk.Panedwindow):
 
     def toggle(self, side=None):
         panes = self.panes()
-        targets = (side,) if side else (self.left, self.right)
+        available = tuple(getattr(self, name) for name in self.sides)
+        targets = tuple(target for target in ((side,) if side else available) if target in available)
         hide = any(str(target) in panes for target in targets)
         for target in targets:
             if hide and str(target) in self.panes():

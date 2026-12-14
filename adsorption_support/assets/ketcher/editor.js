@@ -81,7 +81,7 @@ fetch("api/initial").then(response => response.json()).then(initial => {
   initialState = initial;
   localStorage.setItem("ketcher-language", initial.language);
   $("language").value = initial.language;
-  frame.src = "ketcher/index.html?disableMacromoleculesEditor=true";
+  frame.src = "ketcher/index.html?disableMacromoleculesEditor=true&hiddenControls=about,help";
 }).catch(e => error("绘图未能载入。" + e.message));
 $("spin").addEventListener("input", changed);
 window.aeReview = async () => {

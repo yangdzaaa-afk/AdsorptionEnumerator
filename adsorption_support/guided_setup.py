@@ -133,10 +133,12 @@ def build_preparation(app):
     from .desktop_workbench import WorkspacePanes
     from .gui import make_embedded_preview
 
-    panes = WorkspacePanes(app.basic_tab, widths=(250, 235))
+    panes = WorkspacePanes(app.basic_tab, widths=(0, 300), sides=("right",))
     panes.pack(fill="both", expand=True)
     app.workspaces[str(app.basic_tab)] = panes
-    molecule = ttk.LabelFrame(panes.left, text="本次吸附物", padding=8)
+    right = ttk.Frame(panes.right, padding=(8, 0, 3, 0))
+    right.pack(fill="both", expand=True)
+    molecule = ttk.LabelFrame(right, text="本次吸附物", padding=8)
     molecule.pack(fill="x", pady=(0, 8))
     app.molecule_input_card = molecule
     _input_field(app, molecule, "adsorbate", "名称、SMILES、CAS 或文件", ("选文件…", app._browse_molecule))
@@ -172,11 +174,9 @@ def build_preparation(app):
         host.grid(row=0, column=0, sticky="nsew")
     app.preparation_preview = preview_host
     app.molecule_view_visible = False
-    drawing_tools = ttk.Frame(panes.left)
 
     def show_drawing():
         app.molecule_view_visible = False
-        drawing_tools.pack(fill="x")
         electron.pack_forget()
         drawing_properties.pack(fill="x")
         edit_host.tkraise()
@@ -187,7 +187,6 @@ def build_preparation(app):
     def show_molecule():
         app.molecule_view_visible = True
         app._molecule_editor.set_workspace_visible(False)
-        drawing_tools.pack_forget()
         drawing_properties.pack_forget()
         electron.pack(fill="x", pady=(14, 0))
         preview_host.tkraise()
@@ -218,12 +217,9 @@ def build_preparation(app):
         app.molecule_preview.display["show_labels"].set(True)
     app.molecule_preview.pack(fill="both", expand=True)
     app.molecule_preview.clear("输入分子或从画布生成三维。")
-    right = ttk.Frame(panes.right, padding=(8, 0, 3, 0))
-    right.pack(fill="both", expand=True)
     drawing_properties = ttk.Frame(right)
-    drawing_tools.pack(fill="x")
     drawing_properties.pack(fill="x")
-    app.build_molecule_editor(edit_host, (drawing_tools, drawing_properties))
+    app.build_molecule_editor(edit_host, drawing_properties)
     electron = ttk.Frame(right)
     electron.columnconfigure(1, weight=1)
     app._entry(electron, 0, "molecular_charge", "净电荷", width=6)

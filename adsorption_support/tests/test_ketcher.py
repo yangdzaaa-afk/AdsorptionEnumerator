@@ -2,7 +2,6 @@
 import hashlib
 from http.client import HTTPConnection
 import json
-import zipfile
 
 import numpy as np
 import pytest
@@ -135,7 +134,7 @@ def test_bridge_validates_each_return_preserves_draft_and_has_no_external_origin
         session.close()
 
 
-def test_verified_local_runtime_never_downloads_and_tampering_is_detected(tmp_path, monkeypatch):
+def test_verified_local_runtime_is_read_only_and_tampering_is_detected(tmp_path):
     target = tmp_path / "installed"
     target.mkdir()
     contents = {"index.html": b"<html></html>", "LICENSE": b"Apache-2.0", "NOTICE": b"EPAM"}
@@ -144,21 +143,33 @@ def test_verified_local_runtime_never_downloads_and_tampering_is_detected(tmp_pa
     receipt = {"archive_sha256": runtime.ARCHIVE_SHA256,
                "files": {name: hashlib.sha256(data).hexdigest() for name, data in contents.items()}}
     (target / "ae-package.json").write_text(json.dumps(receipt), encoding="utf-8")
-    monkeypatch.setattr(runtime, "_download", lambda *_args: pytest.fail("Offline reopening tried a download"))
     assert runtime.ensure_runtime(target) == target
     (target / "index.html").write_text("changed", encoding="utf-8")
     assert not runtime.verified(target)
+    with pytest.raises(ValueError, match="资源缺失或校验不符"):
+        runtime.ensure_runtime(target)
+    assert (target / "index.html").read_text(encoding="utf-8") == "changed"
 
 
-def test_archive_traversal_is_rejected_before_any_file_is_written(tmp_path, monkeypatch):
-    archive = tmp_path / "bad.zip"
-    with zipfile.ZipFile(archive, "w") as package:
-        package.writestr("../outside", "invalid")
-    monkeypatch.setattr(runtime, "ARCHIVE_SHA256", hashlib.sha256(archive.read_bytes()).hexdigest())
-    with pytest.raises(ValueError):
-        runtime.unpack(archive, tmp_path / "runtime")
-    assert not (tmp_path / "outside").exists()
-    assert not (tmp_path / "runtime").exists()
+def test_first_launch_uses_shipped_assets_with_no_network_or_user_cache(tmp_path, monkeypatch):
+    import socket
+    from urllib import request
+    from adsorption_support import task_store
+    from adsorption_support.ketcher_localization import BUNDLE, bilingual_bundle
+
+    def forbidden(*_args, **_kwargs):
+        pytest.fail("Bundled drawing assets attempted a network request")
+
+    monkeypatch.setattr(socket, "create_connection", forbidden)
+    monkeypatch.setattr(request, "urlopen", forbidden)
+    monkeypatch.setattr(task_store, "default_store_path", lambda: tmp_path / "fresh" / "tasks.json")
+    target = runtime.ensure_runtime()
+    assert target == runtime.BUNDLED_RUNTIME
+    assert "aeKetcherLanguage" in bilingual_bundle((target / BUNDLE).read_bytes()).decode()
+    assert not (tmp_path / "fresh").exists()
+    with pytest.raises(ValueError, match="重新安装完整程序"):
+        runtime.ensure_runtime(tmp_path / "missing")
+    assert not (tmp_path / "missing").exists()
 
 
 def test_official_chinese_resources_and_language_choice_survive_sessions(tmp_path):

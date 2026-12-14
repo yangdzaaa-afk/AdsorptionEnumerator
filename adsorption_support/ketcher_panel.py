@@ -4,7 +4,6 @@ from __future__ import annotations
 from copy import deepcopy
 import json
 import queue
-import sys
 import threading
 from tkinter import StringVar, messagebox, ttk
 
@@ -15,7 +14,7 @@ class KetcherPanel:
         self.session = self.view = None
         self.pending = None
         self.starting = self.enabled = self.dirty = self.visible = False
-        self.closed = self.attempted = self.want_basic = False
+        self.closed = self.attempted = False
         self.epoch = None
         self.events = queue.Queue()
         self.abort = threading.Event()
@@ -23,24 +22,31 @@ class KetcherPanel:
         self.deferred = []
         self.flushed = False
         self._close_callback = self._close_timer = None
-        self._geometry = []
         self.summary = StringVar(editor.window, value="在画布中绘制后核对化学身份。")
         from .ketcher_localization import LANGUAGES, stored_language
         self.language = StringVar(editor.window, value=LANGUAGES[stored_language(editor.directory)])
-        self.language_control = ttk.Combobox(editor.ketcher_button.master, textvariable=self.language,
-                                            values=tuple(LANGUAGES.values()), state="readonly", width=10)
-        self.language_control.pack(side="left", padx=8)
-        self.language_control.bind("<<ComboboxSelected>>", self.change_language)
         self.sidebar = ttk.LabelFrame(editor._drawing_right, text="本次绘图", padding=10)
-        ttk.Label(self.sidebar, textvariable=self.summary, wraplength=180, justify="left").pack(fill="x")
-        ttk.Label(self.sidebar, text="使用后在「三维与锚点」选择结合原子。", wraplength=180, justify="left").pack(fill="x", pady=(12, 0))
+        self.sidebar.pack(fill="x", before=editor._drawing_spin)
+        summary = ttk.Label(self.sidebar, textvariable=self.summary, wraplength=240, justify="left")
+        summary.pack(fill="x")
+        note = ttk.Label(self.sidebar, text="使用后在「三维与锚点」选择结合原子。", wraplength=240, justify="left")
+        note.pack(fill="x", pady=(8, 8))
+        self.sidebar.bind("<Configure>", lambda e: [w.configure(wraplength=max(100, e.width - 24))
+                                                   for w in (summary, note)])
+        self.language_control = ttk.Combobox(self.sidebar, textvariable=self.language,
+                                            values=tuple(LANGUAGES.values()), state="readonly", width=10)
+        self.language_control.pack(fill="x", pady=(0, 8))
+        self.language_control.bind("<<ComboboxSelected>>", self.change_language)
+        editor.ketcher_button = ttk.Button(self.sidebar, text="重新载入绘图", command=self.launch)
+        editor.ketcher_button.pack(fill="x", pady=2)
+        ttk.Button(self.sidebar, text="恢复绘图…", command=editor.restore_ketcher_draft).pack(fill="x", pady=2)
 
     def workspace(self, visible):
         self.visible = bool(visible)
         if self.view:
             self.view.show(self.visible and self.enabled)
         if (visible and not self.attempted and not self.editor.busy
-                and sys.platform == "darwin" and self.editor.canvas.winfo_viewable()):
+                and self.editor.canvas.winfo_viewable()):
             self.launch()
 
     @property
@@ -51,7 +57,7 @@ class KetcherPanel:
         if not isinstance(json.loads(content), dict) or len(content.encode("utf-8")) > 1_000_000:
             raise ValueError("KET 草稿无效或过大。")
         if self.view:
-            self.activate(True)
+            self.activate()
             self.view.evaluate("window.aeLoadKet && window.aeLoadKet(" + json.dumps(content) + ")")
 
     def launch(self):
@@ -64,7 +70,7 @@ class KetcherPanel:
             self.accept(packet)
             return
         if self.view:
-            self.activate(True)
+            self.activate()
             self.view.focus()
             return
         if self.starting:
@@ -74,15 +80,15 @@ class KetcherPanel:
         drawing, directory, inbox, abort = deepcopy(editor.drawing), editor.directory, self.events, self.abort
         source = editor.source_text()
         editor.ketcher_button.configure(state="disabled", text="正在载入绘图…")
-        editor.status.set("正在载入内嵌 Ketcher。首次下载约 13 MB，之后离线使用。")
+        editor.status.set("正在载入分子绘图…")
 
         def prepare():
             session = None
             try:
                 from .ketcher_bridge import KetcherSession
                 from .ketcher_host import prepare_webview
-                from .ketcher_runtime import ensure_runtime, cache_path
-                library = prepare_webview(cache_path())
+                from .ketcher_runtime import ensure_runtime, host_cache_path
+                library = prepare_webview(host_cache_path())
                 runtime = ensure_runtime()
                 if abort.is_set():
                     return
@@ -111,32 +117,15 @@ class KetcherPanel:
         if self.timer is None and not self.closed:
             self.timer = self.editor.timer_host.after(50, self.poll)
 
-    def activate(self, enabled):
+    def activate(self):
         editor = self.editor
-        self.enabled = bool(enabled)
-        if enabled:
-            if not self._geometry:
-                for widget in (*editor._basic_tool_rows, *editor._drawing_side_widgets, *editor._basic_view_buttons):
-                    if widget.winfo_manager() == "pack":
-                        self._geometry.append((widget, widget.pack_info()))
-                        widget.pack_forget()
-            self.sidebar.pack(fill="x", before=editor._drawing_spin)
-            self.summary.set("Ketcher 已就绪。画完后核对身份，再生成三维。")
-        else:
-            self.sidebar.pack_forget()
-            for widget, options in self._geometry:
-                widget.pack(**options)
-            self._geometry.clear()
+        if not self.enabled:
+            self.summary.set("画布已就绪。画完后核对身份，再生成三维。")
+        self.enabled = True
+        editor.loading_label.place_forget()
         if self.view:
-            self.view.show(self.visible and enabled)
-        editor.ketcher_button.configure(text="Ketcher 绘图", state="normal")
-
-    def basic(self):
-        if self.dirty and self.view:
-            self.want_basic = True
-            self.review()
-            return
-        self.activate(False)
+            self.view.show(self.visible)
+        editor.ketcher_button.configure(text="继续当前绘图", state="normal")
 
     def review(self):
         if self.view:
@@ -146,8 +135,8 @@ class KetcherPanel:
         editor = self.editor
         if self.epoch != editor._input_epoch:
             self.pending = packet
-            editor.ketcher_button.configure(text="载入 Ketcher 草稿…", state="normal")
-            editor.status.set("当前分子已更换。绘图草稿保留，点「载入 Ketcher 草稿」可明确载入。")
+            editor.ketcher_button.configure(text="载入保留的草稿…", state="normal")
+            editor.status.set("当前分子已更换。绘图草稿保留，点「载入保留的草稿」可明确载入。")
             return
         if editor.busy:
             self.deferred.append(packet)
@@ -163,9 +152,6 @@ class KetcherPanel:
                          f"锚点 {info['anchors'] or '请在三维中选择'}")
         editor.status.set(f"已核对 {info['formula']}。多重度 {info['spin_multiplicity'] or '未知'}；可以生成三维。")
         editor._update_actions()
-        if self.want_basic:
-            self.want_basic = False
-            self.activate(False)
         if packet.get("type") == "return":
             editor.accept()
 
@@ -181,9 +167,10 @@ class KetcherPanel:
                 pass
             else:
                 self.starting = False
-                editor.ketcher_button.configure(text="Ketcher 绘图", state="normal")
+                editor.ketcher_button.configure(text="重试载入绘图", state="normal")
                 if error:
                     editor.status.set(f"内嵌绘图未能载入：{error}")
+                    self.summary.set(editor.status.get())
                 else:
                     try:
                         from .ketcher_host import InlineWebView
@@ -191,12 +178,13 @@ class KetcherPanel:
                         self.session = session
                         session.initial["language"] = next(k for k, v in LANGUAGES.items() if v == self.language.get())
                         self.view = InlineWebView(editor.canvas, library, session.url + "?embedded=1")
-                        self.activate(True)
-                        editor.status.set("已载入内嵌 Ketcher。可选模板、在键上并环、编辑电荷和立体键。")
+                        self.activate()
+                        editor.status.set("可选模板、在键上并环、编辑电荷和立体键。")
                     except Exception as exc:
                         session.close()
                         self.session = None
                         editor.status.set(f"内嵌绘图未能载入：{exc}")
+                        self.summary.set(editor.status.get())
         if self.deferred and not editor.busy:
             packets, self.deferred = self.deferred, []
             for packet in packets:

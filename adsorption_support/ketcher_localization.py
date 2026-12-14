@@ -53,7 +53,7 @@ def official_resources():
         raw = (RESOURCE_DIR / (name + ".json")).read_bytes()
         blob = b"blob " + str(len(raw)).encode("ascii") + b"\0" + raw
         if hashlib.sha1(blob).hexdigest() != digest:
-            raise ValueError("Ketcher 官方中文资源校验不符。")
+            raise ValueError("绘图工具的中文资源校验不符。")
         resources[name] = json.loads(raw)
     return resources
 
@@ -61,10 +61,10 @@ def official_resources():
 @lru_cache(maxsize=1)
 def bilingual_bundle(content):
     if hashlib.sha256(content).hexdigest() != BUNDLE_SHA256:
-        raise ValueError("Ketcher 国际化适配器与绘图组件版本不符。")
+        raise ValueError("绘图工具的语言适配器与组件版本不符。")
     source = content.decode("utf-8")
     if source.count(MARKER) != 1:
-        raise ValueError("Ketcher 国际化入口不匹配。")
+        raise ValueError("绘图工具的语言入口不匹配。")
     resources = json.dumps(official_resources(), ensure_ascii=False, separators=(",", ":"))
     adapter = (
         'Eh["zh-CN"]=' + resources + ';Mh.push({code:"zh-CN",label:"简体中文"});'

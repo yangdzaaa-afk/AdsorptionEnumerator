@@ -906,8 +906,8 @@ class AdsorptionApp:
 
     def _focus_molecule_input(self):
         panes = self.workspaces[str(self.basic_tab)]
-        if str(panes.left) not in panes.panes():
-            panes.toggle(panes.left)
+        if str(panes.right) not in panes.panes():
+            panes.toggle(panes.right)
         self.root.after_idle(self._entries["adsorbate"].focus_set)
 
     def _open_generation_settings(self):
@@ -990,7 +990,7 @@ class AdsorptionApp:
                 "result": self.result.get("output") if self.result else None,
                 "panels": panels,
                 "settings_scroll": self._form_canvases[str(self.enumeration_tab)].yview()[0],
-                "drawing": editor.drawing, "drawing_source": editor.import_text.get(),
+                "drawing": editor.drawing,
                 "drawing_applied": not editor.has_draft,
                 "molecule_3d": self.molecule_view_visible,
                 "queue_inputs": queue_inputs,
@@ -1033,7 +1033,6 @@ class AdsorptionApp:
         if isinstance(drawing, dict) and not editor.busy:
             try:
                 editor.restore(drawing, applied=saved.get("drawing_applied") is True)
-                editor.import_text.set(saved.get("drawing_source", ""))
             except (KeyError, TypeError, ValueError, IndexError, tk.TclError):
                 editor.clear()
         if isinstance(saved.get("surface_camera"), dict):
@@ -2556,7 +2555,7 @@ class AdsorptionApp:
         self.notebook.select(self.basic_tab)
         self.show_drawing()
 
-    def build_molecule_editor(self, host, sidebars):
+    def build_molecule_editor(self, host, sidebar):
         from .molecule_editor import MoleculeEditor
         from .task_store import default_store_path
         directory = default_store_path().parent / "drawn_molecules"
@@ -2575,7 +2574,7 @@ class AdsorptionApp:
                 self.preview_molecule_input()
         self._molecule_editor = MoleculeEditor(self.root, directory, accepted,
             source="" if self._desktop_session.get("drawing") else self.values["adsorbate"].get(),
-            seed=lambda: self.values["seed"].get(), host=host, sidebars=sidebars,
+            seed=lambda: self.values["seed"].get(), host=host, sidebar=sidebar,
             on_state=self._drawing_state_changed)
         self._molecule_editor.source_text = lambda: self.values["adsorbate"].get()
 

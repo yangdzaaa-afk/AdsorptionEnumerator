@@ -1,6 +1,5 @@
-"""Native sketching and configuration selection use the actual desktop flow."""
+"""Validated drawing state and configuration selection use the desktop flow."""
 from copy import deepcopy
-from types import SimpleNamespace
 import json
 from threading import Event, current_thread
 import time
@@ -10,7 +9,6 @@ import pytest
 from adsorption_support import gui
 from adsorption_support.drawing_chemistry import drawing_from_source
 from adsorption_support.desktop_settings import recommended_values, effective_text, DESKTOP_PRESET
-from adsorption_support.molecule_editor import MoleculeEditor
 from adsorption_support.tests import test_gui as base_gui
 from adsorption_support.workflow_controls import fields, from_values
 
@@ -75,42 +73,6 @@ def wait(root, predicate):
     assert predicate()
 
 
-def test_sketch_draw_edit_anchor_undo_validate_and_accept_3d(ui_root, tmp_path):
-    accepted = []
-    editor = MoleculeEditor(ui_root, tmp_path, accepted.append)
-    try:
-        ui_root.update()
-        editor.element.set("N")
-        editor.press(SimpleNamespace(x=220, y=180))
-        editor.element.set("O")
-        editor.move(SimpleNamespace(x=290, y=180))
-        editor.release(SimpleNamespace(x=290, y=180))
-        assert len(editor.drawing["atoms"]) == 2
-        assert len(editor.drawing["bonds"]) == 1
-        assert editor.atom_status.get().startswith("N  #1")
-        assert editor.element.get() == "O"
-        editor.apply_atom()
-        assert editor.drawing["atoms"][0]["symbol"] == "N"
-        editor.tool.set("吸附锚点")
-        editor.press(SimpleNamespace(x=220, y=180))
-        assert editor.drawing["anchors"] == [0]
-        editor.undo()
-        assert editor.drawing["anchors"] == []
-        editor.redo()
-        assert editor.drawing["anchors"] == [0]
-        editor.check()
-        wait(ui_root, lambda: not editor.busy)
-        assert editor.checked_revision == editor.revision, editor.status.get()
-        assert "H 数 3" in editor.status.get()
-        editor.accept()
-        wait(ui_root, lambda: bool(accepted))
-        assert accepted[0]["anchors"] == [1]
-        assert accepted[0]["formula"] == "H3NO"
-        assert editor.closed
-    finally:
-        editor.close()
-
-
 def test_workbench_footer_guides_a_drawing_from_review_to_generation(ui_root, tmp_path, monkeypatch):
     from adsorption_support import task_store
 
@@ -123,9 +85,9 @@ def test_workbench_footer_guides_a_drawing_from_review_to_generation(ui_root, tm
     editor = app._molecule_editor
     assert app.next_molecule_button.cget("text") == "输入吸附物"
     panes = app.workspaces[str(app.basic_tab)]
-    panes.toggle(panes.left)
+    panes.toggle(panes.right)
     app.next_molecule_button.invoke()
-    assert str(panes.left) in panes.panes()
+    assert str(panes.right) in panes.panes()
 
     drawing = drawing_from_source("smiles:[OH-]")
     drawing["anchors"] = [0]
@@ -181,8 +143,8 @@ def test_drawing_spin_is_validated_and_applied_with_the_drawing(ui_root, tmp_pat
     assert editor.selected == 0
     assert editor.drawing["atoms"][0]["radicals"] == 0
     assert app.values["adsorbate"].get() == "name:CO2"
-    editor.radicals.set("1")
-    editor.apply_atom()
+    drawing["atoms"][0]["radicals"] = 1
+    editor.restore(drawing)
     editor.multiplicity_entry.insert(0, "1")
     app.next_molecule_button.invoke()
     wait(ui_root, lambda: not editor.busy)
@@ -207,57 +169,6 @@ def test_drawing_spin_is_validated_and_applied_with_the_drawing(ui_root, tmp_pat
     assert payload["spin_multiplicity"] == 2
     app.values["adsorbate"].set("name:CO2")
     assert app.values["molecular_multiplicity"].get() == ""
-
-
-def test_drawing_clipboard_restores_whole_spin_and_prompts_when_metadata_is_missing(ui_root, tmp_path, monkeypatch):
-    app = gui.create_app(ui_root, lambda **_kwargs: None, base_gui.settings.__wrapped__(tmp_path))
-    app.draw_molecule()
-    editor = app._molecule_editor
-    clipboard = []
-    monkeypatch.setattr(editor.canvas, "clipboard_clear", clipboard.clear)
-    monkeypatch.setattr(editor.canvas, "clipboard_append", clipboard.append)
-    monkeypatch.setattr(editor.canvas, "clipboard_get", lambda: clipboard[0])
-    drawing = drawing_from_source("[NH]O")
-    drawing.update(spin_multiplicity="2", anchors=[1])
-    editor.restore(drawing)
-    editor.select({1})
-    editor.copy_selection()
-    wait(ui_root, lambda: not editor.busy)
-    assert "AdsorptionAnchors" in clipboard[0]
-    assert "AdsorptionSpinMultiplicity" not in clipboard[0]
-
-    editor.select({0, 1})
-    editor.copy_selection()
-    wait(ui_root, lambda: not editor.busy)
-    full = clipboard[0]
-    assert "AdsorptionSpinMultiplicity" in full
-    editor.clear()
-    editor.paste()
-    wait(ui_root, lambda: not editor.busy)
-    assert editor.multiplicity.get() == "2" and editor.drawing["anchors"] == [1]
-
-    editor.paste()
-    wait(ui_root, lambda: not editor.busy)
-    assert editor.multiplicity.get() == ""
-    assert "合并" in editor.status.get() and "自旋多重度" in editor.status.get()
-    editor.undo()
-    assert editor.multiplicity.get() == "2"
-    app.next_molecule_button.invoke()
-    wait(ui_root, lambda: editor.checked_revision == editor.revision)
-    assert "多重度 2" in editor.status.get()
-    app.next_molecule_button.invoke()
-    wait(ui_root, lambda: app.molecule_view_visible and not editor.busy)
-    options = app.collect_config()["options"]
-    assert (options["molecular_multiplicity"], options["anchors"]) == (2, "2")
-
-    clipboard[:] = [full.split(">  <", 1)[0]]
-    app.draw_molecule()
-    editor.clear()
-    editor.paste()
-    wait(ui_root, lambda: not editor.busy)
-    assert editor.multiplicity.get() == ""
-    assert "核对自旋多重度" in editor.status.get()
-    assert app.values["molecular_multiplicity"].get() == "2"
 
 
 @pytest.mark.parametrize("change", ["replace_input", "new_task", "reuse_surface"])

@@ -8,6 +8,7 @@ from pathlib import Path
 import numpy as np
 from pymatgen.core import Lattice, Structure
 from pymatgen.io.vasp.inputs import Poscar
+from rdkit import Chem
 import pytest
 
 from adsorption_support import drawing_chemistry as drawing
@@ -166,13 +167,21 @@ def test_explicit_diatomic_choices_agree(program, tmp_path, raw, gas, other):
     def resolve(value):
         return program.resolve(value, tmp_path / "cache.json", offline=True, optimize=False)
 
-    for read in (resolve, drawing.drawing_from_source, drawing.drawing_from_clipboard):
+    for read in (resolve, drawing.drawing_from_source):
         with pytest.raises(ValueError, match=f"name:{raw}"):
             read(raw)
     for text, expected in ((f"name:{raw}", gas), (f"smiles:{raw}", other)):
         assert program.formula(resolve(text)[0]) == expected
         assert drawing.inspect_drawing(drawing.drawing_from_source(text))["formula"] == expected
     assert program.cli(["--cli", raw, "--poscar", str(CU), "--output-dir", str(tmp_path), "--offline"]) == 2
+
+
+def _write_graph_sdf(path, graph):
+    molecule = drawing.graph_from_drawing(graph)
+    molecule.SetProp("AdsorptionSpinMultiplicity", str(graph["spin_multiplicity"]))
+    molecule.SetProp("AdsorptionAnchors", " ".join(str(i + 1) for i in graph["anchors"]))
+    with Chem.SDWriter(str(path)) as writer:
+        writer.write(molecule)
 
 
 def test_mapped_oxygen_reference_can_be_explicitly_overridden(program, tmp_path):
@@ -182,7 +191,7 @@ def test_mapped_oxygen_reference_can_be_explicitly_overridden(program, tmp_path)
     graph = drawing.drawing_from_source("O₂")
     graph["spin_multiplicity"] = 1
     path = tmp_path / "oxygen.sdf"
-    path.write_text(drawing.drawing_to_clipboard(graph), encoding="utf-8")
+    _write_graph_sdf(path, graph)
     identity = program.resolve(str(path), tmp_path / "cache", True)[1]["identity"]
     assert identity["spin_multiplicity"] == 1 and "multiplicity_reference" not in identity
 
@@ -191,7 +200,7 @@ def test_direct_sdf_keeps_user_state_and_anchor_as_in_canvas(program, tmp_path):
     graph = drawing.drawing_from_source("O=CO")
     graph.update(anchors=[0], spin_multiplicity=1)
     path = tmp_path / "anchors.sdf"
-    path.write_text(drawing.drawing_to_clipboard(graph), encoding="utf-8")
+    _write_graph_sdf(path, graph)
     result = run(program, tmp_path / "out", path)
     meta = json.loads(Path(result["metadata"]).read_text(encoding="utf-8"))
     assert meta["molecular_spin_multiplicity"] == 1

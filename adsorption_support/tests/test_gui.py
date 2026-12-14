@@ -595,7 +595,7 @@ def test_minimum_window_keeps_form_and_result_controls_within_width(tk_root, set
 
 
 @pytest.mark.parametrize("enlarge_text", [False, True])
-def test_compact_toolbars_keep_workbench_menu_and_ring_templates_visible(tk_root, settings, enlarge_text):
+def test_compact_toolbars_keep_workbench_menu_and_embedded_host_visible(tk_root, settings, enlarge_text):
     from tkinter import font
 
     if enlarge_text:
@@ -614,7 +614,7 @@ def test_compact_toolbars_keep_workbench_menu_and_ring_templates_visible(tk_root
     for width in (820, min(1240, tk_root.winfo_screenwidth() - 40), 820):
         tk_root.geometry(f"{width}x690+12+12")
         tk_root.update()
-        for button in (*app.toolbar_buttons.values(), menu_button, *editor.ring_buttons.values()):
+        for button in (*app.toolbar_buttons.values(), menu_button):
             assert button.winfo_viewable(), button.cget("text")
             assert button.winfo_width() >= button.winfo_reqwidth(), button.cget("text")
             # A hosted Windows desktop can return no window for screen coordinates.

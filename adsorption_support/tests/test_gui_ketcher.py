@@ -99,9 +99,35 @@ def test_embedded_canvas_uses_existing_host_and_hides_with_workspace(app, tk_roo
     assert "aeHistory(false)" in panel.view.commands[-1]
     editor.redo()
     assert "aeHistory(true)" in panel.view.commands[-1]
-    panel.basic()
-    assert not panel.enabled and not panel.view.requested
-    assert all(w.winfo_manager() == "pack" for w in editor._basic_tool_rows)
+    summary = panel.summary.get()
+    editor.open_ketcher()
+    assert panel.enabled and panel.view.requested and panel.summary.get() == summary
+
+
+@pytest.mark.parametrize("size", ["1500x940", "1080x760", "820x690"])
+def test_only_embedded_editor_with_one_right_sidebar_survives_panel_restore(app, tk_root, size):
+    from tkinter import Canvas
+
+    tk_root.geometry(size)
+    tk_root.update()
+    panes = app.workspaces[str(app.basic_tab)]
+    editor = app._molecule_editor
+    assert not isinstance(editor.canvas, Canvas)
+    assert not editor.canvas.bind("<ButtonPress-1>")
+    assert not hasattr(editor, "show_basic_drawing")
+    assert str(panes.left) not in panes.panes()
+    assert str(app.molecule_input_card).startswith(str(panes.right))
+    assert str(editor._ketcher.sidebar).startswith(str(panes.right))
+    assert editor.canvas.winfo_width() > panes.right.winfo_width()
+    panes.toggle()
+    assert str(panes.right) not in panes.panes()
+    app._focus_molecule_input()
+    assert str(panes.right) in panes.panes()
+    app._desktop_session = app._desktop_snapshot()
+    app._restore_desktop_session()
+    panes.toggle(panes.left)
+    assert str(panes.left) not in panes.panes()
+    assert editor._ketcher.enabled
 
 
 def test_late_web_result_does_not_replace_new_input_or_clear_undo_history(app, tk_root):
@@ -127,6 +153,29 @@ def test_close_waits_for_the_current_web_draft_acknowledgement(app, tk_root):
     wait(tk_root, lambda: callbacks)
     assert panel.prepare_close(lambda: None)
     assert not panel.closed
+
+
+def test_load_error_stays_inline_and_retry_does_not_restore_a_basic_canvas(tk_root, tmp_path, monkeypatch):
+    def fail(*_args):
+        raise RuntimeError("宿主暂不可用")
+
+    monkeypatch.setattr(ketcher_host, "prepare_webview", fail)
+    monkeypatch.setattr(ketcher_host, "InlineWebView", InlineProbe)
+    monkeypatch.setattr(ketcher_runtime, "ensure_runtime", lambda: tmp_path)
+    value = gui.create_app(tk_root, lambda **_: {}, dict(gui.DEFAULTS, adsorbate=""))
+    editor = value._molecule_editor
+    editor.open_ketcher()
+    wait(tk_root, lambda: not editor._ketcher.starting)
+    assert editor._ketcher.view is None
+    assert "宿主暂不可用" in editor.status.get()
+    assert editor.loading_label.place_info()
+    assert editor.ketcher_button.cget("text") == "重试载入绘图"
+    monkeypatch.setattr(ketcher_host, "prepare_webview", lambda *_: tmp_path / "probe")
+    editor.ketcher_button.invoke()
+    wait(tk_root, lambda: editor._ketcher.view is not None)
+    assert not editor.loading_label.place_info()
+    assert editor.drawing == {"atoms": [], "bonds": [], "anchors": []}
+    editor.close()
 
 
 def test_reviewed_molecule_builds_actual_3d_and_unreviewed_edit_cancels_use(app, tk_root, tmp_path):

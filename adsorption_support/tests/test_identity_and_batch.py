@@ -63,7 +63,6 @@ def test_ambiguous_co_requires_explicit_species(program, tmp_path):
 def test_exact_hydroxide_and_radical_labels(program, tmp_path, value, charge):
     from adsorption_support import drawing_chemistry as drawing
     assert drawing.inspect_drawing(drawing.drawing_from_source(value))["charge"] == charge
-    assert drawing.inspect_drawing(drawing.drawing_from_clipboard(value))["charge"] == charge
     _, source = program.resolve(value, tmp_path / "cache.json", offline=True, optimize=False)
     assert source["identity"]["hydrogen_count"] == 1
     assert source["identity"]["molecular_charge"] == charge

@@ -7,3 +7,9 @@
 *.command text eol=lf
 *.bat text eol=crlf
 *.png binary
+
+# Preserve upstream bytes so release checksums work on every platform.
+adsorption_support/assets/ketcher/runtime/** linguist-vendored=true -text -diff
+adsorption_support/assets/ketcher/runtime/ae-package.json diff
+adsorption_support/assets/ketcher/runtime/LICENSE diff
+adsorption_support/assets/ketcher/runtime/NOTICE diff

@@ -15,7 +15,7 @@ import threading
 def prepare_webview(cache):
     """Compile the small system-WebKit adapter off the GUI thread."""
     if sys.platform != "darwin":
-        raise RuntimeError("当前平台尚未配置内嵌 WebView；基础画布仍可使用。")
+        raise RuntimeError("当前平台尚未配置内嵌绘图宿主。可通过右侧文本或分子文件输入，再检查三维。")
     compiler = shutil.which("clang")
     if not compiler:
         raise RuntimeError("内嵌绘图需要本机 Apple Command Line Tools。")
@@ -31,7 +31,7 @@ def prepare_webview(cache):
                 "-framework", "WebKit", "-mmacosx-version-min=12.0", str(source), "-o", str(output)],
                 capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=60)
             if result.returncode:
-                raise RuntimeError("本机 WebKit 适配器未能编译，基础画布保留。")
+                raise RuntimeError("本机内嵌绘图适配器未能编译。请检查 Apple Command Line Tools 后重试。")
             output.replace(library)
     return library
 
