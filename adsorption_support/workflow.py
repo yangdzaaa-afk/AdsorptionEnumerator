@@ -172,8 +172,9 @@ def validate_runtime(config):
     if options.postprocess and needs_soap and importlib.util.find_spec("dscribe") is None:
         missing.append("SOAP 需要 DScribe：安装 requirements-backend.txt")
     if "catkit" in options.site_backends and not options.catkit_python:
-        local = Path(options.catkit_path) if options.catkit_path else None
-        if not (local and (local / "catkit/__init__.py").is_file()) and importlib.util.find_spec("catkit") is None:
+        local = (Path(options.catkit_path).expanduser() if options.catkit_path else
+                 Path(__file__).resolve().parents[1] / ".backends" / "catkit")
+        if not (local / "catkit/__init__.py").is_file() and importlib.util.find_spec("catkit") is None:
             missing.append("CatKit 未安装：按 docs/BACKEND.zh-CN.md 安装 CatKit 0.5.4，或在流程设置修改位点来源")
     # Model readiness belongs to input-aware routing. One optional missing
     # model must not block geometry generation or another matching model.

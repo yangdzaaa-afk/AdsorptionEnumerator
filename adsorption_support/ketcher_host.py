@@ -14,6 +14,10 @@ import threading
 
 def prepare_webview(cache):
     """Compile the small system-WebKit adapter off the GUI thread."""
+    from .bundle_runtime import native_editor
+    bundled = native_editor()
+    if bundled is not None:
+        return bundled
     if sys.platform != "darwin":
         raise RuntimeError("当前平台尚未配置内嵌绘图宿主。可通过右侧文本或分子文件输入，再检查三维。")
     compiler = shutil.which("clang")

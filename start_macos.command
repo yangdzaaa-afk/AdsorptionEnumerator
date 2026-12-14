@@ -2,7 +2,9 @@
 SCRIPT_DIR="$(cd -- "$(dirname -- "$0")" && pwd)" || exit 1
 cd -- "$SCRIPT_DIR" || exit 1
 
-if [[ -x "$SCRIPT_DIR/.venv/bin/python" ]]; then
+if [[ -x "$SCRIPT_DIR/runtime/main/bin/python3.12" ]]; then
+    exec "$SCRIPT_DIR/runtime/main/bin/python3.12" -I -B "$SCRIPT_DIR/bundle_bootstrap.py" "$@"
+elif [[ -x "$SCRIPT_DIR/.venv/bin/python" ]]; then
     TASK_PYTHON="$SCRIPT_DIR/.venv/bin/python"
 elif [[ -n "${VIRTUAL_ENV:-}" && -x "$VIRTUAL_ENV/bin/python" ]]; then
     TASK_PYTHON="$VIRTUAL_ENV/bin/python"
