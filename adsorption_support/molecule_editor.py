@@ -1,7 +1,7 @@
-"""On-demand native 2D sketcher. Tk stays on the main thread.
+"""Workstation 2D drawing with inline Ketcher and a lightweight basic canvas.
 
 Chemistry validation, imports and 3D embedding run in a worker; the canvas
-only edits a plain graph. No browser runtime or network connection is needed.
+only edits a plain graph. The optional Ketcher component runs on local WebKit.
 """
 from __future__ import annotations
 
@@ -64,6 +64,7 @@ class MoleculeEditor:
             self.window.geometry("940x710")
             self.window.minsize(760, 610)
         self.directory, self.on_accept, self.seed = directory, on_accept, seed
+        self.source_text = lambda: source
         self.on_state = on_state
         self.drawing = {"atoms": [], "bonds": [], "anchors": []}
         self.history, self.future = [], []
@@ -74,6 +75,7 @@ class MoleculeEditor:
         self.checked_revision = None
         self.checked_valences = []
         self.events = queue.Queue()
+        self._input_epoch = 0
         # A superseded worker still finishes before the editor starts new work.
         self.busy = self.closed = False
         self.pending_operation = None
@@ -139,6 +141,7 @@ class MoleculeEditor:
                 field.bind(event, self.apply_atom)
             self.property_fields.append(field)
         spin = ttk.Frame(right, padding=(8, 0))
+        self._drawing_left, self._drawing_right, self._drawing_spin = left, right, spin
         spin.pack(fill="x", pady=(0, 8))
         ttk.Label(spin, text="绘图自旋多重度").pack(side="left", padx=(0, 6))
         self.multiplicity_entry = ttk.Entry(spin, textvariable=self.multiplicity, width=5)
@@ -191,6 +194,10 @@ class MoleculeEditor:
         for variable in (self.tool, self.order, self.element):
             variable.trace_add("write", self.refresh_tools)
         self.multiplicity.trace_add("write", self._edit_multiplicity)
+        self._drawing_side_widgets = tuple(w for p in (left, right) for w in p.winfo_children() if w is not spin)
+        from .ketcher_panel import KetcherPanel
+        self._ketcher = KetcherPanel(self)
+        self.canvas.bind("<Map>", lambda _event: self._ketcher.workspace(self._ketcher.visible), add=True)
         from .desktop_workbench import PALETTES
         background, panel, ink, muted, border, accent, selected = PALETTES["light"]
         self.recolor(dict(background=background, panel=panel, ink=ink, muted=muted,
@@ -214,7 +221,9 @@ class MoleculeEditor:
             # Reserve room to draw after the toolbars have wrapped.
             available = box.winfo_height() - 120 - 10
             capacity = max(1, min(4, available // status_font.metrics("linespace")))
-            text.configure(height=min(capacity, lines))
+            height = min(capacity, lines)
+            if int(text.cget("height")) != height:
+                text.configure(height=height)
             if lines > capacity:
                 scroll.pack(side="right", fill="y")
             else:
@@ -273,6 +282,7 @@ class MoleculeEditor:
         arrange_groups(row, drawing_tools, bond_tools)
 
         rings = ttk.Frame(box)
+        self._basic_tool_rows = (row, rings)
         rings.pack(fill="x", pady=(2, 5))
         for size in range(3, 9):
             label = f"{size} 元环"
@@ -302,7 +312,13 @@ class MoleculeEditor:
         icon(view, "放大", "放大画布", lambda: self.zoom_canvas(1.2))
         self.zoom_text = tk.StringVar(self.window, value="100%")
         ttk.Label(view, textvariable=self.zoom_text).pack(side="left", padx=3)
+        self.ketcher_button = ttk.Button(view, text="Ketcher 绘图", command=self.open_ketcher)
+        self.ketcher_button.pack(side="left", padx=(10, 0))
+        hint(self.ketcher_button, "模板库、并环、立体键、整理与旋转。首次下载约 13 MB，之后离线使用。")
         ttk.Button(view, text="自动排版", command=self.layout).pack(side="right")
+        self._basic_view_buttons = tuple(w for w in view.winfo_children() if w is not self.ketcher_button)
+        ttk.Button(view, text="基础画布", command=self.show_basic_drawing).pack(side="left", padx=4)
+        ttk.Button(view, text="恢复绘图…", command=self.restore_ketcher_draft).pack(side="left")
 
     def choose_element(self, symbol):
         if not self.busy:
@@ -365,6 +381,8 @@ class MoleculeEditor:
         else:
             self.drawing.pop("spin_multiplicity", None)
         self.changed()
+        if hasattr(self, "_ketcher"):
+            self._ketcher.spin(value)
 
     def checkpoint(self):
         self.history.append(deepcopy(self.drawing))
@@ -1013,6 +1031,9 @@ class MoleculeEditor:
         self.work("layout", lambda: _chemistry("layout_drawing", drawing))
 
     def undo(self):
+        if self._ketcher.enabled:
+            self._ketcher.history()
+            return
         if self.gesture is not None:
             self.cancel_gesture()
             return
@@ -1021,6 +1042,9 @@ class MoleculeEditor:
             self.restore(self.history.pop())
 
     def redo(self):
+        if self._ketcher.enabled:
+            self._ketcher.history(redo=True)
+            return
         if self.gesture is not None:
             self.cancel_gesture()
             return
@@ -1123,13 +1147,15 @@ class MoleculeEditor:
 
     @property
     def has_draft(self):
-        return bool(self.drawing["atoms"]) and self.revision != self._applied_revision
+        return self._ketcher.dirty or (bool(self.drawing["atoms"]) and self.revision != self._applied_revision)
 
     @property
     def saving(self):
         return self.pending_operation == "save"
 
     def _update_actions(self, *, saving_changed=False, save_error=None):
+        if hasattr(self, "_ketcher"):
+            self._ketcher.workspace(self._ketcher.visible)
         if not self.hosted:
             ready = bool(self.drawing["atoms"]) and not self.busy
             self.check_button.configure(state="normal" if ready else "disabled")
@@ -1139,10 +1165,32 @@ class MoleculeEditor:
             self.on_state(saving_changed=saving_changed, save_error=save_error)
 
     def supersede_save(self):
+        self._input_epoch += 1
         if self.saving:
             self.pending_operation = None
             self.status.set("已切换当前吸附物。绘图仍在画布中。")
             self._update_actions(saving_changed=True)
+
+    def open_ketcher(self):
+        self._ketcher.launch()
+
+    def show_basic_drawing(self):
+        self._ketcher.basic()
+
+    def set_workspace_visible(self, visible):
+        self._ketcher.workspace(visible)
+
+    def restore_ketcher_draft(self):
+        if not self._ketcher.view:
+            self.status.set("请先载入 Ketcher 绘图，再恢复 KET 草稿。")
+            return
+        path = filedialog.askopenfilename(parent=self.window, initialdir=self.directory,
+                                          filetypes=(("Ketcher 绘图", "*.ket"),))
+        if path:
+            try:
+                self._ketcher.load_draft(Path(path).read_text(encoding="utf-8"))
+            except (OSError, ValueError) as error:
+                self.status.set(f"草稿未能读取：{error}")
 
     def work(self, operation, callback):
         if self.busy:
@@ -1178,6 +1226,9 @@ class MoleculeEditor:
             self.import_graph(path)
 
     def check(self):
+        if self._ketcher.enabled:
+            self._ketcher.review()
+            return
         if self.busy:
             return
         self._applied_revision = None
@@ -1185,6 +1236,9 @@ class MoleculeEditor:
         self.work("check", lambda: _chemistry("inspect_drawing", drawing))
 
     def accept(self):
+        if self._ketcher.enabled and self._ketcher.dirty:
+            self._ketcher.review()
+            return
         if self.checked_revision != self.revision:
             return
         try:
@@ -1213,6 +1267,10 @@ class MoleculeEditor:
             self._refresh_atom_properties()
             if pending is None:
                 self._update_actions()
+                return
+            if operation == "save" and self._ketcher.unreviewed:
+                self.status.set("绘图已在生成三维期间变动，已保留新草稿。请重新核对。")
+                self._update_actions(saving_changed=True)
                 return
             if error:
                 if operation in {"check", "save"} and isinstance(value, int):
@@ -1261,6 +1319,8 @@ class MoleculeEditor:
                 self._applied_revision = self.revision
                 self._queue_summary()
                 self.on_accept(value)
+                if self._ketcher.enabled:
+                    self._ketcher.epoch = self._input_epoch
                 if not self.hosted:
                     self.close()
                     return
@@ -1273,6 +1333,7 @@ class MoleculeEditor:
         if self.closed:
             return
         self.closed = True
+        self._ketcher.close()
         if self._summary_timer is not None:
             self.timer_host.after_cancel(self._summary_timer)
         if self.poll_id is not None:

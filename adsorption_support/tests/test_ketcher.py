@@ -1,0 +1,190 @@
+"""Scientific and lifecycle checks for the offline embedded molecule editor."""
+import hashlib
+from http.client import HTTPConnection
+import json
+import zipfile
+
+import numpy as np
+import pytest
+from rdkit import Chem
+
+from adsorption_support import ketcher_runtime as runtime
+from adsorption_support.drawing_chemistry import drawing_from_source, graph_from_drawing, save_drawing
+from adsorption_support.ketcher_bridge import KetcherSession
+from adsorption_support.ketcher_chemistry import checked_payload, from_ketcher, initial_payload
+
+
+def ket(count=1):
+    return json.dumps({"root": {"nodes": [{"$ref": "mol0"}] * count},
+                       "mol0": {"type": "molecule"}})
+
+
+def request(smiles="c1ccccc1"):
+    graph = Chem.MolFromSmiles(smiles)
+    return {"ket": ket(), "molblock": Chem.MolToMolBlock(graph, forceV3000=True), "spin": ""}
+
+
+def chemical_identity(graph):
+    graph = Chem.RemoveHs(Chem.Mol(graph))
+    for atom in graph.GetAtoms():
+        atom.SetAtomMapNum(0)
+    return Chem.MolToSmiles(graph, isomericSmiles=True)
+
+
+@pytest.mark.parametrize("smiles", ["[OH-]", "[OH]", "[C-]#[O+]", "[13CH3]O", "F[C@](Cl)(Br)I",
+                                    "F/C=C/F", "F/C=C\\F", "c1ncc[nH]1", "c1ccc2ccccc2c1",
+                                    *("C1"+"C"*(n-1)+"1" for n in range(3, 9))])
+def test_chemical_identity_survives_actual_mol_to_3d(smiles, tmp_path):
+    drawing, summary = checked_payload(request(smiles), {})
+    original = Chem.MolFromSmiles(smiles)
+    assert chemical_identity(graph_from_drawing(drawing)) == chemical_identity(original)
+    output = save_drawing(drawing, tmp_path, seed=20261214)
+    graph = Chem.MolFromMolFile(output["path"], removeHs=False)
+    assert chemical_identity(graph) == chemical_identity(original)
+    assert Chem.GetFormalCharge(graph) == summary["charge"]
+    assert sum(a.GetNumRadicalElectrons() for a in graph.GetAtoms()) == summary["radicals"]
+    assert len(Chem.GetMolFrags(graph)) == 1
+    assert summary["spin_multiplicity"] is None
+    assert np.isfinite(graph.GetConformer().GetPositions()).all()
+
+
+def test_maps_preserve_anchors_only_with_proven_atom_correspondence():
+    drawing = drawing_from_source("NCCO")
+    drawing.update(anchors=[0, 3], spin_multiplicity=1)
+    initial = initial_payload(drawing)
+    graph = Chem.MolFromMolBlock(initial["molblock"], removeHs=False)
+    graph = Chem.RenumberAtoms(graph, [3, 2, 1, 0])
+    new, info = from_ketcher(Chem.MolToMolBlock(graph, forceV3000=True), spin="1", previous=initial["previous"])
+    assert new["anchors"] == [3, 0] and info["spin_multiplicity"] == 1
+    graph.GetAtomWithIdx(0).SetAtomMapNum(0)
+    new, info = from_ketcher(Chem.MolToMolBlock(graph), previous=initial["previous"])
+    assert not new["anchors"] and info["spin_multiplicity"] is None
+    assert initial["previous"]["anchors"] == drawing["anchors"]
+    assert drawing["atoms"][0]["map"] == 1
+
+
+@pytest.mark.parametrize("smiles", ["CC.O", "*CC", "C~N"])
+def test_unsupported_chemistry_fails_without_guessing(smiles):
+    with pytest.raises(ValueError):
+        checked_payload(request(smiles), {})
+
+
+def test_reaction_annotation_and_bad_multiplicity_are_not_silently_imported():
+    data = request()
+    for document in (
+        {"root": {"nodes": []}},
+        {"root": {"nodes": [{"type": "text", "text": "CO"}]}},
+        {"root": {"nodes": [{"$ref": "mol0"}], "connections": [1]}, "mol0": {"type": "molecule"}},
+    ):
+        with pytest.raises(ValueError):
+            checked_payload({**data, "ket": json.dumps(document)}, {})
+    with pytest.raises(ValueError):
+        checked_payload({**request("[OH]"), "spin": "1"}, {})
+    with pytest.raises(ValueError):
+        checked_payload({**data, "spin": "1.5"}, {})
+    with pytest.raises(ValueError):
+        from_ketcher(None)
+
+
+def http(session, path, data=None, **headers):
+    client = HTTPConnection("127.0.0.1", session.server.server_port, timeout=3)
+    if data is not None:
+        payload = json.dumps(data, ensure_ascii=False).encode("utf-8")
+        headers = {"Content-Type": "application/json", "X-Editor-Session": session.token,
+                   "Origin": session.origin, **headers}
+        client.request("POST", "/" + session.token + "/" + path, body=payload, headers=headers)
+    else:
+        client.request("GET", "/" + session.token + "/" + path, headers=headers)
+    response = client.getresponse()
+    status, body = response.status, response.read()
+    client.close()
+    return status, body
+
+
+def test_bridge_validates_each_return_preserves_draft_and_has_no_external_origin(tmp_path):
+    session = KetcherSession(tmp_path, {"atoms": [], "bonds": [], "anchors": []}, tmp_path / "drafts")
+    try:
+        status, page = http(session, "")
+        assert status == 200 and b"editor.js" in page
+        assert http(session, "api/initial")[0] == 200
+        assert http(session, "api/review", request(), Origin="https://example.org")[0] == 403
+        assert http(session, "api/review", request(), **{"X-Editor-Session": "wrong"})[0] == 403
+        assert http(session, "../metadata.json")[0] == 404
+        status, body = http(session, "api/review", request())
+        assert status == 200, body
+        reviewed = json.loads(body)
+        assert reviewed["formula"] == "C6H6"
+        assert session.events.get(timeout=1)["type"] == "review"
+        assert session.draft.is_file()
+        assert http(session, "api/draft", {"ket": "[]", "molblock": ""})[0] == 422
+        assert session.events.get(timeout=1)["type"] == "error"
+        assert http(session, "api/review", {**request(), "ket": ket(2)})[0] == 422
+        assert session.events.get(timeout=1)["type"] == "error"
+        assert session.draft.is_file()
+        assert http(session, "api/return", {**request("C1CCCCC1"), "proof": reviewed["proof"]})[0] == 422
+        assert session.events.get(timeout=1)["type"] == "error"
+        assert http(session, "api/return", {**request(), "proof": reviewed["proof"]})[0] == 200
+        packet = session.events.get(timeout=1)
+        assert packet["type"] == "return" and len(packet["drawing"]["atoms"]) == 6
+        assert http(session, "api/dirty", {})[0] == 200
+        assert session.events.get(timeout=1) == {"type": "dirty"}
+        # One Ketcher instance continues editing after using a structure.
+        assert http(session, "api/review", request("c1ccc2ccccc2c1"))[0] == 200
+        assert session.events.get(timeout=1)["info"]["formula"] == "C10H8"
+    finally:
+        session.close()
+
+
+def test_verified_local_runtime_never_downloads_and_tampering_is_detected(tmp_path, monkeypatch):
+    target = tmp_path / "installed"
+    target.mkdir()
+    contents = {"index.html": b"<html></html>", "LICENSE": b"Apache-2.0", "NOTICE": b"EPAM"}
+    for name, data in contents.items():
+        (target / name).write_bytes(data)
+    receipt = {"archive_sha256": runtime.ARCHIVE_SHA256,
+               "files": {name: hashlib.sha256(data).hexdigest() for name, data in contents.items()}}
+    (target / "ae-package.json").write_text(json.dumps(receipt), encoding="utf-8")
+    monkeypatch.setattr(runtime, "_download", lambda *_args: pytest.fail("Offline reopening tried a download"))
+    assert runtime.ensure_runtime(target) == target
+    (target / "index.html").write_text("changed", encoding="utf-8")
+    assert not runtime.verified(target)
+
+
+def test_archive_traversal_is_rejected_before_any_file_is_written(tmp_path, monkeypatch):
+    archive = tmp_path / "bad.zip"
+    with zipfile.ZipFile(archive, "w") as package:
+        package.writestr("../outside", "invalid")
+    monkeypatch.setattr(runtime, "ARCHIVE_SHA256", hashlib.sha256(archive.read_bytes()).hexdigest())
+    with pytest.raises(ValueError):
+        runtime.unpack(archive, tmp_path / "runtime")
+    assert not (tmp_path / "outside").exists()
+    assert not (tmp_path / "runtime").exists()
+
+
+def test_official_chinese_resources_and_language_choice_survive_sessions(tmp_path):
+    from adsorption_support.ketcher_localization import official_resources, save_language, stored_language
+    resource = official_resources()
+    assert set(resource) == {"common", "toolbar", "toolbars", "dialogs", "components", "settings"}
+    assert resource["toolbar"]["menu"]["settings"] == "设置"
+    assert resource["toolbar"]["tools"]["flipHorizontal"] == "水平翻转"
+    directory = tmp_path / "molecules"
+    assert stored_language(directory) == "zh-CN"
+    save_language(directory, "en")
+    assert stored_language(directory) == "en"
+    with pytest.raises(ValueError):
+        save_language(directory, "unknown")
+    assert stored_language(directory) == "en"
+    session = KetcherSession(tmp_path, {"atoms": [], "bonds": [], "anchors": []}, directory)
+    try:
+        assert json.loads(http(session, "api/initial")[1])["language"] == "en"
+        assert http(session, "api/language", {"language": "zh-CN"})[0] == 200
+        assert session.events.get(timeout=1) == {"type": "language", "language": "zh-CN"}
+        assert stored_language(directory) == "zh-CN"
+    finally:
+        session.close()
+
+
+def test_language_adapter_refuses_another_bundle():
+    from adsorption_support.ketcher_localization import bilingual_bundle
+    with pytest.raises(ValueError, match="版本不符"):
+        bilingual_bundle(b"unverified script")

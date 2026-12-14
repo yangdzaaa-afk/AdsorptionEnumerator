@@ -180,11 +180,13 @@ def build_preparation(app):
         electron.pack_forget()
         drawing_properties.pack(fill="x")
         edit_host.tkraise()
+        app._molecule_editor.set_workspace_visible(True)
         app._molecule_editor.canvas.focus_set()
         app._update_molecule_action()
 
     def show_molecule():
         app.molecule_view_visible = True
+        app._molecule_editor.set_workspace_visible(False)
         drawing_tools.pack_forget()
         drawing_properties.pack_forget()
         electron.pack(fill="x", pady=(14, 0))

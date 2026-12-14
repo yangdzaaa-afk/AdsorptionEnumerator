@@ -841,6 +841,9 @@ class AdsorptionApp:
         if not hasattr(self, "back_to_setup_button"):
             return
         selected = self.notebook.select()
+        editor = getattr(self, "_molecule_editor", None)
+        if editor is not None:
+            editor.set_workspace_visible(selected == str(self.basic_tab) and not self.molecule_view_visible)
         if (selected == str(self.enumeration_tab) and getattr(self, "_site_panel", None) is not None
                 and self._can_accept_drop()):
             self._apply_pending_site_scope()
@@ -2574,6 +2577,7 @@ class AdsorptionApp:
             source="" if self._desktop_session.get("drawing") else self.values["adsorbate"].get(),
             seed=lambda: self.values["seed"].get(), host=host, sidebars=sidebars,
             on_state=self._drawing_state_changed)
+        self._molecule_editor.source_text = lambda: self.values["adsorbate"].get()
 
     def _drawing_state_changed(self, *, saving_changed=False, save_error=None):
         if not hasattr(self, "next_molecule_button"):
@@ -4941,6 +4945,9 @@ class AdsorptionApp:
 
     def close(self):
         if self._closing or self._destroyed:
+            return
+        editor = getattr(self, "_molecule_editor", None)
+        if editor is not None and not editor._ketcher.prepare_close(self.close):
             return
         self._closing = True
         summary_cancel = getattr(self, "_summary_cancel", None)

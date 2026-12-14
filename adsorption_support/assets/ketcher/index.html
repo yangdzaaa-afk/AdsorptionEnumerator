@@ -1,0 +1,43 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>分子绘图 · AdsorptionEnumerator</title>
+<link rel="stylesheet" href="editor.css">
+<script src="editor.js" defer></script>
+</head>
+<body>
+<header>
+  <div class="brand"><svg aria-hidden="true" width="34" height="34" viewBox="0 0 32 32"><path d="M16 3 27 9v14L16 29 5 23V9Z M16 3v10l11 10M16 13 5 23" fill="none" stroke="currentColor" stroke-width="1.7"/><circle cx="16" cy="13" r="3" fill="currentColor"/></svg>
+    <div><h1>分子绘图</h1><p>AdsorptionEnumerator <span>／</span> Ketcher 3.21</p></div>
+  </div>
+  <div class="actions">
+    <select id="language" aria-label="绘图语言 / Drawing language"><option value="zh-CN">简体中文</option><option value="en">English</option></select>
+    <a id="save" class="button" href="api/draft-file" download="molecule.ket" aria-disabled="true">保存绘图</a>
+    <button id="review" disabled>核对化学身份</button>
+    <button id="apply" class="primary" disabled>返回工作台 <span aria-hidden="true">↗</span></button>
+  </div>
+</header>
+<main>
+  <section class="drawing" aria-label="分子结构绘图"><iframe id="editor" title="Ketcher 分子编辑器"></iframe>
+    <div class="canvas-status"><span id="activity" role="status">正在载入离线绘图工具…</span><span class="local"><i></i>本机处理</span></div>
+  </section>
+  <aside aria-label="分子核对">
+    <div class="panel-heading"><span class="eyebrow">本次吸附物</span><h2 id="formula">待绘制</h2><p id="summary">画完后核对物种，再返回工作台。</p></div>
+    <dl>
+      <div><dt>总电荷</dt><dd id="charge">—</dd></div>
+      <div><dt>氢原子</dt><dd id="hydrogen">—</dd></div>
+      <div><dt>自由基电子</dt><dd id="radical">—</dd></div>
+      <div><dt>立体化学</dt><dd id="stereo">—</dd></div>
+    </dl>
+    <label class="field" for="spin">自旋多重度 <span>未知时留空</span><input id="spin" type="number" min="1" step="1" placeholder="未指定"></label>
+    <div class="identity"><span class="eyebrow">已核对的 SMILES</span><p id="smiles">—</p></div>
+    <div class="next"><strong>下一步选吸附锚点</strong><p id="anchors">返回后在工作台检查三维结构，并点选实际结合的原子。</p></div>
+    <p id="error" role="alert"></p>
+    <details class="help"><summary>绘图提示</summary><p>选环模板，在已有键上放置可并环。长按带小三角的工具可切换类型。</p><p>单次返回一个具体分子。R 基团和缩写请先展开，反应图可保存为绘图草稿。</p><p>绘图自动保留在本机，可用「保存绘图」另存 KET，并从 Ketcher 的打开工具继续编辑。</p></details>
+  </aside>
+</main>
+<footer><span>⌘ / Ctrl Z 撤销 · 1 / 2 / 3 切换键级 · Esc 回到选择</span><span id="checkpoint">绘图会保留为独立草稿</span></footer>
+</body>
+</html>
