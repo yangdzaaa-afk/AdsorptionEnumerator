@@ -125,6 +125,28 @@ def drawing_from_source(value):
     return drawing_from_molecule(molecule)
 
 
+def drawing_from_resolved(molecule, source):
+    """Use the resolver's explicit graph and atom order for the paired 2D view."""
+    from .conformers import _from_molblock
+    block = molecule.properties.get("source_molblock")
+    if block:
+        graph = _from_molblock(molecule, block)
+    elif source.get("smiles"):
+        graph = Chem.MolFromSmiles(source["smiles"])
+        if graph is None:
+            raise ValueError("分子来源没有可读取的确定分子图。")
+        graph = Chem.AddHs(graph)
+        graph = _from_molblock(molecule, Chem.MolToMolBlock(graph))
+    else:
+        raise ValueError("坐标文件未提供确定的键；请导入带键的 MOL/SDF 后编辑二维。")
+    drawing = drawing_from_molecule(graph)
+    identity = source.get("identity") or {}
+    spin = identity.get("spin_multiplicity")
+    if spin is not None:
+        drawing["spin_multiplicity"] = spin
+    return drawing
+
+
 def drawing_from_molecule(molecule, *, keep_layout=False):
     # Convert the molecule's stereo assignments into wedge and hash directions.
     anchors, declared = sdf_declarations(molecule)

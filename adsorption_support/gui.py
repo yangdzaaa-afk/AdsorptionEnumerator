@@ -2330,6 +2330,11 @@ class AdsorptionApp:
             }.get(kind, "结构正在更新，显示完成后再点选。"))
         values = {field: self.values[field].get()
                   for field in ("surface_region_indices", "anchors", "required_anchor_indices")}
+        editor = getattr(self, "_molecule_editor", None)
+        if editor and getattr(editor, "linked_source", None) == self.values["adsorbate"].get():
+            from .input_selection import explicit_indices
+            editor._ketcher.sync_anchors(explicit_indices(values["anchors"]) or (),
+                                        explicit_indices(values["required_anchor_indices"]) or ())
         for kind, preview in (("surface", getattr(self, "input_preview", None)),
                               ("molecule", getattr(self, "molecule_preview", None))):
             set_selection = getattr(preview, "set_selection", None)
@@ -2503,7 +2508,8 @@ class AdsorptionApp:
         if value == previous:
             return
         if field == "adsorbate":
-            self._molecule_editor.supersede_save()
+            if not getattr(self, "_applying_drawing", False):
+                self._molecule_editor.supersede_save()
         invalidated_fields = {"surface_region_indices"} if field == "poscar" else {"anchors", "required_anchor_indices"}
         self._input_pick_undo = [(name, old) for name, old in getattr(self, "_input_pick_undo", [])
                                  if name not in invalidated_fields]
@@ -2562,21 +2568,40 @@ class AdsorptionApp:
         def accepted(value):
             if self._closing or self._destroyed:
                 return
-            self.values["adsorbate"].set(value["path"])
+            self._molecule_editor.linked_source = value["path"]
+            required = tuple(self._molecule_editor.drawing.get("required_anchors", []))
+            self._applying_drawing = True
+            try:
+                self.values["adsorbate"].set(value["path"])
+            finally:
+                self._applying_drawing = False
             # Input trace first clears previous atom identities, then apply
             # the drawing's own order before newly added explicit H atoms.
             self.values["molecular_charge"].set(str(value["charge"]))
             spin = value["spin_multiplicity"]
             self.values["molecular_multiplicity"].set("" if spin is None else str(spin))
             self.values["anchors"].set(",".join(map(str, value["anchors"])) or "heavy")
+            self.values["required_anchor_indices"].set(",".join(str(i + 1) for i in required))
             self.status.set(f"已导入绘制分子 {value['formula']}；请核对三维结构和自旋多重度。")
             if self.notebook.select() == str(self.basic_tab):
-                self.preview_molecule_input()
+                self.preview_molecule_input(show=not value.get("automatic", False))
         self._molecule_editor = MoleculeEditor(self.root, directory, accepted,
             source="" if self._desktop_session.get("drawing") else self.values["adsorbate"].get(),
             seed=lambda: self.values["seed"].get(), host=host, sidebar=sidebar,
             on_state=self._drawing_state_changed)
         self._molecule_editor.source_text = lambda: self.values["adsorbate"].get()
+        self._molecule_editor.on_dirty = self._drawing_preview_changed
+
+    def _drawing_preview_changed(self, error=None):
+        editor = self._molecule_editor
+        if editor._ketcher.epoch != editor._input_epoch:
+            return
+        self._molecule_preview_revision += 1
+        self._molecule_loaded_key = None
+        message = f"二维绘图暂不能转为三维：{error}" if error else "二维已修改，正在同步三维结构…"
+        self._clear_input_preview(message, "molecule")
+        self.molecule_status.set(message)
+        self._refresh_start_state()
 
     def _drawing_state_changed(self, *, saving_changed=False, save_error=None):
         if not hasattr(self, "next_molecule_button"):
@@ -2940,14 +2965,26 @@ class AdsorptionApp:
             self.molecule_status.set("输入分子后可在三维结构上点选锚点。")
             self._clear_input_preview("输入或绘制分子后，在这里核对三维结构和锚点。", "molecule")
 
-    def preview_molecule_input(self):
+    def preview_molecule_input(self, *, show=True):
         if self._closing:
             return
-        self.show_molecule_view()
+        if show:
+            self.show_molecule_view()
+        editor = self._molecule_editor
+        if (editor._ketcher.enabled and editor._ketcher.epoch == editor._input_epoch
+                and (editor.has_draft or editor.saving)):
+            if show:
+                self._clear_input_preview("正在把当前二维绘图同步到三维…", "molecule")
+                editor._ketcher.request_3d()
+            return
         if self._molecule_issue() or not self.values["adsorbate"].get().strip():
             self._show_missing_molecule()
             return
         if getattr(self, "_molecule_loaded_key", None) == self._identity_key() and self._input_contexts.get("molecule"):
+            if show:
+                self._input_preview_kind = self._input_requested_kind = "molecule"
+                self._input_display_context = self._input_contexts["molecule"]
+                self._sync_input_selection()
             return
         self._input_requested_kind = "molecule"
         self._input_preview_request = None
@@ -2960,11 +2997,11 @@ class AdsorptionApp:
 
     def _launch_molecule_preview(self):
         self._molecule_after_id = None
-        if self._closing or not self.molecule_view_visible:
+        if self._closing:
             return
         parsed = getattr(self, "_parsed_molecule", None)
         if parsed is None or self._identity_ready_key != self._identity_key():
-            self.molecule_status.set("正在识别分子。请检查左侧身份提示。")
+            self.molecule_status.set("正在识别分子。请检查右侧身份提示。")
             return
         if self._molecule_worker is not None and self._molecule_worker.is_alive():
             self._molecule_after_id = self.root.after(100, self._launch_molecule_preview)
@@ -3035,6 +3072,9 @@ class AdsorptionApp:
             self.surface_check_label.configure(foreground="#B42318" if state == "error" else "")
         molecule = self.values["adsorbate"].get().strip()
         can_start = ready and surface_ready and molecule and not self._molecule_issue() and not self._molecule_editor.saving
+        editor = self._molecule_editor
+        if editor._ketcher.epoch == editor._input_epoch and editor._ketcher.unreviewed:
+            can_start = False
         self.start_button.configure(state="normal" if can_start and self._can_accept_drop() else "disabled")
 
     def _queue_identity_parse(self, *_args):
@@ -3109,6 +3149,12 @@ class AdsorptionApp:
                 identity = {**source["identity"], "formula": formula,
                             "source_file_identity": source.get("source_file_identity")}
                 events.put(("parsed_molecule", (revision, key, molecule, source)))
+                try:
+                    from .drawing_chemistry import drawing_from_resolved
+                    drawing = drawing_from_resolved(molecule, source)
+                    events.put(("source_drawing", (revision, key, drawing)))
+                except ValueError as drawing_error:
+                    events.put(("source_drawing", (revision, key, str(drawing_error))))
                 events.put(("identity_preview", (revision, key, identity, None)))
             except Exception as error:
                 events.put(("identity_preview", (revision, key, None, str(error))))
@@ -3131,8 +3177,7 @@ class AdsorptionApp:
             if identity.get("sdf_anchors") and self.values["anchors"].get() == "heavy":
                 self.values["anchors"].set(",".join(map(str, identity["sdf_anchors"])))
             self._update_identity(identity, input_preview=True)
-            if getattr(self, "molecule_view_visible", False):
-                self.preview_molecule_input()
+            self.preview_molecule_input(show=False)
         self._update_molecule_action()
         self._update_generation_inputs()
         self._refresh_start_state()
@@ -3142,6 +3187,11 @@ class AdsorptionApp:
             return False
         if self._molecule_editor.saving:
             self.status.set("正在从绘图生成三维吸附物，请等待完成。")
+            return False
+        editor = self._molecule_editor
+        if editor._ketcher.epoch == editor._input_epoch and editor._ketcher.unreviewed:
+            self.show_drawing()
+            self.status.set("当前二维绘图尚未同步。请修正绘图，等待三维更新后再生成。")
             return False
         issue = self._molecule_issue()
         if issue or not self.values["adsorbate"].get().strip():
@@ -3757,6 +3807,15 @@ class AdsorptionApp:
                 revision, key, molecule, source = payload
                 if revision == self._identity_revision and key == self._identity_key():
                     self._parsed_molecule = (molecule, source)
+            elif kind == "source_drawing":
+                revision, key, drawing = payload
+                editor = self._molecule_editor
+                if (revision == self._identity_revision and key == self._identity_key()
+                        and key[0] != getattr(editor, "linked_source", None)):
+                    if isinstance(drawing, dict):
+                        editor._ketcher.sync_source(drawing)
+                    else:
+                        editor.status.set(f"当前三维输入无法无损转换为二维：{drawing}")
             elif kind == "components":
                 revision, key, path, components = payload
                 if revision == self._identity_revision and key == self._identity_key():
@@ -3791,7 +3850,7 @@ class AdsorptionApp:
                     else:
                         self.molecule_status.set(status)
                         self._molecule_loaded_key = self._identity_key()
-                        self.molecule_preview.load(path, metadata_path=metadata, camera_key=f"molecule|{self._identity_key()[0]}")
+                        self.molecule_preview.load(path, metadata_path=metadata, camera_key="molecule|linked")
             elif kind == "input_preview_error":
                 preview_kind, revision, message = payload
                 request_field = "_input_preview_request_surface" if preview_kind == "surface" else "_input_preview_request"

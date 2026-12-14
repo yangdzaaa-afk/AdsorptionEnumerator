@@ -104,7 +104,8 @@ def test_start_button_requires_the_current_surface_to_pass(state):
     app = SimpleNamespace(resolver_callback=None, values={"adsorbate": Value("name:CO2")},
                           _surface_generation_state=lambda: (state, state),
                           _can_accept_drop=lambda: True, _molecule_issue=lambda: None,
-                          _molecule_editor=SimpleNamespace(saving=False),
+                          _molecule_editor=SimpleNamespace(saving=False, _input_epoch=0,
+                              _ketcher=SimpleNamespace(epoch=0, unreviewed=False)),
                           surface_check_text=Value(""), start_button=Mock(),
                           running=False, _selection_busy=False, _closing=False)
     gui.AdsorptionApp._refresh_start_state(app)
@@ -133,12 +134,14 @@ def test_only_latest_molecular_preview_can_set_hash_and_sdf_anchors(tmp_path):
     app._identity_revision, app._closing = 2, False
     app._update_identity, app._update_molecule_action = Mock(), Mock()
     app._update_generation_inputs, app._refresh_start_state = Mock(), Mock()
+    app.preview_molecule_input = Mock()
     app._apply_pending_site_scope = lambda: True
     app._settings_snapshot = lambda: {k: v.get() for k, v in app.values.items()}
     confirmed = {"path": settings["adsorbate"], "sha256": "a"*64, "size_bytes": 100}
     key = app._identity_key()
     app._accept_identity_preview(2, key, {"source_file_identity": confirmed, "sdf_anchors": [2]}, None)
     app._accept_identity_preview(1, key, {"source_file_identity": {}, "sdf_anchors": [1]}, None)
+    app.preview_molecule_input.assert_called_once_with(show=False)
     app._surface_validation = {"status": "ready", "source_file_identity": {"sha256": "b"*64}}
     config = app.collect_config()
     assert config["confirmed_surface_file"] == app._surface_validation["source_file_identity"]

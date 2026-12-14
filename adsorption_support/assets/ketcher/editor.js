@@ -8,8 +8,10 @@ if (embedded) {
   $("apply").innerHTML = "生成三维并使用";
 }
 let ketcher, ready = false, revision = 0, verified = null, snapshot = null, saving;
-let pendingLoad = Promise.resolve();
+let pendingLoad = Promise.resolve(), syncing, sourceEpoch = 0, replacing = false;
 let initialState;
+let markReady;
+const initialized = new Promise(resolve => { markReady = resolve; });
 window.aeDirty = false;
 const tell = text => { $("activity").textContent = text; };
 const error = text => { $("error").textContent = text; if(text) tell(text); };
@@ -25,13 +27,15 @@ function changed() {
   $("summary").textContent = "绘图已变动，请重新核对化学身份。";
   for (const id of ["charge","hydrogen","radical","stereo","smiles"]) $(id).textContent = "—";
   clearTimeout(saving); saving = setTimeout(saveDraft, 300);
-  api("dirty", {}).catch(e => error(e.message));
+  api("dirty", {revision, source_epoch:sourceEpoch}).catch(e => error(e.message));
+  clearTimeout(syncing);
+  if (embedded) syncing = setTimeout(() => window.aeReview(true), 650);
 }
-async function saveDraft() {
+async function saveDraft(checkpoint = false) {
   if (!ready) return;
   try {
     const ket = await ketcher.getKet();
-    const result = await api("draft", {ket});
+    const result = await api("draft", {ket, checkpoint});
     $("save").setAttribute("aria-disabled","false");
     $("checkpoint").textContent = "草稿已保留在本机";
     return result;
@@ -50,15 +54,18 @@ async function init() {
   ready = true;
   try {
     const initial = initialState;
+    sourceEpoch = initial.source_epoch || 0;
     if (initial.molblock) await ketcher.setMolecule(initial.molblock);
     $("spin").value = initial.spin || "";
     ketcher.editor.subscribe("change", () => {
+      if (replacing) return;
       $("spin").value = "";
       changed();
     });
     $("review").disabled = false;
     tell("先选模板，再在已有键上并环。长按工具可展开更多类型。");
     await saveDraft();
+    markReady();
   } catch(e) { ready = false; error(e.message); tell("绘图工具未能初始化，请从工作台重开。"); }
 }
 window.addEventListener("message", event => {
@@ -81,18 +88,22 @@ fetch("api/initial").then(response => response.json()).then(initial => {
   initialState = initial;
   localStorage.setItem("ketcher-language", initial.language);
   $("language").value = initial.language;
-  frame.src = "ketcher/index.html?disableMacromoleculesEditor=true&hiddenControls=about,help";
+  frame.src = "ketcher/index.html?disableMacromoleculesEditor=true&hiddenControls=about,help,miew";
 }).catch(e => error("绘图未能载入。" + e.message));
 $("spin").addEventListener("input", changed);
-window.aeReview = async () => {
+window.aeReview = async (automatic = false) => {
   await pendingLoad;
-  const at = revision;
+  if (!ready) return;
+  clearTimeout(syncing);
+  const at = revision, epoch = sourceEpoch;
   $("review").disabled = true; $("apply").disabled = true; error("");
   try {
     tell("正在核对分子图、电荷、氢数和立体化学…");
     const molblock = await ketcher.getMolfile("v3000");
     const ket = await ketcher.getKet();
-    const data = {molblock, ket, spin:$("spin").value};
+    const data = {molblock, ket, spin:$("spin").value, revision:at, source_epoch:epoch,
+                  automatic:automatic === true};
+    if (at !== revision || epoch !== sourceEpoch) return;
     const result = await api("review", data);
     if (at !== revision) { tell("绘图已变动，请重新核对。"); return; }
     snapshot = data; verified = result;
@@ -109,16 +120,33 @@ window.aeReview = async () => {
   } catch(e) { tell("请修正绘图后重新核对。"); error(e.message); }
   finally { $("review").disabled = !ready; }
 };
-$("review").addEventListener("click", window.aeReview);
+$("review").addEventListener("click", () => window.aeReview());
 window.aeSetSpin = value => { $("spin").value = value; changed(); };
 window.aeHistory = redo => { if (ready) redo ? ketcher.editor.redo() : ketcher.editor.undo(); };
+window.aeSetMolecule = payload => {
+  pendingLoad = pendingLoad.then(async () => {
+    await initialized;
+    await saveDraft(true);
+    replacing = true;
+    clearTimeout(syncing);
+    try {
+      sourceEpoch = payload.source_epoch;
+      await ketcher.setMolecule(payload.molblock || "");
+      $("spin").value = payload.spin || "";
+      revision++; verified = snapshot = null;
+      window.aeDirty = false;
+      await saveDraft();
+    } finally { replacing = false; }
+  });
+  return pendingLoad;
+};
 window.aeLoadKet = value => {
-  pendingLoad = (async () => {
-    if (!ready) return;
+  pendingLoad = pendingLoad.then(async () => {
+    await initialized;
     await saveDraft();
     try { await ketcher.setMolecule(value); changed(); }
     catch(e) { error(e.message); }
-  })();
+  });
   return pendingLoad;
 };
 $("apply").addEventListener("click", async () => {

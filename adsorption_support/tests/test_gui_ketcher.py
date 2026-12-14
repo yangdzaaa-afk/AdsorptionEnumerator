@@ -193,3 +193,57 @@ def test_reviewed_molecule_builds_actual_3d_and_unreviewed_edit_cancels_use(app,
     editor.accept()
     assert not editor.busy and app.values["adsorbate"].get() == str(path)
     assert "aeReview" in editor._ketcher.view.commands[-1]
+
+
+def test_automatic_2d_sync_builds_3d_without_switching_away_from_drawing(app, tk_root):
+    editor = app._molecule_editor
+    panel = editor._ketcher
+    panel.session.events.put(dict(packet("c1ccc2ccccc2c1"), automatic=True,
+                                  revision=2, source_epoch=editor._input_epoch))
+    wait(tk_root, lambda: not editor.busy and app.values["adsorbate"].get().endswith(".mol"))
+    from rdkit import Chem
+    graph = Chem.MolFromMolFile(app.values["adsorbate"].get(), removeHs=False)
+    assert graph.GetNumAtoms() == 18 and graph.GetConformer().Is3D()
+    assert not app.molecule_view_visible and panel.view.requested
+    assert panel.epoch == editor._input_epoch
+    # An out-of-order snapshot cannot replace a later edit or its 3D source.
+    original = app.values["adsorbate"].get()
+    panel.session.events.put({"type": "dirty", "revision": 4, "source_epoch": editor._input_epoch})
+    panel.session.events.put(dict(packet("[OH-]"), automatic=True,
+                                  revision=3, source_epoch=editor._input_epoch))
+    wait(tk_root, lambda: panel.dirty)
+    assert app.values["adsorbate"].get() == original
+    assert app.molecule_preview.message == "二维已修改，正在同步三维结构…"
+    assert not app._can_start_generation()
+    app.preview_molecule_input()
+    assert panel.want_3d and "aeReview" in panel.view.commands[-1]
+    panel.session.events.put(dict(packet("[OH-]"), automatic=True,
+                                  revision=4, source_epoch=editor._input_epoch))
+    wait(tk_root, lambda: not editor.busy and app.values["molecular_charge"].get() == "-1")
+    assert app.molecule_view_visible and not panel.want_3d
+
+
+def test_input_to_2d_keeps_independent_draft_and_3d_anchor_round_trip(app, tk_root):
+    editor = app._molecule_editor
+    panel = editor._ketcher
+    panel.dirty = True
+    old = deepcopy(editor.drawing)
+    editor.supersede_save()
+    current = drawing_from_source("O=C=O")
+    panel.sync_source(current)
+    assert editor.drawing == old and panel.source_payload == current
+    editor.ketcher_button.invoke()
+    assert editor.drawing == current and not panel.dirty
+    assert "aeSetMolecule" in panel.view.commands[-1]
+    assert panel.session.source_epoch == editor._input_epoch
+    # The same atom maps carry allowed and required anchors back from 3D.
+    panel.sync_anchors([1], [1])
+    panel.show_current()
+    payload = initial_payload(editor.drawing)
+    drawing, info = from_ketcher(payload["molblock"], previous=panel.session.initial["previous"])
+    assert drawing["anchors"] == [0] and drawing["required_anchors"] == [0]
+    panel.accept(dict(type="review", drawing=drawing, info=info))
+    editor.accept()
+    wait(tk_root, lambda: not editor.busy)
+    assert app.values["anchors"].get() == "1"
+    assert app.values["required_anchor_indices"].get() == "1"

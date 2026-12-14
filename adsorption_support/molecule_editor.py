@@ -31,6 +31,8 @@ class MoleculeEditor:
         self.directory, self.on_accept, self.seed = directory, on_accept, seed
         self.source_text = lambda: source
         self.on_state = on_state
+        self.on_dirty = None
+        self._automatic = False
         self.drawing = {"atoms": [], "bonds": [], "anchors": []}
         self.history, self.future = [], []
         self.selected = None
@@ -180,8 +182,9 @@ class MoleculeEditor:
             return
         self.checkpoint()
         self.restore({"atoms": [], "bonds": [], "anchors": []})
-        # Keep an existing unsaved WebView draft independent of a new task.
-        # It can only replace the new input through the explicit draft action.
+        if reset:
+            # The WebView saves its previous KET before loading the new blank task.
+            self._ketcher.use_current_source(self.drawing)
 
     def recolor(self, palette):
         self.status_text.configure(background=palette["background"], foreground=palette["ink"])
@@ -254,7 +257,7 @@ class MoleculeEditor:
             drawing = deepcopy(self.drawing)
             self.work("check", lambda: _chemistry("inspect_drawing", drawing))
 
-    def accept(self):
+    def accept(self, *, automatic=False):
         if self._ketcher.enabled and self._ketcher.dirty:
             self._ketcher.review()
             return
@@ -268,6 +271,7 @@ class MoleculeEditor:
             self.status.set("随机种子须为 0–2147483647 的整数。")
             return
         drawing = deepcopy(self.drawing)
+        self._automatic = automatic
         self.work("save", lambda: _chemistry("save_drawing", drawing, self.directory, seed=seed))
 
     def poll(self):
@@ -294,6 +298,10 @@ class MoleculeEditor:
                 if isinstance(value, int):
                     self.selected = value
                 self.status.set("未完成：" + error)
+                if operation == "save" and self._ketcher.enabled:
+                    self._ketcher.dirty = True
+                    if self.on_dirty:
+                        self.on_dirty(error)
             elif operation == "load":
                 self.checkpoint()
                 self.restore(value, applied=True)
@@ -306,7 +314,8 @@ class MoleculeEditor:
                     f"{value['smiles']}  ·  {value['stereochemistry']}")
             else:
                 self._applied_revision = self.revision
-                self.on_accept(value)
+                self.on_accept({**value, "automatic": self._automatic and not self._ketcher.want_3d})
+                self._ketcher.want_3d = False
                 if self._ketcher.enabled:
                     self._ketcher.epoch = self._input_epoch
                 if not self.hosted:

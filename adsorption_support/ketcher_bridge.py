@@ -29,6 +29,8 @@ class KetcherSession:
         self.lock = threading.Lock()
         self.finished = self.closed = False
         self.dirty_reported = False
+        self.source_epoch = 0
+        self.edit_revision = -1
         self.draft = Path(directory) / ("ketcher-" + uuid.uuid4().hex + ".ket")
         self.server = ThreadingHTTPServer(("127.0.0.1", 0), self._handler())
         self.server.daemon_threads = True
@@ -115,6 +117,7 @@ class KetcherSession:
                 self.wfile.write(data)
 
             def do_POST(self):
+                data = {}
                 route = self.route()
                 if (route not in {"api/language", "api/dirty", "api/flushed", "api/draft", "api/review", "api/return"}
                         or self.headers.get("Origin") not in (None, session.origin)
@@ -133,6 +136,15 @@ class KetcherSession:
                         if session.finished or session.closed:
                             self.reply({"error": "此草稿已返回，请从工作台重新打开绘图。"}, 409)
                             return
+                        if data.get("source_epoch", session.source_epoch) != session.source_epoch:
+                            self.reply({"error": "此结果属于旧分子，已忽略。"}, 409)
+                            return
+                        revision = data.get("revision")
+                        if revision is not None:
+                            if not isinstance(revision, int) or isinstance(revision, bool) or revision < session.edit_revision:
+                                self.reply({"error": "二维绘图已更新，已忽略旧转换。"}, 409)
+                                return
+                            session.edit_revision = revision
                         if route == "api/language":
                             from .ketcher_localization import save_language
                             save_language(session.directory, data.get("language"))
@@ -140,9 +152,9 @@ class KetcherSession:
                             self.reply({"ok": True})
                             return
                         if route == "api/dirty":
-                            if not session.dirty_reported:
-                                session.events.put({"type": "dirty"})
-                                session.dirty_reported = True
+                            session.events.put({"type": "dirty", "revision": data.get("revision"),
+                                                "source_epoch": data.get("source_epoch")})
+                            session.dirty_reported = True
                             self.reply({"ok": True})
                             return
                         if route == "api/flushed":
@@ -158,6 +170,9 @@ class KetcherSession:
                         from .task_store import atomic_json
                         atomic_json(session.draft, json.loads(ket))
                         if route == "api/draft":
+                            if data.get("checkpoint") is True:
+                                saved = session.directory / ("drawing-checkpoint-" + uuid.uuid4().hex + ".ket")
+                                atomic_json(saved, json.loads(ket))
                             self.reply({"path": str(session.draft)})
                             return
                         drawing, info = checked_payload(data, session.initial["previous"])
@@ -168,10 +183,14 @@ class KetcherSession:
                                 raise ValueError("绘图已变动，请重新核对化学身份再返回。")
                         session.dirty_reported = False
                         session.events.put({"type": "return" if route == "api/return" else "review",
-                                            "drawing": deepcopy(drawing), "info": info, "draft_path": str(session.draft)})
+                                            "drawing": deepcopy(drawing), "info": info, "draft_path": str(session.draft),
+                                            "revision": data.get("revision"), "source_epoch": data.get("source_epoch"),
+                                            "automatic": data.get("automatic") is True})
                         self.reply({**info, "proof": proof, "draft_path": str(session.draft)})
                 except (ValueError, KeyError, TypeError, OSError) as error:
-                    session.events.put({"type": "error", "message": str(error)})
+                    session.events.put({"type": "error", "message": str(error),
+                                        "revision": data.get("revision") if isinstance(data, dict) else None,
+                                        "source_epoch": data.get("source_epoch") if isinstance(data, dict) else None})
                     self.reply({"error": str(error)}, 422)
         return Handler
 

@@ -181,6 +181,7 @@ def build_preparation(app):
         drawing_properties.pack(fill="x")
         edit_host.tkraise()
         app._molecule_editor.set_workspace_visible(True)
+        app._molecule_editor._ketcher.show_current()
         app._molecule_editor.canvas.focus_set()
         app._update_molecule_action()
 
@@ -196,6 +197,7 @@ def build_preparation(app):
     app.show_molecule_view = show_molecule
     ttk.Button(switch, text="二维绘图", command=show_drawing).pack(side="left")
     ttk.Button(switch, text="三维与锚点", command=app.preview_molecule_input).pack(side="left", padx=4)
+    ttk.Label(switch, text="二维修改后自动同步三维", foreground="#63788A").pack(side="right")
     options = ttk.Frame(preview_host)
     options.pack(fill="x", pady=(0, 4))
     options.columnconfigure(0, weight=1)

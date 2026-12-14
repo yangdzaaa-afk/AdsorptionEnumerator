@@ -126,7 +126,7 @@ def test_bridge_validates_each_return_preserves_draft_and_has_no_external_origin
         packet = session.events.get(timeout=1)
         assert packet["type"] == "return" and len(packet["drawing"]["atoms"]) == 6
         assert http(session, "api/dirty", {})[0] == 200
-        assert session.events.get(timeout=1) == {"type": "dirty"}
+        assert session.events.get(timeout=1)["type"] == "dirty"
         # One Ketcher instance continues editing after using a structure.
         assert http(session, "api/review", request("c1ccc2ccccc2c1"))[0] == 200
         assert session.events.get(timeout=1)["info"]["formula"] == "C10H8"
@@ -149,6 +149,39 @@ def test_verified_local_runtime_is_read_only_and_tampering_is_detected(tmp_path)
     with pytest.raises(ValueError, match="资源缺失或校验不符"):
         runtime.ensure_runtime(target)
     assert (target / "index.html").read_text(encoding="utf-8") == "changed"
+
+
+def test_sync_rejects_older_edit_and_previous_molecule_before_changing_draft(tmp_path):
+    session = KetcherSession(tmp_path, {"atoms": [], "bonds": [], "anchors": []}, tmp_path / "drafts")
+    try:
+        session.source_epoch = 7
+        assert http(session, "api/dirty", {"revision": 3, "source_epoch": 7})[0] == 200
+        assert http(session, "api/review", {**request(), "revision": 2, "source_epoch": 7})[0] == 409
+        assert not session.draft.exists()
+        assert http(session, "api/review", {**request(), "revision": 4, "source_epoch": 6})[0] == 409
+        assert not session.draft.exists()
+        assert http(session, "api/review", {**request(), "revision": 4, "source_epoch": 7,
+                                             "automatic": True})[0] == 200
+        assert session.events.get(timeout=1)["type"] == "dirty"
+        packet = session.events.get(timeout=1)
+        assert packet["automatic"] and packet["revision"] == 4 and packet["source_epoch"] == 7
+        assert packet["info"]["formula"] == "C6H6"
+    finally:
+        session.close()
+
+
+def test_replacing_the_source_keeps_an_independent_recoverable_ket_checkpoint(tmp_path):
+    session = KetcherSession(tmp_path, {"atoms": [], "bonds": [], "anchors": []}, tmp_path / "drafts")
+    try:
+        first = ket()
+        assert http(session, "api/draft", {"ket": first, "checkpoint": True})[0] == 200
+        checkpoint, = session.directory.glob("drawing-checkpoint-*.ket")
+        assert json.loads(checkpoint.read_text(encoding="utf-8")) == json.loads(first)
+        assert http(session, "api/draft", {"ket": ket(2)})[0] == 200
+        assert json.loads(session.draft.read_text(encoding="utf-8")) != json.loads(first)
+        assert json.loads(checkpoint.read_text(encoding="utf-8")) == json.loads(first)
+    finally:
+        session.close()
 
 
 def test_first_launch_uses_shipped_assets_with_no_network_or_user_cache(tmp_path, monkeypatch):

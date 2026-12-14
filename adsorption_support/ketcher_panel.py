@@ -16,6 +16,10 @@ class KetcherPanel:
         self.starting = self.enabled = self.dirty = self.visible = False
         self.closed = self.attempted = False
         self.epoch = None
+        self.web_revision = -1
+        self.want_3d = False
+        self.source_payload = None
+        self.anchors_pending = False
         self.events = queue.Queue()
         self.abort = threading.Event()
         self.timer = None
@@ -29,7 +33,7 @@ class KetcherPanel:
         self.sidebar.pack(fill="x", before=editor._drawing_spin)
         summary = ttk.Label(self.sidebar, textvariable=self.summary, wraplength=240, justify="left")
         summary.pack(fill="x")
-        note = ttk.Label(self.sidebar, text="使用后在「三维与锚点」选择结合原子。", wraplength=240, justify="left")
+        note = ttk.Label(self.sidebar, text="绘图停顿后自动同步三维。点「三维与锚点」检查并选择结合原子。", wraplength=240, justify="left")
         note.pack(fill="x", pady=(8, 8))
         self.sidebar.bind("<Configure>", lambda e: [w.configure(wraplength=max(100, e.width - 24))
                                                    for w in (summary, note)])
@@ -131,8 +135,72 @@ class KetcherPanel:
         if self.view:
             self.view.evaluate("window.aeReview && window.aeReview()")
 
+    def request_3d(self):
+        self.want_3d = True
+        if self.editor.saving:
+            return
+        self.review()
+
+    def sync_source(self, drawing):
+        """Replace the displayed source only when there is no independent draft."""
+        if self.unreviewed or self.editor.has_draft:
+            self.editor.status.set("当前输入已更换；未应用的二维草稿仍保留。点「载入当前分子」同步输入。")
+            self.source_payload = deepcopy(drawing)
+            self.editor.ketcher_button.configure(text="载入当前分子", command=self.use_current_source)
+            return
+        self.use_current_source(drawing)
+
+    def use_current_source(self, drawing=None):
+        from .ketcher_chemistry import initial_payload
+        drawing = drawing if drawing is not None else self.source_payload
+        if drawing is None:
+            return
+        self.source_payload = None
+        payload = initial_payload(drawing)
+        self.epoch = self.editor._input_epoch
+        self.editor.restore(drawing, applied=True)
+        self.dirty = False
+        if self.session:
+            with self.session.lock:
+                self.session.initial = payload
+                self.session.dirty_reported = False
+                self.session.source_epoch = self.epoch
+                self.session.edit_revision = -1
+        self.web_revision = -1
+        if self.view:
+            payload["source_epoch"] = self.epoch
+            self.view.evaluate("window.aeSetMolecule && window.aeSetMolecule(" + json.dumps(payload) + ")")
+        self.editor.ketcher_button.configure(text="继续当前绘图", command=self.launch)
+
+    def sync_anchors(self, anchors, required=()):
+        if self.unreviewed or not self.session or self.epoch != self.editor._input_epoch:
+            return
+        # 3D contains the drawing's atoms first, followed by added hydrogens.
+        updated = [i - 1 for i in anchors if i <= len(self.editor.drawing["atoms"])]
+        required_updated = [i - 1 for i in required if i <= len(self.editor.drawing["atoms"])]
+        if (updated == self.editor.drawing.get("anchors", [])
+                and required_updated == self.editor.drawing.get("required_anchors", [])):
+            return
+        self.editor.drawing["anchors"] = updated
+        self.editor.drawing["required_anchors"] = required_updated
+        headline = self.summary.get().split("\n锚点", 1)[0].split("\n允许锚点", 1)[0]
+        self.summary.set(headline + f"\n允许锚点 {list(anchors) or '重原子'}\n"
+                         f"必需锚点 {list(required) or '无'}")
+        self.anchors_pending = True
+        with self.session.lock:
+            self.session.initial["previous"] = deepcopy(self.editor.drawing)
+
+    def show_current(self):
+        if self.anchors_pending and not self.unreviewed:
+            self.anchors_pending = False
+            self.use_current_source(self.editor.drawing)
+
     def accept(self, packet):
         editor = self.editor
+        if packet.get("source_epoch") is not None and packet["source_epoch"] != editor._input_epoch:
+            return
+        if packet.get("revision") is not None and packet["revision"] < self.web_revision:
+            return
         if self.epoch != editor._input_epoch:
             self.pending = packet
             editor.ketcher_button.configure(text="载入保留的草稿…", state="normal")
@@ -147,13 +215,16 @@ class KetcherPanel:
         editor.checked_valences = packet["info"]["valences"]
         self.dirty = False
         info = packet["info"]
+        if self.session:
+            with self.session.lock:
+                self.session.initial["previous"] = deepcopy(editor.drawing)
         self.summary.set(f"{info['formula']}\n电荷 {info['charge']} · 氢 {info['hydrogens']}\n"
                          f"自由基电子 {info['radicals']}\n{info['stereochemistry']}\n"
                          f"锚点 {info['anchors'] or '请在三维中选择'}")
         editor.status.set(f"已核对 {info['formula']}。多重度 {info['spin_multiplicity'] or '未知'}；可以生成三维。")
         editor._update_actions()
-        if packet.get("type") == "return":
-            editor.accept()
+        if packet.get("type") == "return" or self.want_3d or packet.get("automatic"):
+            editor.accept(automatic=not self.want_3d and packet.get("type") != "return")
 
     def poll(self):
         self.timer = None
@@ -176,6 +247,11 @@ class KetcherPanel:
                         from .ketcher_host import InlineWebView
                         from .ketcher_localization import LANGUAGES
                         self.session = session
+                        if not self.unreviewed and editor.drawing.get("atoms"):
+                            from .ketcher_chemistry import initial_payload
+                            session.initial = initial_payload(editor.drawing)
+                        session.source_epoch = self.epoch
+                        session.initial["source_epoch"] = self.epoch
                         session.initial["language"] = next(k for k, v in LANGUAGES.items() if v == self.language.get())
                         self.view = InlineWebView(editor.canvas, library, session.url + "?embedded=1")
                         self.activate()
@@ -196,6 +272,10 @@ class KetcherPanel:
                 except queue.Empty:
                     break
                 if packet["type"] == "dirty":
+                    if packet.get("source_epoch") is not None and packet["source_epoch"] != editor._input_epoch:
+                        continue
+                    if packet.get("revision") is not None:
+                        self.web_revision = max(self.web_revision, packet["revision"])
                     self.flushed = False
                     self.dirty = True
                     editor.checked_revision = None
@@ -204,9 +284,17 @@ class KetcherPanel:
                     self.summary.set("绘图已变动。请重新核对当前分子。")
                     editor.status.set("绘图已修改，请核对化学身份。")
                     editor._update_actions()
+                    if editor.on_dirty:
+                        editor.on_dirty()
                 elif packet["type"] == "error":
+                    if packet.get("source_epoch") is not None and packet["source_epoch"] != editor._input_epoch:
+                        continue
+                    if packet.get("revision") is not None and packet["revision"] < self.web_revision:
+                        continue
                     self.summary.set(packet["message"])
                     editor.status.set(packet["message"])
+                    if editor.on_dirty:
+                        editor.on_dirty(packet["message"])
                 elif packet["type"] == "language":
                     from .ketcher_localization import LANGUAGES
                     self.language.set(LANGUAGES[packet["language"]])

@@ -53,6 +53,8 @@ def from_ketcher(molblock, *, spin=None, previous=None):
                 correspondence = {old_map[k]: new_map[k] for k in old_map}
     if correspondence is not None:
         drawing["anchors"] = [correspondence[i] for i in previous.get("anchors", [])]
+        if previous.get("required_anchors"):
+            drawing["required_anchors"] = [correspondence[i] for i in previous["required_anchors"]]
     if spin not in (None, ""):
         if isinstance(spin, bool) or not str(spin).isdigit():
             raise ValueError("自旋多重度应为正整数，未知时留空。")
